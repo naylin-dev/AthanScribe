@@ -5,7 +5,9 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use rusqlite::types::Type;
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{
+    Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params,
+};
 
 use crate::error::{CoreError, Result};
 use crate::models::{
@@ -149,7 +151,10 @@ impl Database {
     /// surfacing the original error unchanged so no partial rows remain. Do
     /// not call this inside another transaction on the same connection.
     pub fn with_transaction<T>(&self, op: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        let tx = self.conn.unchecked_transaction()?;
+        // IMMEDIATE takes the write lock up front (waiting up to
+        // BUSY_TIMEOUT), so a read-then-write transaction cannot fail with
+        // SQLITE_BUSY_SNAPSHOT if another writer commits mid-transaction.
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let value = op(&tx)?;
         tx.commit()?;
         Ok(value)
