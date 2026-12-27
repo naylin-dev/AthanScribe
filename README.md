@@ -95,7 +95,11 @@ and returns an empty transcript for clips under 0.5 s, matching upstream.
 
 Environment overrides: `ATHANSCRIBE_PYTHON` (interpreter, default `python3`),
 `ATHANSCRIBE_SIDECAR_SCRIPT` (custom script path), `ATHANSCRIBE_WHISPER_CLI`
-(whisper.cpp binary).
+(whisper.cpp binary), `ATHANSCRIBE_SIDECAR_TIMEOUT_SECS` (per-chunk sidecar
+timeout in seconds, default 600 — a hung sidecar is killed and reported as a
+timeout error). A cancel request kills the running sidecar child promptly; a
+native ONNX inference call is blocking, so cancellation takes effect once the
+current chunk's inference returns.
 
 `LocalModelRunner` is a placeholder for future work. The desktop app selects
 `OnnxCtcTranscriber` directly for native inference in

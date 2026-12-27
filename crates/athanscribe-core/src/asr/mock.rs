@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 
-use crate::asr::{ChunkTranscription, TranscribedSegment, Transcriber, TranscriptionRequest};
+use crate::asr::{
+    ChunkTranscription, TranscribedSegment, Transcriber, TranscriptionRequest, wait_for_cancel,
+};
 use crate::audio::CancelToken;
 use crate::error::{CoreError, Result};
 
@@ -98,25 +100,25 @@ impl MockTranscriber {
         self.calls.load(Ordering::SeqCst)
     }
 
-    async fn wait(&self, request: &TranscriptionRequest) -> Result<()> {
-        if let Some(token) = &self.cancel
-            && token.is_cancelled()
+    async fn wait(
+        &self,
+        request: &TranscriptionRequest,
+        cancel: Option<&CancelToken>,
+    ) -> Result<()> {
+        if self.cancel.as_ref().is_some_and(CancelToken::is_cancelled)
+            || cancel.is_some_and(CancelToken::is_cancelled)
         {
             return Err(CoreError::Cancelled);
         }
         if !self.delay.is_zero() {
-            match &self.cancel {
-                Some(token) => {
-                    tokio::select! {
-                        _ = tokio::time::sleep(self.delay) => {}
-                        _ = token.cancelled() => return Err(CoreError::Cancelled),
-                    }
-                }
-                None => tokio::time::sleep(self.delay).await,
+            tokio::select! {
+                _ = tokio::time::sleep(self.delay) => {}
+                _ = wait_for_cancel(self.cancel.as_ref()) => return Err(CoreError::Cancelled),
+                _ = wait_for_cancel(cancel) => return Err(CoreError::Cancelled),
             }
         }
-        if let Some(token) = &self.cancel
-            && token.is_cancelled()
+        if self.cancel.as_ref().is_some_and(CancelToken::is_cancelled)
+            || cancel.is_some_and(CancelToken::is_cancelled)
         {
             return Err(CoreError::Cancelled);
         }
@@ -142,9 +144,13 @@ impl Transcriber for MockTranscriber {
         "mock-transcriber"
     }
 
-    async fn transcribe(&self, request: &TranscriptionRequest) -> Result<ChunkTranscription> {
+    async fn transcribe(
+        &self,
+        request: &TranscriptionRequest,
+        cancel: Option<&CancelToken>,
+    ) -> Result<ChunkTranscription> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        self.wait(request).await?;
+        self.wait(request, cancel).await?;
 
         if self.texts.is_empty() {
             return Ok(ChunkTranscription::default());
@@ -185,7 +191,7 @@ mod tests {
     #[tokio::test]
     async fn mock_returns_deterministic_burmese_text_and_timestamps() {
         let mock = MockTranscriber::new();
-        let result = mock.transcribe(&request(0, 0, 60_000)).await.expect("ok");
+        let result = mock.transcribe(&request(0, 0, 60_000), None).await.expect("ok");
         assert_eq!(result.segments.len(), 1);
         assert_eq!(result.segments[0].text, MOCK_SAMPLE_TEXTS[0]);
         assert_eq!(result.segments[0].start_ms, 0);
@@ -193,11 +199,11 @@ mod tests {
         assert!(result.segments[0].speaker.is_none());
 
         // Cyclic deterministic output per chunk index.
-        let second = mock.transcribe(&request(1, 58_000, 118_000)).await.expect("ok");
+        let second = mock.transcribe(&request(1, 58_000, 118_000), None).await.expect("ok");
         assert_eq!(second.segments[0].text, MOCK_SAMPLE_TEXTS[1]);
         assert_eq!(second.segments[0].start_ms, 58_000);
         let wrapped = mock
-            .transcribe(&request(MOCK_SAMPLE_TEXTS.len() as u32, 0, 1_000))
+            .transcribe(&request(MOCK_SAMPLE_TEXTS.len() as u32, 0, 1_000), None)
             .await
             .expect("ok");
         assert_eq!(wrapped.segments[0].text, MOCK_SAMPLE_TEXTS[0]);
@@ -210,10 +216,10 @@ mod tests {
         let mock = MockTranscriber::new()
             .with_texts(["ပထမ", "ဒုတိယ"])
             .with_speaker_labels();
-        let first = mock.transcribe(&request(0, 0, 1_000)).await.expect("ok");
+        let first = mock.transcribe(&request(0, 0, 1_000), None).await.expect("ok");
         assert_eq!(first.segments[0].text, "ပထမ");
         assert_eq!(first.segments[0].speaker.as_deref(), Some("SPEAKER_1"));
-        let second = mock.transcribe(&request(1, 1_000, 2_000)).await.expect("ok");
+        let second = mock.transcribe(&request(1, 1_000, 2_000), None).await.expect("ok");
         assert_eq!(second.segments[0].text, "ဒုတိယ");
         assert_eq!(second.segments[0].speaker.as_deref(), Some("SPEAKER_2"));
     }
@@ -221,14 +227,14 @@ mod tests {
     #[tokio::test]
     async fn mock_simulates_failure_on_configured_chunk() {
         let mock = MockTranscriber::new().failing_on_chunk(1);
-        assert!(mock.transcribe(&request(0, 0, 1_000)).await.is_ok());
+        assert!(mock.transcribe(&request(0, 0, 1_000), None).await.is_ok());
         let err = mock
-            .transcribe(&request(1, 1_000, 2_000))
+            .transcribe(&request(1, 1_000, 2_000), None)
             .await
             .expect_err("must fail");
         assert!(matches!(&err, CoreError::Asr(message) if message.contains("chunk 1")));
         // Later chunks still succeed.
-        assert!(mock.transcribe(&request(2, 2_000, 3_000)).await.is_ok());
+        assert!(mock.transcribe(&request(2, 2_000, 3_000), None).await.is_ok());
     }
 
     #[tokio::test]
@@ -237,7 +243,7 @@ mod tests {
         token.cancel();
         let mock = MockTranscriber::new().with_cancel_token(token);
         let err = mock
-            .transcribe(&request(0, 0, 1_000))
+            .transcribe(&request(0, 0, 1_000), None)
             .await
             .expect_err("cancelled");
         assert!(matches!(err, CoreError::Cancelled));
@@ -259,7 +265,7 @@ mod tests {
 
         let started = Instant::now();
         let err = mock
-            .transcribe(&request(0, 0, 1_000))
+            .transcribe(&request(0, 0, 1_000), None)
             .await
             .expect_err("cancelled");
         assert!(matches!(err, CoreError::Cancelled));
@@ -276,10 +282,10 @@ mod tests {
         let mock = MockTranscriber::new()
             .with_cancel_token(token.clone())
             .cancelling_on_chunk(1);
-        assert!(mock.transcribe(&request(0, 0, 1_000)).await.is_ok());
+        assert!(mock.transcribe(&request(0, 0, 1_000), None).await.is_ok());
         assert!(!token.is_cancelled());
         let err = mock
-            .transcribe(&request(1, 1_000, 2_000))
+            .transcribe(&request(1, 1_000, 2_000), None)
             .await
             .expect_err("cancelled");
         assert!(matches!(err, CoreError::Cancelled));

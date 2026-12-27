@@ -25,7 +25,7 @@ use ort::value::Tensor;
 use serde_json::Value;
 
 use crate::asr::{ChunkTranscription, TranscribedSegment, Transcriber, TranscriptionRequest};
-use crate::audio::read_normalized_wav_samples;
+use crate::audio::{CancelToken, read_normalized_wav_samples};
 use crate::error::{CoreError, Result};
 
 /// Minimum clip length (0.5 s at 16 kHz) before the model returns syllables.
@@ -276,7 +276,19 @@ impl Transcriber for OnnxCtcTranscriber {
         "native-onnx-ctc"
     }
 
-    async fn transcribe(&self, request: &TranscriptionRequest) -> Result<ChunkTranscription> {
+    /// Native ONNX Runtime inference is a blocking call, so an in-flight
+    /// `run_ctc_inference` cannot be interrupted mid-inference. Cancellation
+    /// is checked before the chunk starts and again once inference returns,
+    /// so a cancel request takes effect after the current chunk completes at
+    /// the latest.
+    async fn transcribe(
+        &self,
+        request: &TranscriptionRequest,
+        cancel: Option<&CancelToken>,
+    ) -> Result<ChunkTranscription> {
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            return Err(CoreError::Cancelled);
+        }
         if !request.audio_path.is_file() {
             return Err(CoreError::Asr(format!(
                 "audio chunk not found at `{}`",
@@ -299,6 +311,10 @@ impl Transcriber for OnnxCtcTranscriber {
         let text = tokio::task::spawn_blocking(move || run_ctc_inference(&session, &vocab, &samples))
             .await
             .map_err(|err| CoreError::Io(std::io::Error::other(err.to_string())))??;
+
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            return Err(CoreError::Cancelled);
+        }
 
         Ok(ChunkTranscription::new(vec![TranscribedSegment {
             start_ms: request.start_ms,
@@ -471,7 +487,7 @@ mod tests {
                 end_ms: 200,
                 language: "my".to_string(),
             };
-            let result = transcriber.transcribe(&request).await.expect("short clip");
+            let result = transcriber.transcribe(&request, None).await.expect("short clip");
             assert!(result.segments.is_empty());
         } else {
             eprintln!("skipping native ONNX session test: set ATHANSCRIBE_TEST_ONNX_MODEL / ATHANSCRIBE_TEST_ONNX_VOCAB");
@@ -505,7 +521,7 @@ mod tests {
             end_ms: 2_000,
             language: "my".to_string(),
         };
-        let result = transcriber.transcribe(&request).await.expect("native inference");
+        let result = transcriber.transcribe(&request, None).await.expect("native inference");
         assert_eq!(result.segments.len(), 1);
         assert_eq!(result.segments[0].start_ms, 1_000);
         assert_eq!(result.segments[0].end_ms, 2_000);

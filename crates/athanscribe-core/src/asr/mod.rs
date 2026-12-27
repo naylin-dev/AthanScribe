@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
+use crate::audio::CancelToken;
 use crate::error::Result;
 
 pub use mock::{MOCK_SAMPLE_TEXTS, MockTranscriber};
@@ -85,5 +86,23 @@ pub trait Transcriber: Send + Sync {
     fn name(&self) -> &str;
 
     /// Transcribe one audio chunk.
-    async fn transcribe(&self, request: &TranscriptionRequest) -> Result<ChunkTranscription>;
+    ///
+    /// `cancel` is the pipeline's cancellation token. Backends that can abort
+    /// an in-flight chunk (the sidecar adapter kills its child process) return
+    /// [`crate::error::CoreError::Cancelled`] promptly; backends that cannot
+    /// interrupt an in-flight inference (blocking native ONNX Runtime calls)
+    /// check it before and after each chunk and document that limit.
+    async fn transcribe(
+        &self,
+        request: &TranscriptionRequest,
+        cancel: Option<&CancelToken>,
+    ) -> Result<ChunkTranscription>;
+}
+
+/// Resolves as soon as `cancel` is cancelled; pends forever when `None`.
+pub(crate) async fn wait_for_cancel(cancel: Option<&CancelToken>) {
+    match cancel {
+        Some(token) => token.cancelled().await,
+        None => std::future::pending::<()>().await,
+    }
 }

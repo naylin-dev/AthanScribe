@@ -393,7 +393,12 @@ async fn run_pipeline_inner(
             end_ms: chunk.end_ms,
             language: config.language.clone(),
         };
-        let transcription = transcriber.transcribe(&request).await?;
+        let transcription = transcriber.transcribe(&request, cancel).await?;
+        // Backends that cannot interrupt an in-flight chunk (blocking native
+        // ONNX inference) still report cancellation once the chunk returns.
+        if cancel.is_some_and(|token| token.is_cancelled()) {
+            return Err(CoreError::Cancelled);
+        }
         let (text, speaker) = summarize_chunk(&transcription);
         if let Some(speaker) = speaker {
             chunk_speakers.insert(chunk.chunk_index, speaker);
@@ -972,6 +977,58 @@ mod tests {
 
         // Missing jobs directory is harmless.
         assert_eq!(cleanup_orphaned_job_dirs(&jobs.join("absent")), 0);
+    }
+
+    #[tokio::test]
+    async fn pipeline_external_cancel_interrupts_slow_transcriber_and_marks_cancelled() {
+        if !ffmpeg_available() {
+            eprintln!("skipping: ffmpeg/ffprobe not installed");
+            return;
+        }
+        let (work, chunk_config) = pipeline_fixture();
+        let source = work.path().join("source.wav");
+        let db = Database::open_in_memory().expect("db");
+        let job = db.create_job(source.to_string_lossy().as_ref()).expect("job");
+        let run = db.create_run(&job.id, None).expect("run");
+        let work_dir = work.path().join("run-work");
+
+        let token = CancelToken::new();
+        // No token attached to the mock: cancellation reaches it only through
+        // `Transcriber::transcribe`'s `cancel` parameter.
+        let mock = MockTranscriber::new().with_delay(Duration::from_secs(30));
+        let probe = mock.clone();
+        let canceller = token.clone();
+        tokio::spawn(async move {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while std::time::Instant::now() < deadline && probe.calls() == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            canceller.cancel();
+        });
+        let config = PipelineConfig::new("my").with_chunk_config(chunk_config);
+
+        let started = std::time::Instant::now();
+        let err = run_pipeline(
+            &db,
+            &job.id,
+            &run.id,
+            &source,
+            &mock,
+            &config,
+            &work_dir,
+            Some(&token),
+            &ProgressSink::new(),
+        )
+        .await
+        .expect_err("must cancel");
+        let elapsed = started.elapsed();
+
+        assert!(matches!(err, CoreError::Cancelled));
+        assert!(elapsed < Duration::from_secs(5), "cancel took {elapsed:?}");
+        assert_eq!(db.get_job(&job.id).expect("job").status, JobStatus::Cancelled);
+        assert_eq!(db.get_run(&run.id).expect("run").status, RunStatus::Cancelled);
+        assert_eq!(mock.calls(), 1);
+        assert!(!work_dir.exists());
     }
 
     #[tokio::test]
