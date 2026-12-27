@@ -139,8 +139,8 @@ pub fn create_and_start_job(
         None => None,
     };
 
-    let job = state.db_op(|db| db.create_job(&source_path))?;
-    let run = state.db_op(|db| db.create_run(&job.id, model_id.as_deref()))?;
+    let (job, run) =
+        state.db_op(|db| db.create_job_with_run(&source_path, model_id.as_deref()))?;
 
     let work_dir = state.jobs_dir.join(&job.id);
     std::fs::create_dir_all(&work_dir).map_err(|err| err.to_string())?;

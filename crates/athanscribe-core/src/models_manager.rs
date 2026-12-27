@@ -32,7 +32,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 use crate::audio::CancelToken;
-use crate::db::Database;
+use crate::db::{Database, delete_model_on, get_model_on, save_model_on};
 use crate::error::{CoreError, Result};
 use crate::models::{ModelBackend, ModelMetadata, ModelSourceKind, new_id, now_ms};
 
@@ -804,48 +804,54 @@ pub async fn download_model(
 ///
 /// Existing install state (`installed`, `model_path`, `vocab_path`) is preserved.
 pub fn register_catalog(db: &Database) -> Result<()> {
-    for entry in catalog() {
-        let sha256 = entry
-            .sha256
-            .clone()
-            .or_else(|| entry.primary_file().and_then(|file| file.sha256.clone()));
-        let description = match &entry.notes {
-            Some(notes) => format!("{} {}", entry.description, notes),
-            None => entry.description.clone(),
-        };
-        db.connection().execute(
-            "INSERT INTO models
-                (id, name, language, version, path, description, backend, license, size_bytes, sha256,
-                 installed, created_at, source_kind, model_path, vocab_path, extra_args)
-             VALUES (?1, ?2, ?3, NULL, NULL, ?4, ?5, ?6, ?7, ?8, 0, ?9, 'catalog', NULL, NULL, NULL)
-             ON CONFLICT(id) DO UPDATE SET
-                name = excluded.name,
-                language = excluded.language,
-                description = excluded.description,
-                backend = excluded.backend,
-                license = excluded.license,
-                size_bytes = excluded.size_bytes,
-                sha256 = COALESCE(models.sha256, excluded.sha256)",
-            params![
-                entry.model_id,
-                entry.display_name,
-                entry.language,
-                description,
-                entry.backend.as_str(),
-                entry.license,
-                entry.size_bytes as i64,
-                sha256,
-                now_ms(),
-            ],
-        )?;
-    }
-    Ok(())
+    // One transaction so the catalog is never half-registered and the write
+    // waits for any concurrent background writer instead of failing busy.
+    db.with_transaction(|conn| {
+        for entry in catalog() {
+            let sha256 = entry
+                .sha256
+                .clone()
+                .or_else(|| entry.primary_file().and_then(|file| file.sha256.clone()));
+            let description = match &entry.notes {
+                Some(notes) => format!("{} {}", entry.description, notes),
+                None => entry.description.clone(),
+            };
+            conn.execute(
+                "INSERT INTO models
+                    (id, name, language, version, path, description, backend, license, size_bytes, sha256,
+                     installed, created_at, source_kind, model_path, vocab_path, extra_args)
+                 VALUES (?1, ?2, ?3, NULL, NULL, ?4, ?5, ?6, ?7, ?8, 0, ?9, 'catalog', NULL, NULL, NULL)
+                 ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    language = excluded.language,
+                    description = excluded.description,
+                    backend = excluded.backend,
+                    license = excluded.license,
+                    size_bytes = excluded.size_bytes,
+                    sha256 = COALESCE(models.sha256, excluded.sha256)",
+                params![
+                    entry.model_id,
+                    entry.display_name,
+                    entry.language,
+                    description,
+                    entry.backend.as_str(),
+                    entry.license,
+                    entry.size_bytes as i64,
+                    sha256,
+                    now_ms(),
+                ],
+            )?;
+        }
+        Ok(())
+    })
 }
 
 /// Sync an installed model's status, local path and SHA-256 into the database.
 pub fn mark_model_installed(db: &Database, installed: &InstalledModel) -> Result<ModelMetadata> {
-    db.save_model(&installed.metadata)?;
-    db.get_model(&installed.metadata.id)
+    db.with_transaction(|conn| {
+        save_model_on(conn, &installed.metadata)?;
+        get_model_on(conn, &installed.metadata.id)
+    })
 }
 
 /// Download `entry` and record it as installed in the database.
@@ -1066,13 +1072,15 @@ pub fn register_custom_model(db: &Database, spec: &CustomModelSpec) -> Result<Mo
 /// Catalog rows are refused (their upstream definitions are managed by
 /// [`register_catalog`] and must never be deleted by custom-model removal).
 pub fn remove_custom_model(db: &Database, model_id: &str) -> Result<bool> {
-    let model = db.get_model(model_id)?;
-    if model.source_kind == ModelSourceKind::Catalog {
-        return Err(CoreError::Model(format!(
-            "`{model_id}` is a catalog model; only custom models can be removed"
-        )));
-    }
-    db.delete_model(model_id)
+    db.with_transaction(|conn| {
+        let model = get_model_on(conn, model_id)?;
+        if model.source_kind == ModelSourceKind::Catalog {
+            return Err(CoreError::Model(format!(
+                "`{model_id}` is a catalog model; only custom models can be removed"
+            )));
+        }
+        delete_model_on(conn, model_id)
+    })
 }
 
 /// Install directory of a catalog model under `models_dir`.

@@ -2,6 +2,7 @@
 
 use std::path::Path;
 use std::str::FromStr;
+use std::time::Duration;
 
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -11,6 +12,11 @@ use crate::models::{
     AudioChunk, JobStatus, ModelBackend, ModelMetadata, ModelSourceKind, RunStatus,
     TranscriptSegment, TranscriptionJob, TranscriptionRun, now_ms,
 };
+
+/// How long a connection waits for a competing writer before SQLite returns
+/// `SQLITE_BUSY`. Background jobs, downloads and uninstalls each open their
+/// own connection, so writers can briefly overlap.
+pub const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Embedded schema. Idempotent so it can run on every database open.
 const SCHEMA_SQL: &str = r#"
@@ -94,6 +100,18 @@ pub struct ChunkSpan {
     pub end_ms: i64,
 }
 
+/// One transcript segment to persist, optionally with a speaker label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NewSegment<'a> {
+    pub chunk_id: Option<i64>,
+    pub chunk_index: u32,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    /// Untouched model output.
+    pub raw_text: &'a str,
+    pub speaker: Option<&'a str>,
+}
+
 /// Handle to the AthanScribe SQLite database.
 pub struct Database {
     conn: Connection,
@@ -101,9 +119,14 @@ pub struct Database {
 
 impl Database {
     /// Open (creating if needed) a database file and apply the schema.
+    ///
+    /// Every file-backed connection waits up to [`BUSY_TIMEOUT`] for a
+    /// competing writer instead of failing immediately with `database is
+    /// locked`, and keeps foreign keys and WAL enabled.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let conn = Connection::open(path)?;
         let db = Self { conn };
+        db.conn.busy_timeout(BUSY_TIMEOUT)?;
         db.conn.execute_batch("PRAGMA foreign_keys = ON;")?;
         db.conn.pragma_update(None, "journal_mode", "WAL")?;
         db.initialize()?;
@@ -114,9 +137,22 @@ impl Database {
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         let db = Self { conn };
+        db.conn.busy_timeout(BUSY_TIMEOUT)?;
         db.conn.execute_batch("PRAGMA foreign_keys = ON;")?;
         db.initialize()?;
         Ok(db)
+    }
+
+    /// Run `op` inside one SQLite transaction on this connection.
+    ///
+    /// Commits when `op` returns `Ok`; rolls back when it returns `Err`,
+    /// surfacing the original error unchanged so no partial rows remain. Do
+    /// not call this inside another transaction on the same connection.
+    pub fn with_transaction<T>(&self, op: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        let tx = self.conn.unchecked_transaction()?;
+        let value = op(&tx)?;
+        tx.commit()?;
+        Ok(value)
     }
 
     /// Apply the embedded schema (idempotent) and any column migrations.
@@ -177,20 +213,7 @@ impl Database {
 
     /// Insert a job as-is.
     pub fn insert_job(&self, job: &TranscriptionJob) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO jobs (id, source_path, status, duration_ms, error, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                job.id,
-                job.source_path,
-                job.status.as_str(),
-                job.duration_ms,
-                job.error,
-                job.created_at,
-                job.updated_at,
-            ],
-        )?;
-        Ok(())
+        insert_job_on(&self.conn, job)
     }
 
     /// Create and persist a new queued job for `source_path`.
@@ -202,16 +225,7 @@ impl Database {
 
     /// Fetch a job by id.
     pub fn get_job(&self, id: &str) -> Result<TranscriptionJob> {
-        let job = self
-            .conn
-            .query_row(
-                "SELECT id, source_path, status, duration_ms, error, created_at, updated_at
-                 FROM jobs WHERE id = ?1",
-                params![id],
-                row_to_job,
-            )
-            .optional()?;
-        job.ok_or_else(|| CoreError::NotFound(format!("job `{id}`")))
+        get_job_on(&self.conn, id)
     }
 
     /// List all jobs, newest first.
@@ -235,14 +249,7 @@ impl Database {
         status: JobStatus,
         error: Option<&str>,
     ) -> Result<TranscriptionJob> {
-        let updated = self.conn.execute(
-            "UPDATE jobs SET status = ?2, error = ?3, updated_at = ?4 WHERE id = ?1",
-            params![id, status.as_str(), error, now_ms()],
-        )?;
-        if updated == 0 {
-            return Err(CoreError::NotFound(format!("job `{id}`")));
-        }
-        self.get_job(id)
+        update_job_status_on(&self.conn, id, status, error)
     }
 
     /// Record the probed duration of a job's source audio.
@@ -356,86 +363,22 @@ impl Database {
 
     /// Insert or replace a model record.
     pub fn save_model(&self, model: &ModelMetadata) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO models
-                (id, name, language, version, path, description, backend, license, size_bytes, sha256,
-                 installed, created_at, source_kind, model_path, vocab_path, extra_args)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
-             ON CONFLICT(id) DO UPDATE SET
-                name = excluded.name,
-                language = excluded.language,
-                version = excluded.version,
-                path = excluded.path,
-                description = excluded.description,
-                backend = excluded.backend,
-                license = excluded.license,
-                size_bytes = excluded.size_bytes,
-                sha256 = excluded.sha256,
-                installed = excluded.installed,
-                source_kind = excluded.source_kind,
-                model_path = excluded.model_path,
-                vocab_path = excluded.vocab_path,
-                extra_args = excluded.extra_args",
-            params![
-                model.id,
-                model.name,
-                model.language,
-                model.version,
-                model.model_path,
-                model.description,
-                model.backend.map(|b| b.as_str()),
-                model.license,
-                model.size_bytes.map(|bytes| bytes as i64),
-                model.sha256,
-                installed_to_sql(model.installed),
-                model.created_at,
-                model.source_kind.as_str(),
-                model.model_path,
-                model.vocab_path,
-                model.extra_args,
-            ],
-        )?;
-        Ok(())
+        save_model_on(&self.conn, model)
     }
 
     /// Fetch a model by id.
     pub fn get_model(&self, id: &str) -> Result<ModelMetadata> {
-        let model = self
-            .conn
-            .query_row(
-                "SELECT id, name, language, version, COALESCE(model_path, path),
-                        source_kind, vocab_path, extra_args, description,
-                        backend, license, size_bytes, sha256, installed, created_at
-                 FROM models WHERE id = ?1",
-                params![id],
-                row_to_model,
-            )
-            .optional()?;
-        model.ok_or_else(|| CoreError::NotFound(format!("model `{id}`")))
+        get_model_on(&self.conn, id)
     }
 
     /// List all registered models, oldest first.
     pub fn list_models(&self) -> Result<Vec<ModelMetadata>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, name, language, version, COALESCE(model_path, path),
-                    source_kind, vocab_path, extra_args, description,
-                    backend, license, size_bytes, sha256, installed, created_at
-             FROM models ORDER BY created_at, id",
-        )?;
-        let rows = stmt.query_map([], row_to_model)?;
-        let mut models = Vec::new();
-        for row in rows {
-            models.push(row?);
-        }
-        Ok(models)
+        list_models_on(&self.conn)
     }
 
     /// Delete a model record.
     pub fn delete_model(&self, id: &str) -> Result<bool> {
-        let deleted = self
-            .conn
-            .execute("DELETE FROM models WHERE id = ?1", params![id])?;
-        Ok(deleted > 0)
+        delete_model_on(&self.conn, id)
     }
 
     // ------------------------------------------------------------------
@@ -444,20 +387,23 @@ impl Database {
 
     /// Insert a run as-is.
     pub fn insert_run(&self, run: &TranscriptionRun) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO runs (id, job_id, model_id, status, error, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                run.id,
-                run.job_id,
-                run.model_id,
-                run.status.as_str(),
-                run.error,
-                run.created_at,
-                run.updated_at,
-            ],
-        )?;
-        Ok(())
+        insert_run_on(&self.conn, run)
+    }
+
+    /// Create a queued job and its pending run in one transaction, so a job
+    /// never exists without the run the pipeline updates.
+    pub fn create_job_with_run(
+        &self,
+        source_path: &str,
+        model_id: Option<&str>,
+    ) -> Result<(TranscriptionJob, TranscriptionRun)> {
+        self.with_transaction(|conn| {
+            let job = TranscriptionJob::new(source_path);
+            insert_job_on(conn, &job)?;
+            let run = TranscriptionRun::new(&job.id, model_id.map(str::to_string));
+            insert_run_on(conn, &run)?;
+            Ok((job, run))
+        })
     }
 
     /// Create a pending run for `job_id`, optionally tied to `model_id`.
@@ -469,16 +415,7 @@ impl Database {
 
     /// Fetch a run by id.
     pub fn get_run(&self, id: &str) -> Result<TranscriptionRun> {
-        let run = self
-            .conn
-            .query_row(
-                "SELECT id, job_id, model_id, status, error, created_at, updated_at
-                 FROM runs WHERE id = ?1",
-                params![id],
-                row_to_run,
-            )
-            .optional()?;
-        run.ok_or_else(|| CoreError::NotFound(format!("run `{id}`")))
+        get_run_on(&self.conn, id)
     }
 
     /// List a job's runs, oldest first (one per model when comparing models).
@@ -502,14 +439,7 @@ impl Database {
         status: RunStatus,
         error: Option<&str>,
     ) -> Result<TranscriptionRun> {
-        let updated = self.conn.execute(
-            "UPDATE runs SET status = ?2, error = ?3, updated_at = ?4 WHERE id = ?1",
-            params![id, status.as_str(), error, now_ms()],
-        )?;
-        if updated == 0 {
-            return Err(CoreError::NotFound(format!("run `{id}`")));
-        }
-        self.get_run(id)
+        update_run_status_on(&self.conn, id, status, error)
     }
 
     /// Delete a run and (by cascade) its segments.
@@ -534,36 +464,16 @@ impl Database {
         end_ms: i64,
         raw_text: &str,
     ) -> Result<TranscriptSegment> {
-        let now = now_ms();
-        self.conn.execute(
-            "INSERT INTO segments
-                (run_id, chunk_id, chunk_index, start_ms, end_ms, raw_text, edited_text, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8)",
-            params![
-                run_id,
-                chunk_id,
-                chunk_index,
-                start_ms,
-                end_ms,
-                raw_text,
-                now,
-                now
-            ],
-        )?;
-        let id = self.conn.last_insert_rowid();
-        Ok(TranscriptSegment {
-            id,
-            run_id: run_id.to_string(),
+        insert_segment_on(
+            &self.conn,
+            run_id,
             chunk_id,
             chunk_index,
             start_ms,
             end_ms,
-            raw_text: raw_text.to_string(),
-            edited_text: None,
-            speaker: None,
-            created_at: now,
-            updated_at: now,
-        })
+            raw_text,
+            None,
+        )
     }
 
     /// Fetch a segment by id.
@@ -630,10 +540,7 @@ impl Database {
 
     /// Delete all segments of a run (used when re-running transcription).
     pub fn clear_segments(&self, run_id: &str) -> Result<u32> {
-        let deleted = self
-            .conn
-            .execute("DELETE FROM segments WHERE run_id = ?1", params![run_id])?;
-        Ok(deleted as u32)
+        clear_segments_on(&self.conn, run_id)
     }
 
     /// Delete a segment.
@@ -643,6 +550,287 @@ impl Database {
             .execute("DELETE FROM segments WHERE id = ?1", params![id])?;
         Ok(deleted > 0)
     }
+
+    // ------------------------------------------------------------------
+    // Transactional updates
+    // ------------------------------------------------------------------
+
+    /// Atomically mark the job `preprocessing` and its run `running`.
+    pub fn start_job_and_run(&self, job_id: &str, run_id: &str) -> Result<()> {
+        self.with_transaction(|conn| {
+            update_job_status_on(conn, job_id, JobStatus::Preprocessing, None)?;
+            update_run_status_on(conn, run_id, RunStatus::Running, None)?;
+            Ok(())
+        })
+    }
+
+    /// Atomically move the run and its job to terminal statuses with the
+    /// same error message (used for `failed` and `cancelled`).
+    pub fn finish_job_and_run(
+        &self,
+        job_id: &str,
+        run_id: &str,
+        job_status: JobStatus,
+        run_status: RunStatus,
+        error: Option<&str>,
+    ) -> Result<()> {
+        self.with_transaction(|conn| {
+            update_run_status_on(conn, run_id, run_status, error)?;
+            update_job_status_on(conn, job_id, job_status, error)?;
+            Ok(())
+        })
+    }
+
+    /// Replace a run's segments with `segments` and mark the run and job
+    /// `completed` in one transaction.
+    ///
+    /// A failure rolls back, leaving the previous segments and statuses
+    /// intact, and surfaces the original error.
+    pub fn complete_job_with_segments(
+        &self,
+        job_id: &str,
+        run_id: &str,
+        segments: &[NewSegment<'_>],
+    ) -> Result<Vec<TranscriptSegment>> {
+        self.with_transaction(|conn| {
+            clear_segments_on(conn, run_id)?;
+            let mut stored = Vec::with_capacity(segments.len());
+            for segment in segments {
+                stored.push(insert_segment_on(
+                    conn,
+                    run_id,
+                    segment.chunk_id,
+                    segment.chunk_index,
+                    segment.start_ms,
+                    segment.end_ms,
+                    segment.raw_text,
+                    segment.speaker,
+                )?);
+            }
+            update_run_status_on(conn, run_id, RunStatus::Completed, None)?;
+            update_job_status_on(conn, job_id, JobStatus::Completed, None)?;
+            Ok(stored)
+        })
+    }
+}
+
+fn insert_job_on(conn: &Connection, job: &TranscriptionJob) -> Result<()> {
+    conn.execute(
+        "INSERT INTO jobs (id, source_path, status, duration_ms, error, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            job.id,
+            job.source_path,
+            job.status.as_str(),
+            job.duration_ms,
+            job.error,
+            job.created_at,
+            job.updated_at,
+        ],
+    )?;
+    Ok(())
+}
+
+fn insert_run_on(conn: &Connection, run: &TranscriptionRun) -> Result<()> {
+    conn.execute(
+        "INSERT INTO runs (id, job_id, model_id, status, error, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            run.id,
+            run.job_id,
+            run.model_id,
+            run.status.as_str(),
+            run.error,
+            run.created_at,
+            run.updated_at,
+        ],
+    )?;
+    Ok(())
+}
+
+fn get_job_on(conn: &Connection, id: &str) -> Result<TranscriptionJob> {
+    let job = conn
+        .query_row(
+            "SELECT id, source_path, status, duration_ms, error, created_at, updated_at
+             FROM jobs WHERE id = ?1",
+            params![id],
+            row_to_job,
+        )
+        .optional()?;
+    job.ok_or_else(|| CoreError::NotFound(format!("job `{id}`")))
+}
+
+fn update_job_status_on(
+    conn: &Connection,
+    id: &str,
+    status: JobStatus,
+    error: Option<&str>,
+) -> Result<TranscriptionJob> {
+    let updated = conn.execute(
+        "UPDATE jobs SET status = ?2, error = ?3, updated_at = ?4 WHERE id = ?1",
+        params![id, status.as_str(), error, now_ms()],
+    )?;
+    if updated == 0 {
+        return Err(CoreError::NotFound(format!("job `{id}`")));
+    }
+    get_job_on(conn, id)
+}
+
+fn get_run_on(conn: &Connection, id: &str) -> Result<TranscriptionRun> {
+    let run = conn
+        .query_row(
+            "SELECT id, job_id, model_id, status, error, created_at, updated_at
+             FROM runs WHERE id = ?1",
+            params![id],
+            row_to_run,
+        )
+        .optional()?;
+    run.ok_or_else(|| CoreError::NotFound(format!("run `{id}`")))
+}
+
+fn update_run_status_on(
+    conn: &Connection,
+    id: &str,
+    status: RunStatus,
+    error: Option<&str>,
+) -> Result<TranscriptionRun> {
+    let updated = conn.execute(
+        "UPDATE runs SET status = ?2, error = ?3, updated_at = ?4 WHERE id = ?1",
+        params![id, status.as_str(), error, now_ms()],
+    )?;
+    if updated == 0 {
+        return Err(CoreError::NotFound(format!("run `{id}`")));
+    }
+    get_run_on(conn, id)
+}
+
+fn clear_segments_on(conn: &Connection, run_id: &str) -> Result<u32> {
+    let deleted = conn.execute(
+        "DELETE FROM segments WHERE run_id = ?1",
+        params![run_id],
+    )?;
+    Ok(deleted as u32)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert_segment_on(
+    conn: &Connection,
+    run_id: &str,
+    chunk_id: Option<i64>,
+    chunk_index: u32,
+    start_ms: i64,
+    end_ms: i64,
+    raw_text: &str,
+    speaker: Option<&str>,
+) -> Result<TranscriptSegment> {
+    let now = now_ms();
+    conn.execute(
+        "INSERT INTO segments
+            (run_id, chunk_id, chunk_index, start_ms, end_ms, raw_text, edited_text, speaker, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9)",
+        params![
+            run_id,
+            chunk_id,
+            chunk_index,
+            start_ms,
+            end_ms,
+            raw_text,
+            speaker,
+            now,
+            now
+        ],
+    )?;
+    let id = conn.last_insert_rowid();
+    Ok(TranscriptSegment {
+        id,
+        run_id: run_id.to_string(),
+        chunk_id,
+        chunk_index,
+        start_ms,
+        end_ms,
+        raw_text: raw_text.to_string(),
+        edited_text: None,
+        speaker: speaker.map(str::to_string),
+        created_at: now,
+        updated_at: now,
+    })
+}
+
+pub(crate) fn save_model_on(conn: &Connection, model: &ModelMetadata) -> Result<()> {
+    conn.execute(
+        "INSERT INTO models
+            (id, name, language, version, path, description, backend, license, size_bytes, sha256,
+             installed, created_at, source_kind, model_path, vocab_path, extra_args)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+         ON CONFLICT(id) DO UPDATE SET
+            name = excluded.name,
+            language = excluded.language,
+            version = excluded.version,
+            path = excluded.path,
+            description = excluded.description,
+            backend = excluded.backend,
+            license = excluded.license,
+            size_bytes = excluded.size_bytes,
+            sha256 = excluded.sha256,
+            installed = excluded.installed,
+            source_kind = excluded.source_kind,
+            model_path = excluded.model_path,
+            vocab_path = excluded.vocab_path,
+            extra_args = excluded.extra_args",
+        params![
+            model.id,
+            model.name,
+            model.language,
+            model.version,
+            model.model_path,
+            model.description,
+            model.backend.map(|b| b.as_str()),
+            model.license,
+            model.size_bytes.map(|bytes| bytes as i64),
+            model.sha256,
+            installed_to_sql(model.installed),
+            model.created_at,
+            model.source_kind.as_str(),
+            model.model_path,
+            model.vocab_path,
+            model.extra_args,
+        ],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn get_model_on(conn: &Connection, id: &str) -> Result<ModelMetadata> {
+    let model = conn
+        .query_row(
+            "SELECT id, name, language, version, COALESCE(model_path, path),
+                    source_kind, vocab_path, extra_args, description,
+                    backend, license, size_bytes, sha256, installed, created_at
+             FROM models WHERE id = ?1",
+            params![id],
+            row_to_model,
+        )
+        .optional()?;
+    model.ok_or_else(|| CoreError::NotFound(format!("model `{id}`")))
+}
+
+fn list_models_on(conn: &Connection) -> Result<Vec<ModelMetadata>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, language, version, COALESCE(model_path, path),
+                source_kind, vocab_path, extra_args, description,
+                backend, license, size_bytes, sha256, installed, created_at
+         FROM models ORDER BY created_at, id",
+    )?;
+    let rows = stmt.query_map([], row_to_model)?;
+    let mut models = Vec::new();
+    for row in rows {
+        models.push(row?);
+    }
+    Ok(models)
+}
+
+pub(crate) fn delete_model_on(conn: &Connection, id: &str) -> Result<bool> {
+    let deleted = conn.execute("DELETE FROM models WHERE id = ?1", params![id])?;
+    Ok(deleted > 0)
 }
 
 fn status_error(column: usize, message: String) -> rusqlite::Error {
@@ -738,6 +926,8 @@ fn row_to_segment(row: &Row<'_>) -> rusqlite::Result<TranscriptSegment> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::TempWorkDir;
+    use std::time::Instant;
 
     fn table_names(db: &Database) -> Vec<String> {
         let mut stmt = db
@@ -1000,5 +1190,223 @@ mod tests {
         // Deleting a run removes its segments.
         db.delete_run(&run.id).expect("delete run");
         assert!(db.list_segments(&run.id).expect("list").is_empty());
+    }
+
+    #[test]
+    fn create_job_with_run_persists_both_rows_linked() {
+        let db = Database::open_in_memory().expect("open");
+        let model = ModelMetadata::new("model-a", "my");
+        db.save_model(&model).expect("save model");
+        let (job, run) = db
+            .create_job_with_run("/audio/atomic.wav", Some(&model.id))
+            .expect("create job and run");
+
+        assert_eq!(job.status, JobStatus::Queued);
+        assert_eq!(run.job_id, job.id);
+        assert_eq!(run.model_id.as_deref(), Some(model.id.as_str()));
+        assert_eq!(run.status, RunStatus::Pending);
+        assert_eq!(db.get_job(&job.id).expect("job").id, job.id);
+        assert_eq!(db.get_run(&run.id).expect("run").job_id, job.id);
+        assert_eq!(db.list_runs(&job.id).expect("runs").len(), 1);
+    }
+
+    #[test]
+    fn busy_timeout_is_configured_with_wal_and_foreign_keys() {
+        let timeout_ms = BUSY_TIMEOUT.as_millis() as i64;
+
+        let memory = Database::open_in_memory().expect("open memory");
+        let memory_timeout: i64 = memory
+            .connection()
+            .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+            .expect("busy_timeout");
+        assert_eq!(memory_timeout, timeout_ms);
+        let fk: i64 = memory
+            .connection()
+            .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+            .expect("foreign_keys");
+        assert_eq!(fk, 1);
+
+        let work = TempWorkDir::new("athanscribe-db-pragmas").expect("temp dir");
+        let file = Database::open(work.path().join("pragmas.sqlite3")).expect("open file");
+        let file_timeout: i64 = file
+            .connection()
+            .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+            .expect("busy_timeout");
+        assert_eq!(file_timeout, timeout_ms);
+        let journal: String = file
+            .connection()
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .expect("journal_mode");
+        assert_eq!(journal.to_lowercase(), "wal");
+        let file_fk: i64 = file
+            .connection()
+            .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+            .expect("foreign_keys");
+        assert_eq!(file_fk, 1);
+    }
+
+    #[test]
+    fn second_writer_waits_for_the_lock_instead_of_failing_busy() {
+        let work = TempWorkDir::new("athanscribe-db-busy").expect("temp dir");
+        let path = work.path().join("busy.sqlite3");
+        let db_a = Database::open(&path).expect("open a");
+        let db_b = Database::open(&path).expect("open b");
+        let job = db_a.create_job("/audio/busy.wav").expect("create job");
+
+        // Second connection signals when the first writer holds the lock.
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel::<()>();
+        let job_id = job.id.clone();
+        let writer = std::thread::spawn(move || {
+            locked_rx.recv().expect("lock signal");
+            let started = Instant::now();
+            let result = db_b.update_job_status(&job_id, JobStatus::Transcribing, None);
+            (result, started.elapsed())
+        });
+
+        db_a.with_transaction(|conn| {
+            conn.execute(
+                "UPDATE jobs SET status = ?2, updated_at = ?3 WHERE id = ?1",
+                params![job.id, JobStatus::Preprocessing.as_str(), now_ms()],
+            )?;
+            locked_tx.send(()).expect("signal lock held");
+            std::thread::sleep(Duration::from_millis(250));
+            Ok(())
+        })
+        .expect("first writer commits");
+
+        let (result, waited) = writer.join().expect("writer thread");
+        let updated = result.expect("second writer must wait, not fail with SQLITE_BUSY");
+        assert_eq!(updated.status, JobStatus::Transcribing);
+        assert!(
+            waited >= Duration::from_millis(100),
+            "second writer did not wait for the first: {waited:?}"
+        );
+        assert_eq!(
+            db_a.get_job(&job.id).expect("job").status,
+            JobStatus::Transcribing
+        );
+    }
+
+    #[test]
+    fn complete_job_with_segments_rolls_back_and_surfaces_original_error() {
+        let db = Database::open_in_memory().expect("open");
+        let job = db.create_job("/audio/rollback.wav").expect("job");
+        let run = db.create_run(&job.id, None).expect("run");
+        db.start_job_and_run(&job.id, &run.id).expect("start");
+        db.update_job_status(&job.id, JobStatus::Merging, None)
+            .expect("merging");
+        let previous = db
+            .insert_segment(&run.id, None, 0, 0, 1_000, "previous text")
+            .expect("previous");
+
+        // The second segment violates CHECK (end_ms >= start_ms), so the
+        // transaction must roll back the delete and the first insert.
+        let bad = [
+            NewSegment {
+                chunk_id: None,
+                chunk_index: 0,
+                start_ms: 0,
+                end_ms: 1_000,
+                raw_text: "new first",
+                speaker: Some("SPEAKER_1"),
+            },
+            NewSegment {
+                chunk_id: None,
+                chunk_index: 1,
+                start_ms: 2_000,
+                end_ms: 1_500,
+                raw_text: "bad span",
+                speaker: None,
+            },
+        ];
+        let err = db
+            .complete_job_with_segments(&job.id, &run.id, &bad)
+            .expect_err("constraint failure");
+        assert!(matches!(err, CoreError::Database(_)), "unexpected: {err:?}");
+
+        let segments = db.list_segments(&run.id).expect("segments");
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].id, previous.id);
+        assert_eq!(segments[0].raw_text, "previous text");
+        assert_eq!(db.get_run(&run.id).expect("run").status, RunStatus::Running);
+        assert_eq!(db.get_job(&job.id).expect("job").status, JobStatus::Merging);
+
+        // The committed path replaces segments, stores speakers and marks
+        // both the run and its job completed.
+        let good = [
+            NewSegment {
+                chunk_id: None,
+                chunk_index: 0,
+                start_ms: 0,
+                end_ms: 1_000,
+                raw_text: "new first",
+                speaker: Some("SPEAKER_1"),
+            },
+            NewSegment {
+                chunk_id: None,
+                chunk_index: 1,
+                start_ms: 1_000,
+                end_ms: 2_000,
+                raw_text: "new second",
+                speaker: None,
+            },
+        ];
+        let stored = db
+            .complete_job_with_segments(&job.id, &run.id, &good)
+            .expect("commit");
+        assert_eq!(stored.len(), 2);
+        assert_eq!(stored[0].speaker.as_deref(), Some("SPEAKER_1"));
+        assert_eq!(stored[1].speaker, None);
+        assert_eq!(
+            db.get_job(&job.id).expect("job").status,
+            JobStatus::Completed
+        );
+        assert_eq!(
+            db.get_run(&run.id).expect("run").status,
+            RunStatus::Completed
+        );
+        let segments = db.list_segments(&run.id).expect("segments");
+        assert_eq!(segments.len(), 2);
+        assert_eq!(segments[0].raw_text, "new first");
+        assert_eq!(segments[1].raw_text, "new second");
+    }
+
+    #[test]
+    fn finish_job_and_run_rolls_back_when_the_job_update_fails() {
+        let db = Database::open_in_memory().expect("open");
+        let job = db.create_job("/audio/finish.wav").expect("job");
+        let run = db.create_run(&job.id, None).expect("run");
+        db.start_job_and_run(&job.id, &run.id).expect("start");
+
+        // The run update runs first, then the unknown job fails: the run
+        // must roll back to `running` with no error recorded.
+        let err = db
+            .finish_job_and_run(
+                "missing-job",
+                &run.id,
+                JobStatus::Failed,
+                RunStatus::Failed,
+                Some("boom"),
+            )
+            .expect_err("missing job");
+        assert!(matches!(err, CoreError::NotFound(_)));
+        let run_after = db.get_run(&run.id).expect("run");
+        assert_eq!(run_after.status, RunStatus::Running);
+        assert!(run_after.error.is_none());
+
+        db.finish_job_and_run(
+            &job.id,
+            &run.id,
+            JobStatus::Failed,
+            RunStatus::Failed,
+            Some("boom"),
+        )
+        .expect("finish");
+        assert_eq!(db.get_job(&job.id).expect("job").status, JobStatus::Failed);
+        assert_eq!(db.get_run(&run.id).expect("run").status, RunStatus::Failed);
+        assert_eq!(
+            db.get_run(&run.id).expect("run").error.as_deref(),
+            Some("boom")
+        );
     }
 }

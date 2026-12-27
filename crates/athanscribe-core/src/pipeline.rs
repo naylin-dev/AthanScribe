@@ -17,7 +17,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use crate::asr::{ChunkTranscription, Transcriber, TranscriptionRequest};
 use crate::audio::{CancelToken, ChunkConfig, PreparedChunk, preprocess_audio};
-use crate::db::{ChunkSpan, Database};
+use crate::db::{ChunkSpan, Database, NewSegment};
 use crate::error::{CoreError, Result};
 use crate::merge::{ChunkTranscript, MergedTranscript, join_text_fragments, merge_chunk_transcripts};
 use crate::models::{JobStatus, RunStatus, TranscriptSegment};
@@ -286,11 +286,10 @@ pub async fn run_pipeline(
 
     match result {
         Ok(mut outcome) => {
-            let persisted = db
-                .update_run_status(run_id, RunStatus::Completed, None)
-                .and_then(|_| db.update_job_status(job_id, JobStatus::Completed, None));
+            // Run/job completion and segment replacement were already
+            // committed atomically by `complete_job_with_segments`; only
+            // cleanup and the final progress event remain.
             cleanup_job_work_dir(db, job_id, work_dir);
-            persisted?;
             progress.emit(ProgressEvent::new(
                 PipelineStage::Completed,
                 ctx.completed_chunks,
@@ -311,8 +310,7 @@ pub async fn run_pipeline(
                 _ => (JobStatus::Failed, RunStatus::Failed, PipelineStage::Failed),
             };
             let message = error.to_string();
-            let _ = db.update_run_status(run_id, run_status, Some(&message));
-            let _ = db.update_job_status(job_id, job_status, Some(&message));
+            let _ = db.finish_job_and_run(job_id, run_id, job_status, run_status, Some(&message));
             cleanup_job_work_dir(db, job_id, work_dir);
             progress.emit(
                 ProgressEvent::new(
@@ -342,8 +340,7 @@ async fn run_pipeline_inner(
     ctx: &mut RunContext,
 ) -> Result<PipelineOutcome> {
     // ---- Preprocess -----------------------------------------------------
-    db.update_job_status(job_id, JobStatus::Preprocessing, None)?;
-    db.update_run_status(run_id, RunStatus::Running, None)?;
+    db.start_job_and_run(job_id, run_id)?;
     emit(
         progress,
         ctx,
@@ -420,33 +417,30 @@ async fn run_pipeline_inner(
         total_chunks,
         96,
     );
-    db.clear_segments(run_id)?;
-
-    let mut segments: Vec<TranscriptSegment> = Vec::new();
-    for merged_segment in &merged.segments {
-        if merged_segment.text.trim().is_empty() {
-            continue;
-        }
-        let chunk_id = chunk_ids.get(&merged_segment.chunk_index).copied();
-        let mut stored = db.insert_segment(
-            run_id,
-            chunk_id,
-            merged_segment.chunk_index,
-            merged_segment.start_ms,
-            merged_segment.end_ms,
-            &merged_segment.text,
-        )?;
-        if let Some(speaker) = chunk_speakers.get(&merged_segment.chunk_index) {
-            stored = db.update_segment_speaker(stored.id, Some(speaker))?;
-        }
-        segments.push(stored);
-    }
+    let new_segments: Vec<NewSegment<'_>> = merged
+        .segments
+        .iter()
+        .filter(|segment| !segment.text.trim().is_empty())
+        .map(|segment| NewSegment {
+            chunk_id: chunk_ids.get(&segment.chunk_index).copied(),
+            chunk_index: segment.chunk_index,
+            start_ms: segment.start_ms,
+            end_ms: segment.end_ms,
+            raw_text: segment.text.as_str(),
+            speaker: chunk_speakers
+                .get(&segment.chunk_index)
+                .map(String::as_str),
+        })
+        .collect();
+    // Replacing segments and marking the run/job completed commit together:
+    // a failure leaves the previous segments and statuses untouched.
+    let segments = db.complete_job_with_segments(job_id, run_id, &new_segments)?;
 
     Ok(PipelineOutcome {
         job_id: job_id.to_string(),
         run_id: run_id.to_string(),
-        job_status: JobStatus::Merging,
-        run_status: RunStatus::Running,
+        job_status: JobStatus::Completed,
+        run_status: RunStatus::Completed,
         duration_ms,
         chunk_count: total_chunks,
         segments,
