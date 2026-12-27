@@ -237,11 +237,18 @@ async fn build_transcriber(
         .ok()
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| "python3".to_string());
+    // A custom script via ATHANSCRIBE_SIDECAR_SCRIPT speaks the legacy
+    // one-process-per-chunk protocol unless it opts in; only the bundled
+    // reference script implements `--worker` (one process per job).
+    let uses_bundled_script = script_override.is_none();
     let script = script_override.unwrap_or_else(|| sidecar_script.to_path_buf());
 
     let mut transcriber = PythonSidecarTranscriber::new(program, script)
         .with_arg("--backend")
         .with_arg(backend.as_str());
+    if !uses_bundled_script {
+        transcriber = transcriber.with_per_chunk();
+    }
     transcriber = match model.source_kind {
         ModelSourceKind::HfRepo => transcriber.with_model_reference(model_path),
         _ => transcriber.with_model_path(PathBuf::from(model_path)),

@@ -57,10 +57,12 @@ cargo run -p athanscribe-cli
   `thura2/freococo-myanmar-asr-onnx` and by custom ONNX models registered
   with a vocabulary file.
 - **Other installed models** (Seamless, GGUF, ONNX without a vocabulary,
-  custom sidecars, and all `hf_repo` registrations) — run
-  `python3 <sidecar>.py` once per audio chunk through
-  `PythonSidecarTranscriber`. The sidecar script is bundled via `include_str!`
-  and written to `<app-data>/sidecar/athanscribe_sidecar.py` at startup.
+  custom sidecars, and all `hf_repo` registrations) — run the Python sidecar
+  through `PythonSidecarTranscriber`. One long-lived worker per job
+  (`python3 <sidecar>.py --worker ...`) loads the model once and transcribes
+  every chunk over a line-delimited JSON protocol. The sidecar script is
+  bundled via `include_str!` and written to
+  `<app-data>/sidecar/athanscribe_sidecar.py` at startup.
 
 Before starting a job the backend verifies the model is marked installed, its
 file exists on disk and (when a SHA-256 was recorded) that its checksum still
@@ -68,11 +70,27 @@ matches; failures surface as actionable messages in the UI
 (`model file ... is missing`, `checksum mismatch`, `required tool python3 ...`,
 or the sidecar's stderr such as a missing Python package).
 
-Protocol per chunk: the sidecar receives
+Worker protocol (bundled reference script): the worker is started once per job
+with `--worker --backend <gguf|onnx|seamless> --model <path> [--vocab <path>]`
+and must print `{"ready": true}` on stdout after loading the model. The app
+then writes one request per chunk to stdin:
+`{"chunk_index":0,"audio":"chunk.wav","start_ms":0,"end_ms":60000,"language":"my"}`,
+and the worker answers with one line per chunk:
+`{"chunk_index":0,"segments":[{"start_ms":..,"end_ms":..,"text":"..","speaker":null}]}`
+or `{"chunk_index":0,"error":"short message"}`. Responses are correlated by
+`chunk_index`, timestamps are absolute on the job timeline and text is
+canonical Myanmar Unicode. A non-zero exit (or missing ready line) fails the
+job with the worker's stderr. Cancellation kills the worker, and a chunk that
+exceeds `ATHANSCRIBE_SIDECAR_TIMEOUT_SECS` is reported as a timeout naming the
+chunk.
+
+One-shot protocol (custom scripts via `ATHANSCRIBE_SIDECAR_SCRIPT`; also
+supported by the reference script when `--worker` is omitted): the sidecar
+receives
 `--backend <gguf|onnx|seamless> --audio <chunk.wav> --start-ms <ms> --end-ms <ms> --language my --model <path>`
-and must print `{"segments":[{"start_ms":..,"end_ms":..,"text":"..","speaker":null}]}`
-on stdout (absolute job-timeline timestamps, canonical Myanmar Unicode). Non-zero
-exit codes fail the chunk with the stderr text.
+once per chunk and must print
+`{"segments":[{"start_ms":..,"end_ms":..,"text":"..","speaker":null}]}`
+on stdout. Non-zero exit codes fail the chunk with the stderr text.
 
 Python sidecar requirements by backend (skip this table for native ONNX CTC):
 
@@ -86,7 +104,10 @@ Python sidecar requirements by backend (skip this table for native ONNX CTC):
 
 The sidecar accepts optional `--vocab <path>` (vocabulary/tokenizer file) and
 ignores unknown extra arguments, so custom wrappers and future flags stay
-compatible. The `custom_sidecar` backend has no built-in implementation in the
+compatible. Custom scripts set through `ATHANSCRIBE_SIDECAR_SCRIPT` run the
+one-shot protocol above (one process per chunk); the bundled reference script
+is the one launched with `--worker`. The
+`custom_sidecar` backend has no built-in implementation in the
 reference script: point `ATHANSCRIBE_SIDECAR_SCRIPT` at a script of your own
 (see the protocol above) or the job fails with a clear configuration
 error. The ONNX CTC path decodes per-frame syllable ids greedily (collapse

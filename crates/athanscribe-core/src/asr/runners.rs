@@ -1,21 +1,30 @@
 //! Adapters for real local runners and optional external sidecars.
 //!
 //! [`PythonSidecarTranscriber`] is a real execution path: it spawns an
-//! external sidecar process per chunk, checks that the program, script and
-//! model file exist, and parses the JSON protocol described in
+//! external sidecar process, checks that the program, script and model file
+//! exist, and speaks the JSON protocol described in
 //! `crates/athanscribe-core/sidecar/athanscribe_sidecar.py` (bundled as
-//! [`SIDECAR_SCRIPT`]).
+//! [`SIDECAR_SCRIPT`]). In worker mode (the default) one long-lived
+//! `--worker` process per job loads the model once and transcribes every
+//! chunk over a line-per-message JSON protocol; legacy scripts that only
+//! support one process per chunk can opt out with
+//! [`PythonSidecarTranscriber::with_per_chunk`].
 //!
 //! [`LocalModelRunner`] remains an in-process adapter stub for future native
 //! GGUF/ONNX execution without an external process.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 
-use crate::asr::{ChunkTranscription, Transcriber, TranscriptionRequest, wait_for_cancel};
+use crate::asr::{
+    ChunkTranscription, TranscribedSegment, Transcriber, TranscriptionRequest, wait_for_cancel,
+};
 use crate::audio::CancelToken;
 use crate::error::{CoreError, Result};
 use crate::models::ModelBackend;
@@ -120,8 +129,15 @@ impl Transcriber for LocalModelRunner {
 }
 
 /// Real external-process adapter that runs the AthanScribe Python sidecar
-/// (or any script speaking the same JSON protocol) once per audio chunk.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// (or any script speaking the same JSON protocol).
+///
+/// In worker mode (default) one long-lived `--worker` process is started per
+/// job in [`Transcriber::begin_job`] and reused for every chunk, so the model
+/// is loaded once. With [`PythonSidecarTranscriber::with_per_chunk`] (used
+/// for legacy custom scripts) each chunk gets its own one-shot process.
+///
+/// The worker session is stored on this instance, so one instance serves one
+/// job at a time; run concurrent jobs with separate instances.
 pub struct PythonSidecarTranscriber {
     /// Interpreter or runner executable (for example `python3`).
     pub program: String,
@@ -139,7 +155,58 @@ pub struct PythonSidecarTranscriber {
     /// Per-chunk timeout; defaults to [`DEFAULT_SIDECAR_TIMEOUT`] (or
     /// `ATHANSCRIBE_SIDECAR_TIMEOUT_SECS` when set).
     pub timeout: Option<Duration>,
+    /// Use one long-lived `--worker` process per job (model loaded once)
+    /// instead of one process per chunk.
+    pub worker: bool,
+    /// Running job-scoped worker, if any (only in worker mode).
+    session: Mutex<Option<SidecarWorker>>,
 }
+
+impl std::fmt::Debug for PythonSidecarTranscriber {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PythonSidecarTranscriber")
+            .field("program", &self.program)
+            .field("script_path", &self.script_path)
+            .field("model_path", &self.model_path)
+            .field("require_local_model", &self.require_local_model)
+            .field("vocab_path", &self.vocab_path)
+            .field("args", &self.args)
+            .field("timeout", &self.timeout)
+            .field("worker", &self.worker)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Clone for PythonSidecarTranscriber {
+    fn clone(&self) -> Self {
+        Self {
+            program: self.program.clone(),
+            script_path: self.script_path.clone(),
+            model_path: self.model_path.clone(),
+            require_local_model: self.require_local_model,
+            vocab_path: self.vocab_path.clone(),
+            args: self.args.clone(),
+            timeout: self.timeout,
+            worker: self.worker,
+            session: Mutex::new(None),
+        }
+    }
+}
+
+impl PartialEq for PythonSidecarTranscriber {
+    fn eq(&self, other: &Self) -> bool {
+        self.program == other.program
+            && self.script_path == other.script_path
+            && self.model_path == other.model_path
+            && self.require_local_model == other.require_local_model
+            && self.vocab_path == other.vocab_path
+            && self.args == other.args
+            && self.timeout == other.timeout
+            && self.worker == other.worker
+    }
+}
+
+impl Eq for PythonSidecarTranscriber {}
 
 impl PythonSidecarTranscriber {
     /// Build a sidecar adapter for `program script_path`.
@@ -152,7 +219,22 @@ impl PythonSidecarTranscriber {
             vocab_path: None,
             args: Vec::new(),
             timeout: Some(default_sidecar_timeout()),
+            worker: true,
+            session: Mutex::new(None),
         }
+    }
+
+    /// Use one long-lived `--worker` process per job (the default).
+    pub fn with_worker(mut self) -> Self {
+        self.worker = true;
+        self
+    }
+
+    /// Run one sidecar process per chunk instead of a long-lived worker;
+    /// required for legacy scripts that do not implement `--worker`.
+    pub fn with_per_chunk(mut self) -> Self {
+        self.worker = false;
+        self
     }
 
     /// Pass a local model file/directory via `--model`; it must exist on disk.
@@ -276,6 +358,29 @@ enum WaitOutcome {
     TimedOut,
 }
 
+/// How awaiting a sidecar step ended before it produced its result.
+enum Interruptible<T> {
+    Done(T),
+    Cancelled,
+    TimedOut,
+}
+
+/// Await `future` until it completes, cancellation is requested, or the
+/// timeout elapses.
+async fn run_interruptible<F: std::future::Future>(
+    future: F,
+    cancel: Option<&CancelToken>,
+    timeout: Option<Duration>,
+) -> Interruptible<F::Output> {
+    tokio::pin!(future);
+    tokio::select! {
+        biased;
+        _ = wait_for_cancel(cancel) => Interruptible::Cancelled,
+        _ = wait_for_timeout(timeout) => Interruptible::TimedOut,
+        output = &mut future => Interruptible::Done(output),
+    }
+}
+
 /// Kill the child and reap it so no zombie process is left behind.
 async fn terminate_child(child: &mut tokio::process::Child) {
     let _ = child.start_kill();
@@ -307,7 +412,52 @@ fn spawn_error(program: &str, err: std::io::Error) -> CoreError {
     }
 }
 
+/// Request line written to a `--worker` sidecar process on stdin.
+#[derive(Debug, Serialize)]
+struct WorkerRequest<'a> {
+    chunk_index: u32,
+    audio: String,
+    start_ms: i64,
+    end_ms: i64,
+    language: &'a str,
+}
+
+/// One protocol line read from a `--worker` sidecar process on stdout.
+#[derive(Debug, Default, Deserialize)]
+struct WorkerMessage {
+    #[serde(default)]
+    ready: Option<bool>,
+    #[serde(default)]
+    chunk_index: Option<u32>,
+    #[serde(default)]
+    segments: Option<Vec<TranscribedSegment>>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+/// A running `--worker` sidecar process: one per job, model loaded once.
+struct SidecarWorker {
+    child: tokio::process::Child,
+    stdin: tokio::process::ChildStdin,
+    lines: tokio::sync::mpsc::UnboundedReceiver<String>,
+    stderr: Arc<Mutex<Vec<u8>>>,
+    /// Responses that arrived ahead of the chunk they belong to, keyed by
+    /// `chunk_index`, so out-of-order worker output still lines up.
+    pending: HashMap<u32, ChunkTranscription>,
+}
+
 impl PythonSidecarTranscriber {
+    /// Actionable error for a chunk that exceeded the configured timeout.
+    fn timeout_error(&self, chunk_index: u32) -> CoreError {
+        let timeout = self.timeout.unwrap_or_default();
+        CoreError::Asr(format!(
+            "sidecar timed out after {} ms on chunk {}; raise {} to allow longer chunks",
+            timeout.as_millis(),
+            chunk_index,
+            SIDECAR_TIMEOUT_ENV
+        ))
+    }
+
     /// Spawn the sidecar for one chunk and wait for it to finish.
     ///
     /// The wait ends early on cancellation (the child is killed and reaped,
@@ -350,13 +500,7 @@ impl PythonSidecarTranscriber {
                 terminate_child(&mut child).await;
                 stdout_reader.abort();
                 stderr_reader.abort();
-                let timeout = self.timeout.unwrap_or_default();
-                return Err(CoreError::Asr(format!(
-                    "sidecar timed out after {} ms on chunk {}; raise {} to allow longer chunks",
-                    timeout.as_millis(),
-                    request.chunk_index,
-                    SIDECAR_TIMEOUT_ENV
-                )));
+                return Err(self.timeout_error(request.chunk_index));
             }
             WaitOutcome::Exited(status) => {
                 status.map_err(|err| spawn_error(&self.program, err))?
@@ -371,32 +515,296 @@ impl PythonSidecarTranscriber {
             stderr,
         })
     }
-}
 
-#[async_trait]
-impl Transcriber for PythonSidecarTranscriber {
-    fn name(&self) -> &str {
-        "python-sidecar-transcriber"
+    /// Command for the long-lived `--worker` process (model loaded once).
+    fn build_worker_command(&self) -> tokio::process::Command {
+        let mut command = tokio::process::Command::new(&self.program);
+        command.arg(&self.script_path).arg("--worker");
+        if let Some(model_path) = &self.model_path {
+            command.arg("--model").arg(model_path);
+        }
+        if let Some(vocab_path) = &self.vocab_path {
+            command.arg("--vocab").arg(vocab_path);
+        }
+        command.args(&self.args);
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        command
     }
 
-    async fn transcribe(
+    fn lock_session(&self) -> std::sync::MutexGuard<'_, Option<SidecarWorker>> {
+        match self.session.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    /// Start a `--worker` process and wait for its `{"ready": true}` line.
+    ///
+    /// The model is loaded once during startup; a startup failure (non-zero
+    /// exit, invalid ready line, timeout or cancellation) kills and reaps the
+    /// child before returning.
+    async fn start_worker(&self, cancel: Option<&CancelToken>) -> Result<SidecarWorker> {
+        let mut child = self
+            .build_worker_command()
+            .spawn()
+            .map_err(|err| spawn_error(&self.program, err))?;
+
+        let Some(stdin) = child.stdin.take() else {
+            terminate_child(&mut child).await;
+            return Err(CoreError::Asr(
+                "sidecar worker has no stdin pipe".to_string(),
+            ));
+        };
+
+        let stderr: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        if let Some(mut pipe) = child.stderr.take() {
+            let buffer = Arc::clone(&stderr);
+            tokio::spawn(async move {
+                use tokio::io::AsyncReadExt;
+                let mut chunk = [0u8; 2048];
+                loop {
+                    match pipe.read(&mut chunk).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => {
+                            if let Ok(mut guard) = buffer.lock() {
+                                guard.extend_from_slice(&chunk[..read]);
+                                if guard.len() > 8192 {
+                                    let cut = guard.len() - 8192;
+                                    guard.drain(..cut);
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
+        let (line_tx, lines) = tokio::sync::mpsc::unbounded_channel();
+        if let Some(pipe) = child.stdout.take() {
+            tokio::spawn(async move {
+                use tokio::io::{AsyncBufReadExt, BufReader};
+                let mut reader = BufReader::new(pipe).lines();
+                while let Ok(Some(line)) = reader.next_line().await {
+                    if line_tx.send(line).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+
+        let mut worker = SidecarWorker {
+            child,
+            stdin,
+            lines,
+            stderr,
+            pending: HashMap::new(),
+        };
+
+        let ready_line = match run_interruptible(worker.lines.recv(), cancel, self.timeout).await {
+            Interruptible::Cancelled => {
+                terminate_child(&mut worker.child).await;
+                return Err(CoreError::Cancelled);
+            }
+            Interruptible::TimedOut => {
+                let timeout = self.timeout.unwrap_or_default();
+                terminate_child(&mut worker.child).await;
+                return Err(CoreError::Asr(format!(
+                    "sidecar worker did not become ready within {} ms; raise {} to allow a slower model load",
+                    timeout.as_millis(),
+                    SIDECAR_TIMEOUT_ENV
+                )));
+            }
+            Interruptible::Done(None) => {
+                terminate_child(&mut worker.child).await;
+                return Err(CoreError::Asr(format!(
+                    "sidecar worker exited during startup: {}",
+                    stderr_detail(&worker.stderr)
+                )));
+            }
+            Interruptible::Done(Some(line)) => line,
+        };
+
+        let trimmed = ready_line.trim();
+        let parsed = serde_json::from_str::<WorkerMessage>(trimmed);
+        match parsed {
+            Ok(message) if message.ready == Some(true) => Ok(worker),
+            Ok(_) => {
+                let preview: String = trimmed.chars().take(200).collect();
+                terminate_child(&mut worker.child).await;
+                Err(CoreError::Asr(format!(
+                    "sidecar worker did not report ready (expected {{\"ready\": true}}; got: {preview})"
+                )))
+            }
+            Err(err) => {
+                let preview: String = trimmed.chars().take(200).collect();
+                terminate_child(&mut worker.child).await;
+                Err(CoreError::Asr(format!(
+                    "invalid sidecar worker ready line: {err} (line started with: {preview})"
+                )))
+            }
+        }
+    }
+
+    /// Send one chunk request to the running worker and read responses until
+    /// the one tagged with this chunk's `chunk_index` arrives.
+    ///
+    /// Returns the result and whether the worker is still healthy and should
+    /// be kept for the next chunk.
+    async fn transcribe_with_worker(
+        &self,
+        worker: &mut SidecarWorker,
+        request: &TranscriptionRequest,
+        cancel: Option<&CancelToken>,
+    ) -> (Result<ChunkTranscription>, bool) {
+        if let Some(transcription) = worker.pending.remove(&request.chunk_index) {
+            return (Ok(transcription), true);
+        }
+
+        let line = match serde_json::to_string(&WorkerRequest {
+            chunk_index: request.chunk_index,
+            audio: request.audio_path.to_string_lossy().to_string(),
+            start_ms: request.start_ms,
+            end_ms: request.end_ms,
+            language: &request.language,
+        }) {
+            Ok(line) => line,
+            Err(err) => {
+                return (
+                    Err(CoreError::Asr(format!(
+                        "could not encode worker request for chunk {}: {err}",
+                        request.chunk_index
+                    ))),
+                    true,
+                );
+            }
+        };
+
+        let wrote = {
+            use tokio::io::AsyncWriteExt;
+            let write = async {
+                worker.stdin.write_all(line.as_bytes()).await?;
+                worker.stdin.write_all(b"\n").await?;
+                worker.stdin.flush().await
+            };
+            run_interruptible(write, cancel, self.timeout).await
+        };
+        match wrote {
+            Interruptible::Cancelled => {
+                terminate_child(&mut worker.child).await;
+                return (Err(CoreError::Cancelled), false);
+            }
+            Interruptible::TimedOut => {
+                terminate_child(&mut worker.child).await;
+                return (Err(self.timeout_error(request.chunk_index)), false);
+            }
+            Interruptible::Done(Err(err)) => {
+                terminate_child(&mut worker.child).await;
+                return (
+                    Err(CoreError::Asr(format!(
+                        "failed to send chunk {} to sidecar worker: {err}",
+                        request.chunk_index
+                    ))),
+                    false,
+                );
+            }
+            Interruptible::Done(Ok(())) => {}
+        }
+
+        let deadline = self
+            .timeout
+            .map(|timeout| tokio::time::Instant::now() + timeout);
+        loop {
+            let remaining = deadline.map(|deadline| {
+                deadline
+                    .saturating_duration_since(tokio::time::Instant::now())
+                    .max(Duration::from_millis(1))
+            });
+            let waited = run_interruptible(worker.lines.recv(), cancel, remaining).await;
+            let line = match waited {
+                Interruptible::Cancelled => {
+                    terminate_child(&mut worker.child).await;
+                    return (Err(CoreError::Cancelled), false);
+                }
+                Interruptible::TimedOut => {
+                    terminate_child(&mut worker.child).await;
+                    return (Err(self.timeout_error(request.chunk_index)), false);
+                }
+                Interruptible::Done(None) => {
+                    terminate_child(&mut worker.child).await;
+                    return (
+                        Err(CoreError::Asr(format!(
+                            "sidecar worker exited while transcribing chunk {}: {}",
+                            request.chunk_index,
+                            stderr_detail(&worker.stderr)
+                        ))),
+                        false,
+                    );
+                }
+                Interruptible::Done(Some(line)) => line,
+            };
+
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let message = match serde_json::from_str::<WorkerMessage>(trimmed) {
+                Ok(message) => message,
+                Err(err) => {
+                    let preview: String = trimmed.chars().take(200).collect();
+                    terminate_child(&mut worker.child).await;
+                    return (
+                        Err(CoreError::Asr(format!(
+                            "invalid sidecar worker output on chunk {}: {err} (line started with: {preview})",
+                            request.chunk_index
+                        ))),
+                        false,
+                    );
+                }
+            };
+            if message.ready == Some(true) && message.chunk_index.is_none() {
+                continue;
+            }
+            let Some(chunk_index) = message.chunk_index else {
+                terminate_child(&mut worker.child).await;
+                return (
+                    Err(CoreError::Asr(format!(
+                        "sidecar worker sent a message without chunk_index while transcribing chunk {}",
+                        request.chunk_index
+                    ))),
+                    false,
+                );
+            };
+            if let Some(error) = message.error {
+                return (
+                    Err(CoreError::Asr(format!(
+                        "sidecar worker failed on chunk {chunk_index}: {error}"
+                    ))),
+                    true,
+                );
+            }
+            let transcription = ChunkTranscription::new(message.segments.unwrap_or_default());
+            if chunk_index == request.chunk_index {
+                return (Ok(transcription), true);
+            }
+            // A response for another chunk: keep it keyed by chunk_index so a
+            // worker that answers out of order still lines up.
+            worker.pending.insert(chunk_index, transcription);
+        }
+    }
+
+    /// One-shot transcription with a dedicated sidecar process for this chunk.
+    async fn transcribe_one_shot(
         &self,
         request: &TranscriptionRequest,
         cancel: Option<&CancelToken>,
     ) -> Result<ChunkTranscription> {
-        if cancel.is_some_and(CancelToken::is_cancelled) {
-            return Err(CoreError::Cancelled);
-        }
         self.check_available().await?;
         if cancel.is_some_and(CancelToken::is_cancelled) {
             return Err(CoreError::Cancelled);
-        }
-
-        if !request.audio_path.is_file() {
-            return Err(CoreError::Asr(format!(
-                "audio chunk not found at `{}`",
-                request.audio_path.display()
-            )));
         }
 
         let output = self.run_sidecar(request, cancel).await?;
@@ -431,6 +839,81 @@ impl Transcriber for PythonSidecarTranscriber {
                 request.chunk_index
             ))
         })
+    }
+}
+
+/// Stderr captured so far from a sidecar worker, trimmed for error messages.
+fn stderr_detail(stderr: &Arc<Mutex<Vec<u8>>>) -> String {
+    let bytes = match stderr.lock() {
+        Ok(guard) => guard.clone(),
+        Err(poisoned) => poisoned.into_inner().clone(),
+    };
+    let text = String::from_utf8_lossy(&bytes).trim().to_string();
+    if text.is_empty() {
+        "no error output".to_string()
+    } else {
+        text
+    }
+}
+
+#[async_trait]
+impl Transcriber for PythonSidecarTranscriber {
+    fn name(&self) -> &str {
+        "python-sidecar-transcriber"
+    }
+
+    async fn begin_job(&self, cancel: Option<&CancelToken>) -> Result<()> {
+        if !self.worker {
+            return Ok(());
+        }
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            return Err(CoreError::Cancelled);
+        }
+        self.check_available().await?;
+        let worker = self.start_worker(cancel).await?;
+        let stale = self.lock_session().take();
+        if let Some(mut stale) = stale {
+            terminate_child(&mut stale.child).await;
+        }
+        *self.lock_session() = Some(worker);
+        Ok(())
+    }
+
+    async fn end_job(&self) {
+        let worker = self.lock_session().take();
+        if let Some(mut worker) = worker {
+            terminate_child(&mut worker.child).await;
+        }
+    }
+
+    async fn transcribe(
+        &self,
+        request: &TranscriptionRequest,
+        cancel: Option<&CancelToken>,
+    ) -> Result<ChunkTranscription> {
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            return Err(CoreError::Cancelled);
+        }
+        if !request.audio_path.is_file() {
+            return Err(CoreError::Asr(format!(
+                "audio chunk not found at `{}` (chunk {})",
+                request.audio_path.display(),
+                request.chunk_index
+            )));
+        }
+
+        let session = self.lock_session().take();
+        match session {
+            Some(mut worker) => {
+                let (result, healthy) =
+                    self.transcribe_with_worker(&mut worker, request, cancel).await;
+                if healthy {
+                    *self.lock_session() = Some(worker);
+                }
+                result
+            }
+            None => self.transcribe_one_shot(request, cancel).await,
+        }
     }
 }
 
@@ -484,6 +967,9 @@ mod tests {
     fn bundled_sidecar_script_is_available() {
         assert!(SIDECAR_SCRIPT.contains("def main"));
         assert!(SIDECAR_SCRIPT.contains("--start-ms"));
+        assert!(SIDECAR_SCRIPT.contains("--worker"));
+        assert!(SIDECAR_SCRIPT.contains("\"ready\""));
+        assert!(SIDECAR_SCRIPT.contains("sys.stdin.reconfigure"));
         assert!(SIDECAR_SCRIPT.contains("seamless"));
         assert!(SIDECAR_SCRIPT.contains("gguf"));
     }
@@ -821,5 +1307,319 @@ time.sleep(30)
         assert_eq!(parse_timeout_override(Some("0")), None);
         assert_eq!(parse_timeout_override(Some("abc")), None);
         assert_eq!(parse_timeout_override(None), None);
+    }
+
+    /// Stub worker speaking the `--worker` line protocol. It records every
+    /// process start and every model load so tests can count them.
+    const WORKER_STUB_SCRIPT: &str = r#"
+import argparse, json, os, sys, time
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--worker", action="store_true")
+parser.add_argument("--model", default=None)
+parser.add_argument("--vocab", default=None)
+parser.add_argument("--starts-file", default=None)
+parser.add_argument("--loads-file", default=None)
+parser.add_argument("--pid-file", default=None)
+parser.add_argument("--request-file", default=None)
+parser.add_argument("--delay", type=float, default=0.0)
+parser.add_argument("--fail-on", type=int, default=None)
+parser.add_argument("--shuffle", action="store_true")
+args, _ = parser.parse_known_args()
+
+def record(path, line):
+    if path:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+
+record(args.starts_file, "start")
+if args.pid_file:
+    with open(args.pid_file, "w", encoding="utf-8") as fh:
+        fh.write(str(os.getpid()))
+record(args.loads_file, "load")
+
+if not args.worker:
+    print(json.dumps({"segments": []}))
+    sys.exit(0)
+
+print(json.dumps({"ready": True}), flush=True)
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    request = json.loads(raw)
+    idx = request.get("chunk_index")
+    record(args.request_file, "request %s" % idx)
+    if args.delay:
+        time.sleep(args.delay)
+    if args.fail_on is not None and idx == args.fail_on:
+        print(json.dumps({"chunk_index": idx, "error": "stub failure on chunk %s" % idx}), flush=True)
+        continue
+    if args.shuffle and idx == 0:
+        print(json.dumps({"chunk_index": 1, "segments": [{
+            "start_ms": 1000, "end_ms": 2000,
+            "text": "worker chunk 1", "speaker": None}]}), flush=True)
+    print(json.dumps({"chunk_index": idx, "segments": [{
+        "start_ms": request["start_ms"], "end_ms": request["end_ms"],
+        "text": "worker chunk %s" % idx, "speaker": None}]}), flush=True)
+"#;
+
+    fn span_request(
+        audio: &Path,
+        chunk_index: u32,
+        start_ms: i64,
+        end_ms: i64,
+    ) -> TranscriptionRequest {
+        TranscriptionRequest {
+            chunk_index,
+            audio_path: audio.to_path_buf(),
+            start_ms,
+            end_ms,
+            language: "my".to_string(),
+        }
+    }
+
+    fn record_count(path: &Path) -> usize {
+        fs::read_to_string(path)
+            .map(|text| text.lines().count())
+            .unwrap_or(0)
+    }
+
+    /// Write the worker stub and a dummy chunk file; returns their paths.
+    fn worker_fixture(work: &TempWorkDir) -> (PathBuf, PathBuf) {
+        let script = work.path().join("worker_stub.py");
+        fs::write(&script, WORKER_STUB_SCRIPT).expect("script");
+        let audio = work.path().join("chunk.wav");
+        fs::write(&audio, b"RIFF").expect("audio");
+        (script, audio)
+    }
+
+    #[tokio::test]
+    async fn sidecar_worker_loads_model_once_and_transcribes_every_chunk() {
+        if !has_python() {
+            eprintln!("skipping: python3 not installed");
+            return;
+        }
+        let work = TempWorkDir::new("athanscribe-worker-multi").expect("temp dir");
+        let (script, audio) = worker_fixture(&work);
+        let starts = work.path().join("starts.txt");
+        let loads = work.path().join("loads.txt");
+
+        let transcriber = PythonSidecarTranscriber::new("python3", &script)
+            .with_arg("--starts-file")
+            .with_arg(starts.to_string_lossy())
+            .with_arg("--loads-file")
+            .with_arg(loads.to_string_lossy());
+        transcriber.begin_job(None).await.expect("begin job");
+
+        for (index, start_ms, end_ms) in [(0, 0, 1_000), (1, 1_000, 2_000), (2, 2_000, 3_000)] {
+            let result = transcriber
+                .transcribe(&span_request(&audio, index, start_ms, end_ms), None)
+                .await
+                .expect("chunk result");
+            assert_eq!(result.segments.len(), 1);
+            assert_eq!(result.segments[0].text, format!("worker chunk {index}"));
+            assert_eq!(result.segments[0].start_ms, start_ms);
+            assert_eq!(result.segments[0].end_ms, end_ms);
+        }
+        transcriber.end_job().await;
+
+        assert_eq!(record_count(&starts), 1, "one worker process per job");
+        assert_eq!(record_count(&loads), 1, "model loaded once per job");
+    }
+
+    #[tokio::test]
+    async fn sidecar_worker_correlates_out_of_order_responses_by_chunk_index() {
+        if !has_python() {
+            eprintln!("skipping: python3 not installed");
+            return;
+        }
+        let work = TempWorkDir::new("athanscribe-worker-shuffle").expect("temp dir");
+        let (script, audio) = worker_fixture(&work);
+        let starts = work.path().join("starts.txt");
+
+        let transcriber = PythonSidecarTranscriber::new("python3", &script)
+            .with_arg("--shuffle")
+            .with_arg("--starts-file")
+            .with_arg(starts.to_string_lossy());
+        transcriber.begin_job(None).await.expect("begin job");
+
+        let first = transcriber
+            .transcribe(&span_request(&audio, 0, 0, 1_000), None)
+            .await
+            .expect("chunk 0");
+        assert_eq!(first.segments[0].text, "worker chunk 0");
+        assert_eq!(first.segments[0].start_ms, 0);
+        assert_eq!(first.segments[0].end_ms, 1_000);
+
+        // The worker answered chunk 1 before chunk 0; the parent stashed that
+        // response and returns it for chunk 1 now, without confusing the two.
+        let second = transcriber
+            .transcribe(&span_request(&audio, 1, 1_000, 2_000), None)
+            .await
+            .expect("chunk 1");
+        assert_eq!(second.segments[0].text, "worker chunk 1");
+        assert_eq!(second.segments[0].start_ms, 1_000);
+        assert_eq!(second.segments[0].end_ms, 2_000);
+
+        transcriber.end_job().await;
+        assert_eq!(record_count(&starts), 1);
+    }
+
+    #[tokio::test]
+    async fn sidecar_worker_error_names_failing_chunk_and_keeps_worker() {
+        if !has_python() {
+            eprintln!("skipping: python3 not installed");
+            return;
+        }
+        let work = TempWorkDir::new("athanscribe-worker-fail").expect("temp dir");
+        let (script, audio) = worker_fixture(&work);
+        let starts = work.path().join("starts.txt");
+
+        let transcriber = PythonSidecarTranscriber::new("python3", &script)
+            .with_arg("--fail-on")
+            .with_arg("1")
+            .with_arg("--starts-file")
+            .with_arg(starts.to_string_lossy());
+        transcriber.begin_job(None).await.expect("begin job");
+
+        transcriber
+            .transcribe(&span_request(&audio, 0, 0, 1_000), None)
+            .await
+            .expect("chunk 0");
+        let err = transcriber
+            .transcribe(&span_request(&audio, 1, 1_000, 2_000), None)
+            .await
+            .expect_err("chunk 1 fails");
+        match &err {
+            CoreError::Asr(message) => {
+                assert!(message.contains("chunk 1"), "{message}");
+                assert!(message.contains("stub failure on chunk 1"), "{message}");
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+        // The worker stays alive after a per-chunk error.
+        let third = transcriber
+            .transcribe(&span_request(&audio, 2, 2_000, 3_000), None)
+            .await
+            .expect("chunk 2");
+        assert_eq!(third.segments[0].text, "worker chunk 2");
+
+        transcriber.end_job().await;
+        assert_eq!(record_count(&starts), 1);
+    }
+
+    #[tokio::test]
+    async fn sidecar_worker_cancellation_kills_process_promptly() {
+        if !has_python() {
+            eprintln!("skipping: python3 not installed");
+            return;
+        }
+        let work = TempWorkDir::new("athanscribe-worker-cancel").expect("temp dir");
+        let (script, audio) = worker_fixture(&work);
+        let pid_file = work.path().join("pid.txt");
+        let request_file = work.path().join("requests.txt");
+
+        let transcriber = PythonSidecarTranscriber::new("python3", &script)
+            .with_arg("--delay")
+            .with_arg("30")
+            .with_arg("--pid-file")
+            .with_arg(pid_file.to_string_lossy())
+            .with_arg("--request-file")
+            .with_arg(request_file.to_string_lossy());
+        transcriber.begin_job(None).await.expect("begin job");
+
+        let token = CancelToken::new();
+        let canceller = token.clone();
+        let probe = request_file.clone();
+        // Cancel only once the stub has actually received the chunk request,
+        // so the test exercises cancellation mid-chunk.
+        tokio::spawn(async move {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while std::time::Instant::now() < deadline && record_count(&probe) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            canceller.cancel();
+        });
+        let started = std::time::Instant::now();
+        let err = transcriber
+            .transcribe(&span_request(&audio, 0, 0, 1_000), Some(&token))
+            .await
+            .expect_err("cancelled");
+        let elapsed = started.elapsed();
+
+        assert!(matches!(err, CoreError::Cancelled), "unexpected error: {err:?}");
+        assert_eq!(
+            record_count(&request_file),
+            1,
+            "stub never received the chunk request before cancel"
+        );
+        assert!(elapsed < Duration::from_secs(5), "cancel took {elapsed:?}");
+        let pid = read_pid(&pid_file).expect("worker wrote its pid");
+        assert!(!process_alive(pid), "worker process {pid} still running");
+        transcriber.end_job().await;
+    }
+
+    #[tokio::test]
+    async fn sidecar_worker_timeout_names_chunk_and_reaps_process() {
+        if !has_python() {
+            eprintln!("skipping: python3 not installed");
+            return;
+        }
+        let work = TempWorkDir::new("athanscribe-worker-timeout").expect("temp dir");
+        let (script, audio) = worker_fixture(&work);
+        let pid_file = work.path().join("pid.txt");
+
+        let transcriber = PythonSidecarTranscriber::new("python3", &script)
+            .with_arg("--delay")
+            .with_arg("30")
+            .with_arg("--pid-file")
+            .with_arg(pid_file.to_string_lossy())
+            .with_timeout(Duration::from_secs(2));
+        transcriber.begin_job(None).await.expect("begin job");
+
+        let started = std::time::Instant::now();
+        let err = transcriber
+            .transcribe(&span_request(&audio, 4, 0, 1_000), None)
+            .await
+            .expect_err("timeout");
+        let elapsed = started.elapsed();
+        match &err {
+            CoreError::Asr(message) => {
+                assert!(message.contains("timed out after 2000 ms on chunk 4"), "{message}");
+                assert!(message.contains(SIDECAR_TIMEOUT_ENV), "{message}");
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+        assert!(elapsed < Duration::from_secs(10), "timeout took {elapsed:?}");
+        if let Some(pid) = read_pid(&pid_file) {
+            assert!(!process_alive(pid), "worker process {pid} still running");
+        }
+        transcriber.end_job().await;
+    }
+
+    #[tokio::test]
+    async fn sidecar_worker_startup_failure_reports_stderr() {
+        if !has_python() {
+            eprintln!("skipping: python3 not installed");
+            return;
+        }
+        let work = TempWorkDir::new("athanscribe-worker-startup").expect("temp dir");
+        let script = work.path().join("broken_worker.py");
+        fs::write(
+            &script,
+            "import sys\nsys.stderr.write('model load exploded\\n')\nsys.exit(3)\n",
+        )
+        .expect("script");
+
+        let transcriber = PythonSidecarTranscriber::new("python3", &script);
+        let err = transcriber.begin_job(None).await.expect_err("startup fails");
+        match &err {
+            CoreError::Asr(message) => {
+                assert!(message.contains("exited during startup"), "{message}");
+                assert!(message.contains("model load exploded"), "{message}");
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
     }
 }

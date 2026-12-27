@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use crate::asr::{ChunkTranscription, Transcriber, TranscriptionRequest};
-use crate::audio::{CancelToken, ChunkConfig, preprocess_audio};
+use crate::audio::{CancelToken, ChunkConfig, PreparedChunk, preprocess_audio};
 use crate::db::{ChunkSpan, Database};
 use crate::error::{CoreError, Result};
 use crate::merge::{ChunkTranscript, MergedTranscript, join_text_fragments, merge_chunk_transcripts};
@@ -381,50 +381,22 @@ async fn run_pipeline_inner(
     let mut chunk_transcripts: Vec<ChunkTranscript> = Vec::with_capacity(prepared.chunks.len());
     let mut chunk_speakers: HashMap<u32, String> = HashMap::new();
 
-    for chunk in &prepared.chunks {
-        if cancel.is_some_and(|token| token.is_cancelled()) {
-            return Err(CoreError::Cancelled);
-        }
-
-        let request = TranscriptionRequest {
-            chunk_index: chunk.chunk_index,
-            audio_path: chunk.path.clone(),
-            start_ms: chunk.start_ms,
-            end_ms: chunk.end_ms,
-            language: config.language.clone(),
-        };
-        let transcription = transcriber.transcribe(&request, cancel).await?;
-        // Backends that cannot interrupt an in-flight chunk (blocking native
-        // ONNX inference) still report cancellation once the chunk returns.
-        if cancel.is_some_and(|token| token.is_cancelled()) {
-            return Err(CoreError::Cancelled);
-        }
-        let (text, speaker) = summarize_chunk(&transcription);
-        if let Some(speaker) = speaker {
-            chunk_speakers.insert(chunk.chunk_index, speaker);
-        }
-        chunk_transcripts.push(ChunkTranscript {
-            chunk_index: chunk.chunk_index,
-            start_ms: chunk.start_ms,
-            end_ms: chunk.end_ms,
-            text,
-        });
-
-        ctx.completed_chunks = ctx.completed_chunks.saturating_add(1);
-        let percent = if total_chunks == 0 {
-            90
-        } else {
-            10 + ((u32::from(ctx.completed_chunks.min(total_chunks)) * 80) / total_chunks) as u8
-        };
-        emit(
-            progress,
-            ctx,
-            PipelineStage::Transcribing,
-            ctx.completed_chunks,
-            total_chunks,
-            percent,
-        );
-    }
+    // One job-scoped session: the sidecar worker starts here (model loaded
+    // once) and is released after the last chunk, including on error/cancel.
+    transcriber.begin_job(cancel).await?;
+    let transcribed = transcribe_chunks(
+        transcriber,
+        &prepared.chunks,
+        &config.language,
+        cancel,
+        progress,
+        ctx,
+        &mut chunk_transcripts,
+        &mut chunk_speakers,
+    )
+    .await;
+    transcriber.end_job().await;
+    transcribed?;
 
     // ---- Merge ----------------------------------------------------------
     db.update_job_status(job_id, JobStatus::Merging, None)?;
@@ -483,6 +455,67 @@ async fn run_pipeline_inner(
     })
 }
 
+/// Transcribe every prepared chunk in order, recording chunk transcripts,
+/// speakers and progress events.
+#[allow(clippy::too_many_arguments)]
+async fn transcribe_chunks(
+    transcriber: &dyn Transcriber,
+    chunks: &[PreparedChunk],
+    language: &str,
+    cancel: Option<&CancelToken>,
+    progress: &ProgressSink,
+    ctx: &mut RunContext,
+    chunk_transcripts: &mut Vec<ChunkTranscript>,
+    chunk_speakers: &mut HashMap<u32, String>,
+) -> Result<()> {
+    let total_chunks = ctx.total_chunks;
+    for chunk in chunks {
+        if cancel.is_some_and(|token| token.is_cancelled()) {
+            return Err(CoreError::Cancelled);
+        }
+
+        let request = TranscriptionRequest {
+            chunk_index: chunk.chunk_index,
+            audio_path: chunk.path.clone(),
+            start_ms: chunk.start_ms,
+            end_ms: chunk.end_ms,
+            language: language.to_string(),
+        };
+        let transcription = transcriber.transcribe(&request, cancel).await?;
+        // Backends that cannot interrupt an in-flight chunk (blocking native
+        // ONNX inference) still report cancellation once the chunk returns.
+        if cancel.is_some_and(|token| token.is_cancelled()) {
+            return Err(CoreError::Cancelled);
+        }
+        let (text, speaker) = summarize_chunk(&transcription);
+        if let Some(speaker) = speaker {
+            chunk_speakers.insert(chunk.chunk_index, speaker);
+        }
+        chunk_transcripts.push(ChunkTranscript {
+            chunk_index: chunk.chunk_index,
+            start_ms: chunk.start_ms,
+            end_ms: chunk.end_ms,
+            text,
+        });
+
+        ctx.completed_chunks = ctx.completed_chunks.saturating_add(1);
+        let percent = if total_chunks == 0 {
+            90
+        } else {
+            10 + ((u32::from(ctx.completed_chunks.min(total_chunks)) * 80) / total_chunks) as u8
+        };
+        emit(
+            progress,
+            ctx,
+            PipelineStage::Transcribing,
+            ctx.completed_chunks,
+            total_chunks,
+            percent,
+        );
+    }
+    Ok(())
+}
+
 /// Collapse a chunk's segments into one text and an optional consistent
 /// speaker label (kept only when every segment in the chunk agrees).
 fn summarize_chunk(transcription: &ChunkTranscription) -> (String, Option<String>) {
@@ -525,6 +558,15 @@ mod tests {
 
     fn ffmpeg_available() -> bool {
         has_tool("ffprobe") && has_tool("ffmpeg")
+    }
+
+    fn python_available() -> bool {
+        std::process::Command::new("python3")
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok()
     }
 
     /// Write a canonical 16 kHz mono 16-bit PCM WAV of `duration_ms` silence.
@@ -1029,6 +1071,114 @@ mod tests {
         assert_eq!(db.get_run(&run.id).expect("run").status, RunStatus::Cancelled);
         assert_eq!(mock.calls(), 1);
         assert!(!work_dir.exists());
+    }
+
+    /// Worker-speaking stub sidecar: records its PID and every process start,
+    /// then answers each chunk request with that chunk's span and a text
+    /// naming it.
+    const PIPELINE_WORKER_STUB: &str = r#"
+import argparse, json, os, sys
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--worker", action="store_true")
+parser.add_argument("--starts-file", default=None)
+parser.add_argument("--pid-file", default=None)
+args, _ = parser.parse_known_args()
+
+if args.starts_file:
+    with open(args.starts_file, "a", encoding="utf-8") as fh:
+        fh.write("start\n")
+if args.pid_file:
+    with open(args.pid_file, "w", encoding="utf-8") as fh:
+        fh.write(str(os.getpid()))
+
+print(json.dumps({"ready": True}), flush=True)
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    req = json.loads(raw)
+    idx = req["chunk_index"]
+    print(json.dumps({"chunk_index": idx, "segments": [{
+        "start_ms": req["start_ms"], "end_ms": req["end_ms"],
+        "text": "worker chunk %d" % idx, "speaker": None}]}), flush=True)
+"#;
+
+    #[tokio::test]
+    async fn pipeline_sidecar_worker_transcribes_all_chunks_with_one_process() {
+        if !ffmpeg_available() || !python_available() {
+            eprintln!("skipping: ffmpeg/ffprobe or python3 not installed");
+            return;
+        }
+        let (work, chunk_config) = pipeline_fixture();
+        let source = work.path().join("source.wav");
+        let db = Database::open_in_memory().expect("db");
+        let job = db.create_job(source.to_string_lossy().as_ref()).expect("job");
+        let run = db.create_run(&job.id, None).expect("run");
+        let script = work.path().join("pipeline_worker.py");
+        std::fs::write(&script, PIPELINE_WORKER_STUB).expect("script");
+        let starts = work.path().join("starts.txt");
+        let pid_file = work.path().join("pid.txt");
+
+        let transcriber = crate::asr::PythonSidecarTranscriber::new("python3", &script)
+            .with_arg("--starts-file")
+            .with_arg(starts.to_string_lossy())
+            .with_arg("--pid-file")
+            .with_arg(pid_file.to_string_lossy());
+        let config = PipelineConfig::new("my").with_chunk_config(chunk_config);
+        let outcome = run_pipeline(
+            &db,
+            &job.id,
+            &run.id,
+            &source,
+            &transcriber,
+            &config,
+            &work.path().join("run-work"),
+            None,
+            &ProgressSink::new(),
+        )
+        .await
+        .expect("pipeline");
+
+        assert_eq!(outcome.chunk_count, 3);
+        let texts: Vec<&str> = outcome
+            .segments
+            .iter()
+            .map(|segment| segment.raw_text.as_str())
+            .collect();
+        assert_eq!(
+            texts,
+            vec!["worker chunk 0", "worker chunk 1", "worker chunk 2"]
+        );
+        assert_eq!(
+            db.get_job(&job.id).expect("job").status,
+            JobStatus::Completed
+        );
+        assert_eq!(
+            std::fs::read_to_string(&starts)
+                .expect("starts file")
+                .lines()
+                .count(),
+            1,
+            "one worker process for all chunks of the job"
+        );
+
+        // The pipeline's end-of-job cleanup terminates the worker process.
+        #[cfg(unix)]
+        if let Some(pid) = std::fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|text| text.trim().parse::<u32>().ok())
+        {
+            let alive = std::process::Command::new("kill")
+                .arg("-0")
+                .arg(pid.to_string())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|status| status.success())
+                .unwrap_or(false);
+            assert!(!alive, "sidecar worker {pid} still running after the job");
+        }
     }
 
     #[tokio::test]

@@ -85,6 +85,22 @@ pub trait Transcriber: Send + Sync {
     /// Human-readable backend name (for logs and UI).
     fn name(&self) -> &str;
 
+    /// Prepare job-scoped state before the first chunk is transcribed.
+    ///
+    /// Backends that can keep a model loaded across chunks (the Python
+    /// sidecar worker) start their session here, so the model is loaded once
+    /// per job instead of once per chunk. The pipeline calls this once per job
+    /// and always follows it with [`Transcriber::end_job`]. Default: nothing
+    /// to do.
+    async fn begin_job(&self, cancel: Option<&CancelToken>) -> Result<()> {
+        let _ = cancel;
+        Ok(())
+    }
+
+    /// Release job-scoped state after the last chunk, including after errors
+    /// and cancellation. Best-effort; the pipeline ignores failures.
+    async fn end_job(&self) {}
+
     /// Transcribe one audio chunk.
     ///
     /// `cancel` is the pipeline's cancellation token. Backends that can abort
