@@ -768,11 +768,24 @@ pub async fn download_pinned_files(
     cancel: Option<&CancelToken>,
     on_progress: Option<DownloadProgressCallback<'_>>,
 ) -> Result<Vec<DownloadedFile>> {
+    download_pinned_files_with_token(files, target_dir, None, cancel, on_progress).await
+}
+
+/// Download a pinned list of files into `target_dir`, sending `token` as a
+/// bearer token with every file request when set (for example `HF_TOKEN` for
+/// gated Hugging Face repositories).
+pub async fn download_pinned_files_with_token(
+    files: &[PinnedFile],
+    target_dir: &Path,
+    token: Option<&str>,
+    cancel: Option<&CancelToken>,
+    on_progress: Option<DownloadProgressCallback<'_>>,
+) -> Result<Vec<DownloadedFile>> {
     check_cancelled(cancel)?;
     for file in files {
         validate_relative_path(&file.path)?;
     }
-    download_pinned_files_labelled(files, target_dir, None, cancel, on_progress).await
+    download_pinned_files_labelled(files, target_dir, None, token, cancel, on_progress).await
 }
 
 /// Shared implementation for pinned downloads; callers validate file paths.
@@ -780,6 +793,7 @@ async fn download_pinned_files_labelled(
     files: &[PinnedFile],
     target_dir: &Path,
     label: Option<&str>,
+    token: Option<&str>,
     cancel: Option<&CancelToken>,
     on_progress: Option<DownloadProgressCallback<'_>>,
 ) -> Result<Vec<DownloadedFile>> {
@@ -811,7 +825,11 @@ async fn download_pinned_files_labelled(
 
         let download_result: Result<(PathBuf, String, u64)> = async {
             check_cancelled(cancel)?;
-            let send = client.get(&file.url).send();
+            let mut request = client.get(&file.url);
+            if let Some(token) = token {
+                request = request.bearer_auth(token);
+            }
+            let send = request.send();
             let send_result = match cancel {
                 Some(token) => tokio::select! {
                     result = send => result,
@@ -938,6 +956,7 @@ pub async fn download_model(
         &pinned,
         &model_dir,
         Some(&entry.model_id),
+        None,
         cancel,
         on_progress,
     )
@@ -1040,12 +1059,247 @@ pub async fn download_and_install(
     Ok(installed)
 }
 
+/// Download the pinned files of an `hf_download` model into its app-owned
+/// folder and mark it installed.
+///
+/// Files are fetched from the stored repository at the pinned revision (with
+/// `HF_TOKEN` as a bearer token when set), verified against any recorded
+/// LFS checksums, and their actual sizes and SHA-256 digests are recorded in
+/// `hf_files`. The main file and vocabulary paths are stored in `model_path`
+/// and `vocab_path`, and the total downloaded size in `size_bytes`.
+pub async fn download_hf_download_model(
+    db: &Database,
+    model_id: &str,
+    models_dir: &Path,
+    cancel: Option<&CancelToken>,
+    on_progress: Option<DownloadProgressCallback<'_>>,
+) -> Result<ModelMetadata> {
+    let token = crate::hf_repo::hf_token_from_env();
+    download_hf_download_model_at(
+        db,
+        model_id,
+        models_dir,
+        crate::hf_repo::HF_HUB_BASE_URL,
+        token.as_deref(),
+        cancel,
+        on_progress,
+    )
+    .await
+}
+
+pub(crate) async fn download_hf_download_model_at(
+    db: &Database,
+    model_id: &str,
+    models_dir: &Path,
+    base_url: &str,
+    token: Option<&str>,
+    cancel: Option<&CancelToken>,
+    on_progress: Option<DownloadProgressCallback<'_>>,
+) -> Result<ModelMetadata> {
+    let mut model = db.get_model(model_id)?;
+    if model.source_kind != ModelSourceKind::HfDownload {
+        return Err(CoreError::Model(format!(
+            "`{model_id}` is not a Hugging Face download model"
+        )));
+    }
+    let repo_id = model
+        .hf_repo
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            CoreError::Model(format!(
+                "model `{}` has no Hugging Face repository recorded; re-add it from the Models tab",
+                model.name
+            ))
+        })?;
+    crate::hf_repo::validate_hf_repo_id(repo_id)?;
+    let revision = model
+        .hf_revision
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            CoreError::Model(format!(
+                "model `{}` has no pinned revision recorded; re-add it from the Models tab",
+                model.name
+            ))
+        })?;
+    if model.hf_files.is_empty() {
+        return Err(CoreError::Model(format!(
+            "model `{}` has no files recorded; re-add it from the Models tab",
+            model.name
+        )));
+    }
+    let pinned: Vec<PinnedFile> = model
+        .hf_files
+        .iter()
+        .map(|file| PinnedFile {
+            path: file.path.clone(),
+            url: crate::hf_repo::resolve_file_url(base_url, repo_id, revision, &file.path),
+            size_bytes: file.size_bytes,
+            sha256: file.sha256.clone(),
+        })
+        .collect();
+    let model_dir = model_install_dir(models_dir, model_id);
+    let downloaded =
+        match download_pinned_files_with_token(&pinned, &model_dir, token, cancel, on_progress)
+            .await
+        {
+            Ok(files) => files,
+            Err(err) => {
+                // A failed or cancelled download may have removed files from
+                // a previous install; reflect that in the stored record.
+                if model.installed {
+                    model.installed = false;
+                    model.model_path = None;
+                    model.vocab_path = None;
+                    model.sha256 = None;
+                    let _ = db.save_model(&model);
+                }
+                return Err(err);
+            }
+        };
+
+    let mut updated_files = model.hf_files.clone();
+    for recorded in &mut updated_files {
+        let downloaded_file = downloaded
+            .iter()
+            .find(|file| file.path == recorded.path)
+            .ok_or_else(|| {
+                CoreError::Model(format!(
+                    "download of `{}` did not return `{}`",
+                    model.name, recorded.path
+                ))
+            })?;
+        recorded.size_bytes = downloaded_file.size_bytes;
+        recorded.sha256 = Some(downloaded_file.sha256.clone());
+    }
+    let main_relative = model
+        .hf_files
+        .iter()
+        .find(|file| file.role == HfFileRole::Main)
+        .map(|file| file.path.clone())
+        .ok_or_else(|| {
+            CoreError::Model(format!("model `{}` has no main file recorded", model.name))
+        })?;
+    let main_downloaded = downloaded
+        .iter()
+        .find(|file| file.path == main_relative)
+        .ok_or_else(|| {
+            CoreError::Model(format!(
+                "download of `{}` did not return its main file `{main_relative}`",
+                model.name
+            ))
+        })?;
+    let model_path = main_downloaded.local_path.to_string_lossy().to_string();
+    let primary_sha = main_downloaded.sha256.clone();
+    let vocab_path = model
+        .hf_files
+        .iter()
+        .find(|file| file.role == HfFileRole::Vocab)
+        .and_then(|vocab| {
+            downloaded
+                .iter()
+                .find(|file| file.path == vocab.path)
+                .map(|file| file.local_path.to_string_lossy().to_string())
+        });
+    let total_size: u64 = updated_files.iter().map(|file| file.size_bytes).sum();
+
+    model.hf_files = updated_files;
+    model.model_path = Some(model_path);
+    model.vocab_path = vocab_path;
+    model.size_bytes = Some(total_size);
+    model.sha256 = Some(primary_sha);
+    model.installed = true;
+    db.save_model(&model)?;
+    Ok(model)
+}
+
+/// Check every recorded file of an `hf_download` model: existence, size and
+/// (when recorded) SHA-256 digest.
+async fn verify_hf_download_files(metadata: &ModelMetadata, model_path: &str) -> Result<()> {
+    let main = metadata
+        .hf_files
+        .iter()
+        .find(|file| file.role == HfFileRole::Main)
+        .ok_or_else(|| {
+            CoreError::Model(format!(
+                "model `{}` has no pinned files recorded; download it again from the Models tab",
+                metadata.name
+            ))
+        })?;
+    let recorded = Path::new(model_path);
+    let recorded_components: Vec<_> = recorded.components().collect();
+    let suffix_components: Vec<_> = Path::new(&main.path).components().collect();
+    if suffix_components.is_empty() || recorded_components.len() <= suffix_components.len() {
+        return Err(CoreError::Model(format!(
+            "model `{}` has an invalid recorded model path `{model_path}`; download it again from the Models tab",
+            metadata.name
+        )));
+    }
+    let root_start = recorded_components.len() - suffix_components.len();
+    for (recorded_part, suffix_part) in recorded_components[root_start..]
+        .iter()
+        .zip(suffix_components.iter())
+    {
+        if recorded_part.as_os_str() != suffix_part.as_os_str() {
+            return Err(CoreError::Model(format!(
+                "model `{}` has an invalid recorded model path `{model_path}`; download it again from the Models tab",
+                metadata.name
+            )));
+        }
+    }
+    let mut root = PathBuf::new();
+    for component in &recorded_components[..root_start] {
+        root.push(component.as_os_str());
+    }
+
+    for file in &metadata.hf_files {
+        let local = root.join(&file.path);
+        let info = tokio::fs::metadata(&local).await.map_err(|err| {
+            CoreError::Model(format!(
+                "model file `{}` for `{}` is missing at `{}`: {err}; download it again from the Models tab",
+                file.path,
+                metadata.name,
+                local.display()
+            ))
+        })?;
+        if !info.is_file() {
+            return Err(CoreError::Model(format!(
+                "model file `{}` for `{}` is missing at `{}`; download it again from the Models tab",
+                file.path,
+                metadata.name,
+                local.display()
+            )));
+        }
+        let actual_size = info.len();
+        if actual_size != file.size_bytes {
+            return Err(CoreError::Model(format!(
+                "model file `{}` for `{}` has {actual_size} bytes but expected {}; download it again from the Models tab",
+                file.path, metadata.name, file.size_bytes
+            )));
+        }
+        if let Some(expected) = file.sha256.as_deref().filter(|sha| !sha.is_empty()) {
+            let actual = file_sha256(&local).await?;
+            if !expected.eq_ignore_ascii_case(&actual) {
+                return Err(CoreError::Model(format!(
+                    "model file `{}` for `{}` failed checksum verification (expected {expected}, found {actual}); download it again from the Models tab",
+                    file.path, metadata.name
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Validate that a model record is installed, its files exist, and (when a
 /// digest is recorded) its SHA-256 still matches.
 ///
 /// `HfRepo` models are resolved by the sidecar runtime from the Hugging Face
 /// Hub/cache, so their `model_path` is an `owner/repo` id rather than a local
-/// path and is not checked on disk.
+/// path and is not checked on disk. `HfDownload` models verify every recorded
+/// file (existence, size and checksum).
 pub async fn verify_installed_model(metadata: &ModelMetadata) -> Result<()> {
     if !metadata.installed {
         return Err(CoreError::Model(format!(
@@ -1090,7 +1344,11 @@ pub async fn verify_installed_model(metadata: &ModelMetadata) -> Result<()> {
                 )));
             }
         }
-        ModelSourceKind::Catalog | ModelSourceKind::HfDownload => {
+        ModelSourceKind::HfDownload => {
+            verify_hf_download_files(metadata, model_path).await?;
+            return Ok(());
+        }
+        ModelSourceKind::Catalog => {
             let path = Path::new(model_path);
             if !path.exists() {
                 return Err(CoreError::Model(format!(
@@ -1404,6 +1662,8 @@ pub fn register_hf_download_model(
 ///
 /// Catalog rows are refused (their upstream definitions are managed by
 /// [`register_catalog`] and must never be deleted by custom-model removal).
+/// This never deletes files; for `hf_download` models use
+/// [`remove_hf_download_model`] so the app-owned folder is deleted too.
 pub fn remove_custom_model(db: &Database, model_id: &str) -> Result<bool> {
     db.with_transaction(|conn| {
         let model = get_model_on(conn, model_id)?;
@@ -1411,6 +1671,38 @@ pub fn remove_custom_model(db: &Database, model_id: &str) -> Result<bool> {
             return Err(CoreError::Model(format!(
                 "`{model_id}` is a catalog model; only custom models can be removed"
             )));
+        }
+        delete_model_on(conn, model_id)
+    })
+}
+
+/// Remove an `hf_download` model registration and delete its app-owned folder.
+///
+/// Only `hf_download` models are accepted; local/user registrations use
+/// [`remove_custom_model`] and never have their files deleted. The app-owned
+/// folder must resolve inside `models_dir` and any existing recorded
+/// `model_path` must live inside it; otherwise the row is kept.
+pub fn remove_hf_download_model(db: &Database, model_id: &str, models_dir: &Path) -> Result<bool> {
+    db.with_transaction(|conn| {
+        let model = get_model_on(conn, model_id)?;
+        if model.source_kind == ModelSourceKind::Catalog {
+            return Err(CoreError::Model(format!(
+                "`{model_id}` is a catalog model; only custom models can be removed"
+            )));
+        }
+        if model.source_kind != ModelSourceKind::HfDownload {
+            return Err(CoreError::Model(format!(
+                "`{model_id}` is not a Hugging Face download model; use custom-model removal for local models"
+            )));
+        }
+        let (target_dir, target_exists) = checked_app_owned_dir(&model, models_dir, "remove")?;
+        if target_exists {
+            std::fs::remove_dir_all(&target_dir).map_err(|err| {
+                CoreError::Model(format!(
+                    "failed to delete model files at `{}`: {err}",
+                    target_dir.display()
+                ))
+            })?;
         }
         delete_model_on(conn, model_id)
     })
@@ -1450,44 +1742,21 @@ pub fn directory_size_bytes(path: &Path) -> u64 {
     total
 }
 
-/// Delete the downloaded files of an installed catalog model and reset its
-/// database row to the uninstalled state.
-///
-/// Safety rules:
-/// - only `catalog` rows can be uninstalled (custom models are removed with
-///   [`remove_custom_model`] and never delete user files);
-/// - the target is always `<models_dir>/<slug derived from model_id>`; it must
-///   resolve inside `models_dir`, be a real directory (not a symlink), and any
-///   existing recorded `model_path` must live inside that target directory;
-/// - a missing install directory counts as success (`freed_bytes = 0`);
-/// - deletion failures name the path and leave `installed = true`;
-/// - on success the row is saved with `installed = false` and `model_path`,
-///   `vocab_path`, `sha256` cleared. Runs, segments and transcripts are kept.
-pub fn uninstall_catalog_model(
-    db: &Database,
-    model_id: &str,
+/// Resolve and validate the app-owned install folder of a model under
+/// `models_dir`: it must be a real directory inside `models_dir` (not a
+/// symlink) and any existing recorded `model_path` must live inside it.
+fn checked_app_owned_dir(
+    model: &ModelMetadata,
     models_dir: &Path,
-) -> Result<UninstallOutcome> {
-    let mut model = db.get_model(model_id)?;
-    if model.source_kind != ModelSourceKind::Catalog {
-        return Err(CoreError::Model(format!(
-            "`{model_id}` is a custom model; use custom-model removal instead of uninstall"
-        )));
-    }
-    if !model.installed {
-        return Ok(UninstallOutcome {
-            model,
-            freed_bytes: 0,
-        });
-    }
-
-    let target_dir = model_install_dir(models_dir, model_id);
+    action: &str,
+) -> Result<(PathBuf, bool)> {
+    let target_dir = model_install_dir(models_dir, &model.id);
     let target_meta = std::fs::symlink_metadata(&target_dir).ok();
 
     if let Some(meta) = &target_meta {
         if meta.file_type().is_symlink() {
             return Err(CoreError::Model(format!(
-                "refusing to delete `{}` because it is a symbolic link",
+                "refusing to {action} `{}` because it is a symbolic link",
                 target_dir.display()
             )));
         }
@@ -1507,7 +1776,7 @@ pub fn uninstall_catalog_model(
             || !canonical_target.starts_with(&canonical_models)
         {
             return Err(CoreError::Model(format!(
-                "refusing to delete `{}` because it resolves outside the models directory `{}`",
+                "refusing to {action} `{}` because it resolves outside the models directory `{}`",
                 canonical_target.display(),
                 canonical_models.display()
             )));
@@ -1532,7 +1801,7 @@ pub fn uninstall_catalog_model(
                 Ok(target) => target,
                 Err(_) => {
                     return Err(CoreError::Model(format!(
-                        "refusing to uninstall `{}`: recorded model path `{}` exists but the expected install folder `{}` is missing",
+                        "refusing to {action} `{}`: recorded model path `{}` exists but the expected install folder `{}` is missing",
                         model.name,
                         recorded_path.display(),
                         target_dir.display()
@@ -1541,7 +1810,7 @@ pub fn uninstall_catalog_model(
             };
             if !canonical_recorded.starts_with(&canonical_target) {
                 return Err(CoreError::Model(format!(
-                    "refusing to uninstall `{}`: recorded model path `{}` is outside the expected install folder `{}`",
+                    "refusing to {action} `{}`: recorded model path `{}` is outside the expected install folder `{}`",
                     model.name,
                     recorded_path.display(),
                     target_dir.display()
@@ -1550,8 +1819,49 @@ pub fn uninstall_catalog_model(
         }
     }
 
+    Ok((target_dir, target_meta.is_some()))
+}
+
+/// Delete the downloaded files of an installed app-owned model (`catalog` or
+/// `hf_download`) and reset its database row to the uninstalled state.
+///
+/// Safety rules:
+/// - only `catalog` and `hf_download` rows can be uninstalled (local/user
+///   custom models are removed with [`remove_custom_model`] and never delete
+///   user files; `hf_download` models are removed with
+///   [`remove_hf_download_model`]);
+/// - the target is always `<models_dir>/<slug derived from model_id>`; it must
+///   resolve inside `models_dir`, be a real directory (not a symlink), and any
+///   existing recorded `model_path` must live inside that target directory;
+/// - a missing install directory counts as success (`freed_bytes = 0`);
+/// - deletion failures name the path and leave `installed = true`;
+/// - on success the row is saved with `installed = false` and `model_path`,
+///   `vocab_path`, `sha256` cleared. Runs, segments and transcripts are kept.
+pub fn uninstall_catalog_model(
+    db: &Database,
+    model_id: &str,
+    models_dir: &Path,
+) -> Result<UninstallOutcome> {
+    let mut model = db.get_model(model_id)?;
+    if !matches!(
+        model.source_kind,
+        ModelSourceKind::Catalog | ModelSourceKind::HfDownload
+    ) {
+        return Err(CoreError::Model(format!(
+            "`{model_id}` is a custom model; use custom-model removal instead of uninstall"
+        )));
+    }
+    if !model.installed {
+        return Ok(UninstallOutcome {
+            model,
+            freed_bytes: 0,
+        });
+    }
+
+    let (target_dir, target_exists) = checked_app_owned_dir(&model, models_dir, "uninstall")?;
+
     let mut freed_bytes = 0u64;
-    if target_meta.is_some() {
+    if target_exists {
         freed_bytes = directory_size_bytes(&target_dir);
         std::fs::remove_dir_all(&target_dir).map_err(|err| {
             CoreError::Model(format!(
@@ -3144,5 +3454,518 @@ mod tests {
             );
         }
         assert!(db.list_models().expect("list").is_empty());
+    }
+
+    #[tokio::test]
+    async fn hf_download_model_downloads_pinned_files_records_checksums_and_verifies() {
+        let db = Database::open_in_memory().expect("open");
+        let work = TempWorkDir::new("athanscribe-hf-download-files").expect("temp dir");
+        let models_dir = work.path().join("models");
+        let main_bytes = payload(140_000);
+        let vocab_bytes = b"{\"<blank>\": 0, \"1\": \"ka\"}".to_vec();
+        let main_sha = sha256_hex(&main_bytes);
+        let vocab_sha = sha256_hex(&vocab_bytes);
+        let mut main = hf_file(
+            "onnx/model.onnx",
+            main_bytes.len() as u64,
+            HfFileRole::Main,
+        );
+        main.sha256 = Some(main_sha.clone());
+        let vocab = hf_file(
+            "vocab.json",
+            vocab_bytes.len() as u64,
+            HfFileRole::Vocab,
+        );
+        let spec = HfDownloadModelSpec {
+            repo_id: "owner/onnx-model".to_string(),
+            revision: "rev-1".to_string(),
+            name: "Repo ONNX".to_string(),
+            backend: ModelBackend::Onnx,
+            files: vec![main, vocab],
+            extra_args: None,
+            language: None,
+        };
+        let registered = register_hf_download_model(&db, &spec, &models_dir).expect("register");
+        let (addr, server) = serve_files_logged(vec![
+            (
+                "owner/onnx-model/resolve/rev-1/onnx/model.onnx".to_string(),
+                main_bytes.clone(),
+            ),
+            (
+                "owner/onnx-model/resolve/rev-1/vocab.json".to_string(),
+                vocab_bytes.clone(),
+            ),
+        ])
+        .await;
+        let base_url = format!("http://127.0.0.1:{}", addr.port());
+        let (log, callback) = progress_recorder();
+
+        let stored = tokio::time::timeout(
+            Duration::from_secs(15),
+            download_hf_download_model_at(
+                &db,
+                &registered.id,
+                &models_dir,
+                &base_url,
+                None,
+                None,
+                Some(&callback),
+            ),
+        )
+        .await
+        .expect("timeout")
+        .expect("download");
+        let requests = server.await.expect("server");
+
+        assert_eq!(
+            requests,
+            vec![
+                "/owner/onnx-model/resolve/rev-1/onnx/model.onnx".to_string(),
+                "/owner/onnx-model/resolve/rev-1/vocab.json".to_string(),
+            ]
+        );
+        let model_dir = model_install_dir(&models_dir, &registered.id);
+        let main_path = model_dir.join("onnx").join("model.onnx");
+        let vocab_path = model_dir.join("vocab.json");
+        assert_eq!(std::fs::read(&main_path).expect("main"), main_bytes);
+        assert_eq!(std::fs::read(&vocab_path).expect("vocab"), vocab_bytes);
+
+        assert!(stored.installed);
+        assert_eq!(
+            stored.model_path.as_deref(),
+            Some(main_path.to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            stored.vocab_path.as_deref(),
+            Some(vocab_path.to_string_lossy().as_ref())
+        );
+        let expected_total = (main_bytes.len() + vocab_bytes.len()) as u64;
+        assert_eq!(stored.size_bytes, Some(expected_total));
+        assert_eq!(stored.sha256.as_deref(), Some(main_sha.as_str()));
+        assert_eq!(stored.hf_repo.as_deref(), Some("owner/onnx-model"));
+        assert_eq!(stored.hf_revision.as_deref(), Some("rev-1"));
+        let stored_main = stored
+            .hf_files
+            .iter()
+            .find(|file| file.role == HfFileRole::Main)
+            .expect("main file recorded");
+        assert_eq!(stored_main.size_bytes, main_bytes.len() as u64);
+        assert_eq!(stored_main.sha256.as_deref(), Some(main_sha.as_str()));
+        let stored_vocab = stored
+            .hf_files
+            .iter()
+            .find(|file| file.role == HfFileRole::Vocab)
+            .expect("vocab file recorded");
+        assert_eq!(stored_vocab.size_bytes, vocab_bytes.len() as u64);
+        assert_eq!(
+            stored_vocab.sha256.as_deref(),
+            Some(vocab_sha.as_str()),
+            "actual checksum is recorded for files without an LFS digest"
+        );
+        assert_eq!(db.get_model(&registered.id).expect("stored row"), stored);
+
+        let events = log.lock().expect("lock").clone();
+        assert_eq!(
+            events.first().expect("first").total_bytes,
+            Some(expected_total)
+        );
+        assert_eq!(
+            events.last().expect("last").downloaded_bytes,
+            expected_total
+        );
+
+        verify_installed_model(&stored)
+            .await
+            .expect("fresh download verifies");
+
+        let mut tampered_bytes = main_bytes.clone();
+        tampered_bytes[0] ^= 0xff;
+        std::fs::write(&main_path, &tampered_bytes).expect("tamper");
+        let err = verify_installed_model(&stored)
+            .await
+            .expect_err("checksum mismatch");
+        let message = err.to_string();
+        assert!(
+            message.contains("checksum") && message.contains("onnx/model.onnx"),
+            "{message}"
+        );
+
+        std::fs::write(&main_path, &main_bytes[..10]).expect("truncate");
+        let err = verify_installed_model(&stored)
+            .await
+            .expect_err("size mismatch");
+        let message = err.to_string();
+        assert!(
+            message.contains("bytes") && message.contains("onnx/model.onnx"),
+            "{message}"
+        );
+        std::fs::write(&main_path, &main_bytes).expect("restore main");
+
+        std::fs::remove_file(&vocab_path).expect("remove vocab");
+        let err = verify_installed_model(&stored)
+            .await
+            .expect_err("missing file");
+        let message = err.to_string();
+        assert!(
+            message.contains("missing") && message.contains("vocab.json"),
+            "{message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn hf_download_sends_token_as_bearer_for_file_requests() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let db = Database::open_in_memory().expect("open");
+        let work = TempWorkDir::new("athanscribe-hf-download-token").expect("temp dir");
+        let models_dir = work.path().join("models");
+        let bytes = payload(2_000);
+        let spec = HfDownloadModelSpec {
+            repo_id: "owner/gated-download".to_string(),
+            revision: "rev-token".to_string(),
+            name: "Gated GGUF".to_string(),
+            backend: ModelBackend::Gguf,
+            files: vec![hf_file(
+                "model.gguf",
+                bytes.len() as u64,
+                HfFileRole::Main,
+            )],
+            extra_args: None,
+            language: None,
+        };
+        let registered = register_hf_download_model(&db, &spec, &models_dir).expect("register");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let seen_auth = Arc::new(Mutex::new(None));
+        let seen_for_server = Arc::clone(&seen_auth);
+        let body = bytes.clone();
+        let server = tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let mut buffer = vec![0u8; 4096];
+                let read = socket.read(&mut buffer).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&buffer[..read]).to_string();
+                for line in text.lines() {
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.trim().eq_ignore_ascii_case("authorization")
+                    {
+                        *seen_for_server.lock().expect("lock") = Some(value.trim().to_string());
+                    }
+                }
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let mut response = header.into_bytes();
+                response.extend_from_slice(&body);
+                let _ = socket.write_all(&response).await;
+                let _ = socket.flush().await;
+            }
+        });
+        let base_url = format!("http://127.0.0.1:{}", addr.port());
+        let stored = download_hf_download_model_at(
+            &db,
+            &registered.id,
+            &models_dir,
+            &base_url,
+            Some("hf_secret_token"),
+            None,
+            None,
+        )
+        .await
+        .expect("download");
+        server.await.expect("server");
+
+        assert_eq!(
+            seen_auth.lock().expect("lock").as_deref(),
+            Some("Bearer hf_secret_token")
+        );
+        assert!(stored.installed);
+    }
+
+    #[tokio::test]
+    async fn hf_download_cancel_leaves_no_partial_files() {
+        let db = Database::open_in_memory().expect("open");
+        let work = TempWorkDir::new("athanscribe-hf-download-cancel").expect("temp dir");
+        let models_dir = work.path().join("models");
+        let bytes = payload(200_000);
+        let spec = HfDownloadModelSpec {
+            repo_id: "owner/cancel-model".to_string(),
+            revision: "rev-cancel".to_string(),
+            name: "Cancel GGUF".to_string(),
+            backend: ModelBackend::Gguf,
+            files: vec![hf_file(
+                "model.gguf",
+                bytes.len() as u64,
+                HfFileRole::Main,
+            )],
+            extra_args: None,
+            language: None,
+        };
+        let registered = register_hf_download_model(&db, &spec, &models_dir).expect("register");
+        let (addr, server) = serve_files_logged(vec![(
+            "owner/cancel-model/resolve/rev-cancel/model.gguf".to_string(),
+            bytes.clone(),
+        )])
+        .await;
+        let base_url = format!("http://127.0.0.1:{}", addr.port());
+        let cancel = CancelToken::new();
+        let callback_token = cancel.clone();
+        let callback = move |progress: DownloadProgress| {
+            if progress.downloaded_bytes > 0 {
+                callback_token.cancel();
+            }
+        };
+
+        let err = tokio::time::timeout(
+            Duration::from_secs(15),
+            download_hf_download_model_at(
+                &db,
+                &registered.id,
+                &models_dir,
+                &base_url,
+                None,
+                Some(&cancel),
+                Some(&callback),
+            ),
+        )
+        .await
+        .expect("timeout")
+        .expect_err("cancelled");
+        server.abort();
+
+        assert!(matches!(err, CoreError::Cancelled), "got {err:?}");
+        let model_dir = model_install_dir(&models_dir, &registered.id);
+        assert!(
+            collect_files(&model_dir).is_empty(),
+            "no partial or installed files may remain"
+        );
+        let stored = db.get_model(&registered.id).expect("row");
+        assert!(!stored.installed);
+        assert_eq!(stored.hf_revision.as_deref(), Some("rev-cancel"));
+    }
+
+    #[tokio::test]
+    async fn hf_download_uninstall_deletes_files_keeps_pinned_registration_and_allows_redownload() {
+        let db = Database::open_in_memory().expect("open");
+        let work = TempWorkDir::new("athanscribe-hf-uninstall").expect("temp dir");
+        let models_dir = work.path().join("models");
+        let main_bytes = payload(120_000);
+        let vocab_bytes = b"{\"0\": \"<blank>\"}".to_vec();
+        let mut main = hf_file(
+            "model.onnx",
+            main_bytes.len() as u64,
+            HfFileRole::Main,
+        );
+        main.sha256 = Some(sha256_hex(&main_bytes));
+        let spec = HfDownloadModelSpec {
+            repo_id: "owner/keep-model".to_string(),
+            revision: "rev-keep".to_string(),
+            name: "Keep ONNX".to_string(),
+            backend: ModelBackend::Onnx,
+            files: vec![
+                main,
+                hf_file(
+                    "vocab.json",
+                    vocab_bytes.len() as u64,
+                    HfFileRole::Vocab,
+                ),
+            ],
+            extra_args: None,
+            language: None,
+        };
+        let registered = register_hf_download_model(&db, &spec, &models_dir).expect("register");
+        let (addr, server) = serve_files_logged(vec![
+            (
+                "owner/keep-model/resolve/rev-keep/model.onnx".to_string(),
+                main_bytes.clone(),
+            ),
+            (
+                "owner/keep-model/resolve/rev-keep/vocab.json".to_string(),
+                vocab_bytes.clone(),
+            ),
+        ])
+        .await;
+        let base_url = format!("http://127.0.0.1:{}", addr.port());
+        let stored = download_hf_download_model_at(
+            &db,
+            &registered.id,
+            &models_dir,
+            &base_url,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("download");
+        server.await.expect("server");
+
+        let model_dir = model_install_dir(&models_dir, &registered.id);
+        assert!(model_dir.is_dir());
+        let freed = directory_size_bytes(&model_dir);
+        let outcome = uninstall_catalog_model(&db, &registered.id, &models_dir).expect("uninstall");
+        assert_eq!(outcome.freed_bytes, freed);
+        assert!(!model_dir.exists());
+        assert!(!outcome.model.installed);
+        assert_eq!(outcome.model.model_path, None);
+        assert_eq!(outcome.model.vocab_path, None);
+        assert_eq!(outcome.model.sha256, None);
+        assert_eq!(outcome.model.hf_repo.as_deref(), Some("owner/keep-model"));
+        assert_eq!(outcome.model.hf_revision.as_deref(), Some("rev-keep"));
+        assert_eq!(outcome.model.hf_files, stored.hf_files);
+        assert_eq!(outcome.model.backend, Some(ModelBackend::Onnx));
+        let persisted = db.get_model(&registered.id).expect("row kept");
+        assert!(!persisted.installed);
+        assert_eq!(persisted.hf_revision.as_deref(), Some("rev-keep"));
+        assert_eq!(persisted.hf_files, stored.hf_files);
+
+        let (addr2, server2) = serve_files_logged(vec![
+            (
+                "owner/keep-model/resolve/rev-keep/model.onnx".to_string(),
+                main_bytes.clone(),
+            ),
+            (
+                "owner/keep-model/resolve/rev-keep/vocab.json".to_string(),
+                vocab_bytes.clone(),
+            ),
+        ])
+        .await;
+        let base_url2 = format!("http://127.0.0.1:{}", addr2.port());
+        let again = download_hf_download_model_at(
+            &db,
+            &registered.id,
+            &models_dir,
+            &base_url2,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("re-download");
+        server2.await.expect("server");
+        assert!(again.installed);
+        assert_eq!(
+            again.model_path.as_deref(),
+            Some(model_dir.join("model.onnx").to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            again.vocab_path.as_deref(),
+            Some(model_dir.join("vocab.json").to_string_lossy().as_ref())
+        );
+        verify_installed_model(&again).await.expect("verifies again");
+    }
+
+    #[test]
+    fn hf_download_remove_deletes_app_folder_and_row_and_refuses_unsafe_paths() {
+        let db = Database::open_in_memory().expect("open");
+        let work = TempWorkDir::new("athanscribe-hf-remove").expect("temp dir");
+        let models_dir = work.path().join("models");
+        std::fs::create_dir_all(&models_dir).expect("models dir");
+
+        let spec = HfDownloadModelSpec {
+            repo_id: "owner/rm-model".to_string(),
+            revision: "rev-rm".to_string(),
+            name: "Remove GGUF".to_string(),
+            backend: ModelBackend::Gguf,
+            files: vec![hf_file("model.gguf", 4, HfFileRole::Main)],
+            extra_args: None,
+            language: None,
+        };
+        let model = register_hf_download_model(&db, &spec, &models_dir).expect("register");
+        let model_dir = model_install_dir(&models_dir, &model.id);
+        std::fs::create_dir_all(&model_dir).expect("model dir");
+        std::fs::write(model_dir.join("model.gguf"), b"data").expect("model file");
+        let sibling = models_dir.join("other-model");
+        std::fs::create_dir_all(&sibling).expect("sibling dir");
+        std::fs::write(sibling.join("keep.bin"), b"keep").expect("sibling file");
+        let user_file = work.path().join("user.bin");
+        std::fs::write(&user_file, b"user").expect("user file");
+
+        assert!(remove_hf_download_model(&db, &model.id, &models_dir).expect("remove"));
+        assert!(!model_dir.exists());
+        assert!(sibling.join("keep.bin").exists());
+        assert!(user_file.exists());
+        assert!(matches!(
+            db.get_model(&model.id),
+            Err(CoreError::NotFound(_))
+        ));
+
+        assert!(matches!(
+            remove_hf_download_model(&db, "missing", &models_dir),
+            Err(CoreError::NotFound(_))
+        ));
+        register_catalog(&db).expect("catalog");
+        let err = remove_hf_download_model(&db, "thura2/freococo-myanmar-asr-onnx", &models_dir)
+            .expect_err("catalog refused");
+        assert!(matches!(err, CoreError::Model(ref message) if message.contains("catalog")));
+
+        let local_file = work.path().join("mine.onnx");
+        std::fs::write(&local_file, b"weights").expect("local file");
+        let local = register_custom_model(
+            &db,
+            &CustomModelSpec {
+                name: "Mine".to_string(),
+                backend: ModelBackend::Onnx,
+                source_kind: ModelSourceKind::LocalFile,
+                model_path: local_file.to_string_lossy().to_string(),
+                vocab_path: None,
+                extra_args: None,
+                language: None,
+            },
+        )
+        .expect("local custom");
+        let err = remove_hf_download_model(&db, &local.id, &models_dir)
+            .expect_err("local custom refused");
+        assert!(matches!(
+            err,
+            CoreError::Model(ref message) if message.contains("not a Hugging Face download model")
+        ));
+        assert!(remove_custom_model(&db, &local.id).expect("remove local custom"));
+        assert!(
+            local_file.exists(),
+            "legacy local custom removal keeps its files"
+        );
+
+        let spec2 = HfDownloadModelSpec {
+            repo_id: "owner/symlink-model".to_string(),
+            revision: "rev-2".to_string(),
+            name: "Symlink GGUF".to_string(),
+            backend: ModelBackend::Gguf,
+            files: vec![hf_file("model.gguf", 4, HfFileRole::Main)],
+            extra_args: None,
+            language: None,
+        };
+        let model2 = register_hf_download_model(&db, &spec2, &models_dir).expect("register 2");
+        let dir2 = model_install_dir(&models_dir, &model2.id);
+        let outside = work.path().join("outside");
+        std::fs::create_dir_all(&outside).expect("outside");
+        std::fs::write(outside.join("model.gguf"), b"data").expect("outside file");
+        if make_symlink(&outside, &dir2) {
+            let err = remove_hf_download_model(&db, &model2.id, &models_dir)
+                .expect_err("symlink refused");
+            assert!(
+                matches!(err, CoreError::Model(ref message) if message.contains("symbolic link"))
+            );
+            assert!(outside.join("model.gguf").exists());
+            assert!(db.get_model(&model2.id).is_ok());
+            std::fs::remove_file(&dir2).expect("remove symlink");
+        }
+        std::fs::create_dir_all(&dir2).expect("dir2");
+
+        let elsewhere = models_dir.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).expect("elsewhere");
+        let elsewhere_file = elsewhere.join("model.gguf");
+        std::fs::write(&elsewhere_file, b"elsewhere").expect("elsewhere file");
+        let mut metadata = db.get_model(&model2.id).expect("model2 row");
+        metadata.model_path = Some(elsewhere_file.to_string_lossy().to_string());
+        db.save_model(&metadata).expect("save outside path");
+        let err = remove_hf_download_model(&db, &model2.id, &models_dir)
+            .expect_err("outside path refused");
+        assert!(
+            matches!(err, CoreError::Model(ref message) if message.contains("outside the expected install folder"))
+        );
+        assert!(elsewhere_file.exists());
+        assert!(db.get_model(&model2.id).is_ok());
     }
 }

@@ -328,6 +328,7 @@ export default function ModelsView({
         <ul className="model-grid">
           {models.map((model) => {
             const isCustom = model.source_kind !== "catalog";
+            const isHfDownload = model.source_kind === "hf_download";
             const isDownloading = Boolean(downloading[model.id]);
             const busyReason = isDownloading
               ? "A download is in progress"
@@ -413,7 +414,55 @@ export default function ModelsView({
                 )}
 
                 <div className="model-actions">
-                  {isCustom ? (
+                  {isHfDownload ? (
+                    <>
+                      {isDownloading ? (
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          onClick={() => onCancel(model.id)}
+                        >
+                          <Icon name="xCircle" size={14} />
+                          Cancel download
+                        </button>
+                      ) : (
+                        <>
+                          {model.installed && (
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-sm"
+                              onClick={() => void openDialog("uninstall", model)}
+                              disabled={Boolean(busyReason)}
+                              title={busyReason ?? "Delete the downloaded files for this model"}
+                            >
+                              <Icon name="trash" size={14} />
+                              Uninstall
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className={`btn btn-sm ${model.installed ? "btn-secondary" : "btn-primary"}`}
+                            onClick={() => onDownload(model.id)}
+                            disabled={Boolean(busyReason)}
+                            title={busyReason ?? undefined}
+                          >
+                            <Icon name="download" size={14} />
+                            {model.installed ? "Re-download" : "Download"}
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => void openDialog("remove", model)}
+                        disabled={Boolean(busyReason)}
+                        title={busyReason ?? "Remove this model and delete its app-owned files"}
+                      >
+                        <Icon name="trash" size={14} />
+                        Remove
+                      </button>
+                    </>
+                  ) : isCustom ? (
                     <button
                       type="button"
                       className="btn btn-secondary btn-sm"
@@ -779,7 +828,7 @@ export default function ModelsView({
                   {dialogAction.kind === "uninstall" ? (
                     <>
                       <p className="dialog-text">
-                        This deletes the downloaded files for this model. The catalog entry stays
+                        This deletes the downloaded files for this model. The registration stays
                         and the model can be downloaded again later. Transcripts and job history
                         are kept.
                       </p>
@@ -806,16 +855,34 @@ export default function ModelsView({
                     </>
                   ) : (
                     <>
-                      <p className="dialog-text">
-                        This removes the custom model registration. Your local model files are not
-                        deleted. Transcripts are kept, but job history loses the link to this
-                        model.
-                      </p>
-                      {installInfo.directory && (
-                        <div className="path-box mono">
-                          <span className="path-label">Model path (not deleted)</span>
-                          {installInfo.directory}
-                        </div>
+                      {dialogModel.source_kind === "hf_download" ? (
+                        <>
+                          <p className="dialog-text">
+                            This removes the registration and deletes the model&apos;s app-owned
+                            downloaded files. Local files elsewhere are not touched. Transcripts
+                            are kept, but job history loses the link to this model.
+                          </p>
+                          {installInfo.directory && (
+                            <div className="path-box mono">
+                              <span className="path-label">App-owned folder (deleted)</span>
+                              {installInfo.directory}
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          <p className="dialog-text">
+                            This removes the custom model registration. Your local model files are
+                            not deleted. Transcripts are kept, but job history loses the link to
+                            this model.
+                          </p>
+                          {installInfo.directory && (
+                            <div className="path-box mono">
+                              <span className="path-label">Model path (not deleted)</span>
+                              {installInfo.directory}
+                            </div>
+                          )}
+                        </>
                       )}
                     </>
                   )}

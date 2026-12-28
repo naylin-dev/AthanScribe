@@ -440,6 +440,7 @@ export default function App() {
   };
 
   const handleRemoveCustomModel = async (modelId: string): Promise<ModelActionResult> => {
+    const target = models.find((model) => model.id === modelId);
     try {
       const removed = await api.removeCustomModel(modelId);
       if (!removed) {
@@ -449,7 +450,9 @@ export default function App() {
       }
       notify(
         "success",
-        "The registration was removed; local files were not changed.",
+        target?.source_kind === "hf_download"
+          ? "The registration and downloaded files were removed."
+          : "The registration was removed; local files were not changed.",
         "Custom model removed",
       );
       await refreshModels();

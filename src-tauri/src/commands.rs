@@ -9,12 +9,12 @@ use athanscribe_core::{
     PipelineConfig, PipelineStage, ProgressEvent, ProgressSink, PythonSidecarTranscriber,
     RunStatus, Transcriber, TranscriptSegment, TranscriptionJob, ToolPreflight, TranscriptionRun,
     cleanup_job_work_dir, convert_text, convert_texts, detect_encoding, directory_size_bytes,
-    download_and_install, export_to_file, find_model, inspect_hf_repo as inspect_hf_repo_core,
-    model_install_dir, now_ms, parse_extra_args, preflight_tools, probe_audio,
-    register_custom_model as register_custom_model_core,
+    download_and_install, download_hf_download_model, export_to_file, find_model,
+    inspect_hf_repo as inspect_hf_repo_core, model_install_dir, now_ms, parse_extra_args,
+    preflight_tools, probe_audio, register_custom_model as register_custom_model_core,
     register_hf_download_model as register_hf_download_model_core,
-    remove_custom_model as remove_custom_model_core, remove_work_dir, run_pipeline,
-    uninstall_catalog_model, verify_installed_model,
+    remove_custom_model as remove_custom_model_core, remove_hf_download_model, remove_work_dir,
+    run_pipeline, uninstall_catalog_model, verify_installed_model,
 };
 use serde::Serialize;
 
@@ -93,17 +93,17 @@ pub struct JobTranscript {
 #[derive(Debug, Clone, Serialize)]
 pub struct ModelInstallInfo {
     pub installed: bool,
-    /// True when uninstalling deletes app-owned files (catalog downloads).
+    /// True when uninstalling removes app-owned files (catalog and `hf_download`).
     pub deletable: bool,
-    /// Install directory (catalog) or informational model path (custom).
+    /// App-owned install directory (catalog / `hf_download`) or informational model path (local).
     pub directory: Option<String>,
-    /// Actual bytes on disk for catalog installs; 0 when nothing is deleted.
+    /// Actual bytes on disk for app-owned installs; 0 when nothing is deleted.
     pub disk_bytes: u64,
     pub in_use: bool,
     pub busy_reason: Option<String>,
 }
 
-/// Result of uninstalling a catalog model's downloaded files.
+/// Result of uninstalling an app-owned model's downloaded files.
 #[derive(Debug, Clone, Serialize)]
 pub struct UninstallResult {
     pub model: ModelMetadata,
@@ -194,6 +194,12 @@ fn native_onnx_vocab(model: &ModelMetadata) -> Option<&str> {
         .filter(|path| !path.is_empty())
 }
 
+/// Whether the sidecar receives `model_path` as a repository reference
+/// (`owner/repo`, legacy `hf_repo`) instead of a local file path.
+fn model_uses_repo_reference(source_kind: ModelSourceKind) -> bool {
+    source_kind == ModelSourceKind::HfRepo
+}
+
 /// Pick the transcriber for a job: `None` uses the offline `MockTranscriber`,
 /// an installed catalog model id routes to the Python sidecar adapter with
 /// availability, presence and checksum checks.
@@ -262,9 +268,10 @@ async fn build_transcriber(
     if !uses_bundled_script {
         transcriber = transcriber.with_per_chunk();
     }
-    transcriber = match model.source_kind {
-        ModelSourceKind::HfRepo => transcriber.with_model_reference(model_path),
-        _ => transcriber.with_model_path(PathBuf::from(model_path)),
+    transcriber = if model_uses_repo_reference(model.source_kind) {
+        transcriber.with_model_reference(model_path)
+    } else {
+        transcriber.with_model_path(PathBuf::from(model_path))
     };
     if let Some(vocab_path) = model
         .vocab_path
@@ -504,7 +511,15 @@ pub fn remove_custom_model(
     model_id: String,
 ) -> Result<bool, String> {
     let _reservation = state.model_ops.acquire_uninstall(&model_id)?;
-    state.db_op(|db| remove_custom_model_core(db, &model_id))
+    let models_dir = state.models_dir.clone();
+    state.db_op(|db| {
+        let model = db.get_model(&model_id)?;
+        if model.source_kind == ModelSourceKind::HfDownload {
+            remove_hf_download_model(db, &model_id, &models_dir)
+        } else {
+            remove_custom_model_core(db, &model_id)
+        }
+    })
 }
 
 #[tauri::command]
@@ -543,6 +558,23 @@ pub async fn get_model_install_info(
                     in_use,
                     busy_reason,
                 }
+            }
+        }
+        ModelSourceKind::HfDownload => {
+            let directory = model_install_dir(&state.models_dir, &model_id);
+            let directory_for_size = directory.clone();
+            let disk_bytes = tokio::task::spawn_blocking(move || {
+                directory_size_bytes(&directory_for_size)
+            })
+            .await
+            .map_err(|err| format!("failed to measure model directory: {err}"))?;
+            ModelInstallInfo {
+                installed: model.installed,
+                deletable: true,
+                directory: Some(directory.to_string_lossy().to_string()),
+                disk_bytes,
+                in_use,
+                busy_reason,
             }
         }
         _ => ModelInstallInfo {
@@ -589,9 +621,22 @@ pub fn download_model(
 ) -> Result<(), String> {
     use tauri::Emitter;
 
-    let entry = find_model(&model_id)
-        .cloned()
-        .ok_or_else(|| format!("unknown model `{model_id}`"))?;
+    let model = state
+        .db_op(|db| db.get_model(&model_id))
+        .map_err(|_| format!("unknown model `{model_id}`"))?;
+    let entry = match model.source_kind {
+        ModelSourceKind::Catalog => Some(
+            find_model(&model_id)
+                .cloned()
+                .ok_or_else(|| format!("unknown model `{model_id}`"))?,
+        ),
+        ModelSourceKind::HfDownload => None,
+        _ => {
+            return Err(format!(
+                "model `{model_id}` cannot be downloaded; only catalog and Hugging Face download models support downloads"
+            ));
+        }
+    };
 
     // Single-flight: rejects while a download/uninstall runs or a job uses it.
     let reservation = state.model_ops.acquire_download(&model_id)?;
@@ -616,11 +661,29 @@ pub fn download_model(
                     },
                 );
             };
-            let installed =
-                download_and_install(&db, &entry, &models_dir, Some(&token), Some(&callback))
+            match entry {
+                Some(entry) => {
+                    let installed = download_and_install(
+                        &db,
+                        &entry,
+                        &models_dir,
+                        Some(&token),
+                        Some(&callback),
+                    )
                     .await
                     .map_err(|err| err.to_string())?;
-            Ok(installed.metadata)
+                    Ok(installed.metadata)
+                }
+                None => download_hf_download_model(
+                    &db,
+                    &id,
+                    &models_dir,
+                    Some(&token),
+                    Some(&callback),
+                )
+                .await
+                .map_err(|err| err.to_string()),
+            }
         }
         .await;
 
@@ -771,6 +834,11 @@ mod tests {
             (Some(ModelBackend::Onnx), ModelSourceKind::HfDownload, Some("  ")),
             (
                 Some(ModelBackend::Gguf),
+                ModelSourceKind::HfDownload,
+                Some("/v.json"),
+            ),
+            (
+                Some(ModelBackend::Gguf),
                 ModelSourceKind::LocalFile,
                 Some("/v.json"),
             ),
@@ -790,6 +858,22 @@ mod tests {
                 native_onnx_vocab(&model(backend, kind, vocab)),
                 None,
                 "expected sidecar routing for {backend:?}/{kind:?}/{vocab:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn downloaded_models_use_local_paths_while_legacy_repos_use_references() {
+        assert!(model_uses_repo_reference(ModelSourceKind::HfRepo));
+        for kind in [
+            ModelSourceKind::Catalog,
+            ModelSourceKind::LocalFile,
+            ModelSourceKind::LocalDir,
+            ModelSourceKind::HfDownload,
+        ] {
+            assert!(
+                !model_uses_repo_reference(kind),
+                "{kind:?} must pass a local model path to the sidecar"
             );
         }
     }

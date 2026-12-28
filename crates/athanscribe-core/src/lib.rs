@@ -45,11 +45,12 @@ pub use models::{
 pub use models_manager::{
     CatalogFile, CatalogFileRole, CustomModelSpec, DownloadProgress, DownloadProgressCallback,
     DownloadedFile, HfDownloadModelSpec, InstalledModel, ModelCatalogEntry, PinnedFile,
-    UninstallOutcome, catalog, directory_size_bytes, download_and_install, download_model,
-    download_pinned_files, file_sha256, find_model, install_model_from_reader,
-    mark_model_installed, model_install_dir, parse_extra_args, register_catalog,
-    register_custom_model, register_hf_download_model, remove_custom_model, sha256_hex,
-    uninstall_catalog_model, verify_installed_model,
+    UninstallOutcome, catalog, directory_size_bytes, download_and_install, download_hf_download_model,
+    download_model, download_pinned_files, download_pinned_files_with_token, file_sha256,
+    find_model, install_model_from_reader, mark_model_installed, model_install_dir,
+    parse_extra_args, register_catalog, register_custom_model, register_hf_download_model,
+    remove_custom_model, remove_hf_download_model, sha256_hex, uninstall_catalog_model,
+    verify_installed_model,
 };
 pub use hf_repo::{
     HfRepoFile, HfRepoInspection, HfRepoSuggestions, inspect_hf_repo,

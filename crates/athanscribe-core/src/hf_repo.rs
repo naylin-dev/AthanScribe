@@ -134,7 +134,7 @@ fn clean_token(value: String) -> Option<String> {
     }
 }
 
-fn hf_token_from_env() -> Option<String> {
+pub(crate) fn hf_token_from_env() -> Option<String> {
     std::env::var("HF_TOKEN").ok().and_then(clean_token)
 }
 
@@ -427,7 +427,7 @@ async fn probe_gguf_architecture(
     path: &str,
     token: Option<&str>,
 ) -> Result<Option<String>> {
-    let url = resolve_url(base_url, revision, path);
+    let url = resolve_file_url(base_url, repo_id, revision, path);
     let mut request = client.get(&url).header(
         reqwest::header::RANGE,
         format!("bytes=0-{GGUF_PROBE_RANGE_END}"),
@@ -463,10 +463,17 @@ async fn probe_gguf_architecture(
     Ok(parse_gguf_architecture(&header))
 }
 
-fn resolve_url(base_url: &str, revision: &str, path: &str) -> String {
+/// Pinned download URL for one repository file at `revision`.
+pub(crate) fn resolve_file_url(
+    base_url: &str,
+    repo_id: &str,
+    revision: &str,
+    path: &str,
+) -> String {
     format!(
-        "{}/resolve/{}/{}",
+        "{}/{}/resolve/{}/{}",
         base_url.trim_end_matches('/'),
+        encode_path(repo_id),
         encode_path(revision),
         encode_path(path)
     )
@@ -926,7 +933,7 @@ mod tests {
                 };
                 let model_info_path = format!("/api/models/{}", config.repo_id);
                 let tree_prefix = format!("/api/models/{}/tree/", config.repo_id);
-                let resolve_prefix = format!("/resolve/{}/", config.sha);
+                let resolve_prefix = format!("/{}/resolve/{}/", config.repo_id, config.sha);
                 let (status, content_type, body) = if let Some(status) = config.forced_api_status
                     && path_only == model_info_path
                 {
@@ -1159,7 +1166,11 @@ mod tests {
         assert!(tree_request.path.contains("recursive=true"));
         let range_requests: Vec<&RecordedRequest> = requests
             .iter()
-            .filter(|request| request.path.starts_with(&format!("/resolve/{sha}/")))
+            .filter(|request| {
+                request
+                    .path
+                    .starts_with(&format!("/owner/whisper-model/resolve/{sha}/"))
+            })
             .collect();
         assert_eq!(range_requests.len(), 3);
         for request in &range_requests {
@@ -1223,7 +1234,7 @@ mod tests {
             server
                 .requests()
                 .iter()
-                .all(|request| !request.path.starts_with("/resolve/")),
+                .all(|request| !request.path.contains("/resolve/")),
             "ONNX inspection does not need GGUF probes"
         );
 
