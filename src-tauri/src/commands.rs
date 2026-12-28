@@ -4,13 +4,15 @@ use std::path::{Path, PathBuf};
 
 use athanscribe_core::{
     AudioProbe, CoreError, CustomModelSpec, Database, DownloadProgress, Encoding, ExportFormat,
-    ExportMetadata, ExportOptions, JobStatus, MockTranscriber, ModelBackend, ModelMetadata,
-    ModelSourceKind, OnnxCtcTranscriber, PipelineConfig, PipelineStage, ProgressEvent, ProgressSink,
-    PythonSidecarTranscriber, RunStatus, Transcriber, TranscriptSegment, TranscriptionJob,
-    ToolPreflight, TranscriptionRun, cleanup_job_work_dir, convert_text, convert_texts,
-    detect_encoding, directory_size_bytes, download_and_install, preflight_tools,
-    export_to_file, find_model, model_install_dir, now_ms, parse_extra_args, probe_audio,
+    ExportMetadata, ExportOptions, HfDownloadModelSpec, HfRepoInspection, JobStatus,
+    MockTranscriber, ModelBackend, ModelMetadata, ModelSourceKind, OnnxCtcTranscriber,
+    PipelineConfig, PipelineStage, ProgressEvent, ProgressSink, PythonSidecarTranscriber,
+    RunStatus, Transcriber, TranscriptSegment, TranscriptionJob, ToolPreflight, TranscriptionRun,
+    cleanup_job_work_dir, convert_text, convert_texts, detect_encoding, directory_size_bytes,
+    download_and_install, export_to_file, find_model, inspect_hf_repo as inspect_hf_repo_core,
+    model_install_dir, now_ms, parse_extra_args, preflight_tools, probe_audio,
     register_custom_model as register_custom_model_core,
+    register_hf_download_model as register_hf_download_model_core,
     remove_custom_model as remove_custom_model_core, remove_work_dir, run_pipeline,
     uninstall_catalog_model, verify_installed_model,
 };
@@ -473,6 +475,22 @@ pub fn list_models(state: tauri::State<'_, AppState>) -> Result<Vec<ModelMetadat
 }
 
 #[tauri::command]
+pub async fn inspect_hf_repo(repo_id: String) -> Result<HfRepoInspection, String> {
+    inspect_hf_repo_core(&repo_id)
+        .await
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub fn register_hf_download_model(
+    state: tauri::State<'_, AppState>,
+    spec: HfDownloadModelSpec,
+) -> Result<ModelMetadata, String> {
+    let models_dir = state.models_dir.clone();
+    state.db_op(|db| register_hf_download_model_core(db, &spec, &models_dir))
+}
+
+#[tauri::command]
 pub fn register_custom_model(
     state: tauri::State<'_, AppState>,
     spec: CustomModelSpec,
@@ -728,6 +746,14 @@ mod tests {
             )),
             Some("/v.json")
         );
+        assert_eq!(
+            native_onnx_vocab(&model(
+                Some(ModelBackend::Onnx),
+                ModelSourceKind::HfDownload,
+                Some("/v.json")
+            )),
+            Some("/v.json")
+        );
         for (backend, kind, vocab) in [
             (Some(ModelBackend::Onnx), ModelSourceKind::LocalFile, None),
             (
@@ -741,6 +767,8 @@ mod tests {
                 Some("/v.json"),
             ),
             (Some(ModelBackend::Onnx), ModelSourceKind::HfRepo, None),
+            (Some(ModelBackend::Onnx), ModelSourceKind::HfDownload, None),
+            (Some(ModelBackend::Onnx), ModelSourceKind::HfDownload, Some("  ")),
             (
                 Some(ModelBackend::Gguf),
                 ModelSourceKind::LocalFile,
@@ -764,5 +792,49 @@ mod tests {
                 "expected sidecar routing for {backend:?}/{kind:?}/{vocab:?}"
             );
         }
+    }
+
+    #[test]
+    fn not_installed_hf_download_model_fails_with_not_installed_yet() {
+        let work = athanscribe_core::TempWorkDir::new("athanscribe-cmd-hf-not-installed")
+            .expect("temp dir");
+        let db = Database::open(work.path().join("athanscribe.db")).expect("db");
+        let models_dir = work.path().join("models");
+        let model = athanscribe_core::register_hf_download_model(
+            &db,
+            &athanscribe_core::HfDownloadModelSpec {
+                repo_id: "owner/repo".to_string(),
+                revision: "rev".to_string(),
+                name: "Repo model".to_string(),
+                backend: ModelBackend::Gguf,
+                files: vec![athanscribe_core::HfModelFile {
+                    path: "model-Q4_K_M.gguf".to_string(),
+                    size_bytes: 100,
+                    sha256: None,
+                    role: athanscribe_core::HfFileRole::Main,
+                }],
+                extra_args: None,
+                language: None,
+            },
+            &models_dir,
+        )
+        .expect("register");
+        assert!(!model.installed);
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        let err = runtime
+            .block_on(build_transcriber(
+                &db,
+                Some(&model.id),
+                Path::new("/unused/sidecar.py"),
+            ))
+            .err()
+            .expect("not installed");
+        assert!(
+            matches!(err, CoreError::Model(ref message) if message.contains("not installed yet")),
+            "got {err:?}"
+        );
     }
 }

@@ -60,7 +60,10 @@ CREATE TABLE IF NOT EXISTS models (
     source_kind TEXT NOT NULL DEFAULT 'catalog',
     model_path  TEXT,
     vocab_path  TEXT,
-    extra_args  TEXT
+    extra_args  TEXT,
+    hf_repo     TEXT,
+    hf_revision TEXT,
+    hf_files    TEXT
 );
 
 CREATE TABLE IF NOT EXISTS runs (
@@ -178,6 +181,9 @@ impl Database {
         self.ensure_column("models", "model_path", "TEXT")?;
         self.ensure_column("models", "vocab_path", "TEXT")?;
         self.ensure_column("models", "extra_args", "TEXT")?;
+        self.ensure_column("models", "hf_repo", "TEXT")?;
+        self.ensure_column("models", "hf_revision", "TEXT")?;
+        self.ensure_column("models", "hf_files", "TEXT")?;
         // Migrate legacy rows created before BYO-model support landed.
         self.conn.execute_batch(
             "UPDATE models SET model_path = path
@@ -804,11 +810,18 @@ fn insert_segment_on(
 }
 
 pub(crate) fn save_model_on(conn: &Connection, model: &ModelMetadata) -> Result<()> {
+    let hf_files_json = if model.hf_files.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(&model.hf_files)?)
+    };
     conn.execute(
         "INSERT INTO models
             (id, name, language, version, path, description, backend, license, size_bytes, sha256,
-             installed, created_at, source_kind, model_path, vocab_path, extra_args)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+             installed, created_at, source_kind, model_path, vocab_path, extra_args,
+             hf_repo, hf_revision, hf_files)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                 ?17, ?18, ?19)
          ON CONFLICT(id) DO UPDATE SET
             name = excluded.name,
             language = excluded.language,
@@ -823,7 +836,10 @@ pub(crate) fn save_model_on(conn: &Connection, model: &ModelMetadata) -> Result<
             source_kind = excluded.source_kind,
             model_path = excluded.model_path,
             vocab_path = excluded.vocab_path,
-            extra_args = excluded.extra_args",
+            extra_args = excluded.extra_args,
+            hf_repo = excluded.hf_repo,
+            hf_revision = excluded.hf_revision,
+            hf_files = excluded.hf_files",
         params![
             model.id,
             model.name,
@@ -841,6 +857,9 @@ pub(crate) fn save_model_on(conn: &Connection, model: &ModelMetadata) -> Result<
             model.model_path,
             model.vocab_path,
             model.extra_args,
+            model.hf_repo,
+            model.hf_revision,
+            hf_files_json,
         ],
     )?;
     Ok(())
@@ -851,7 +870,8 @@ pub(crate) fn get_model_on(conn: &Connection, id: &str) -> Result<ModelMetadata>
         .query_row(
             "SELECT id, name, language, version, COALESCE(model_path, path),
                     source_kind, vocab_path, extra_args, description,
-                    backend, license, size_bytes, sha256, installed, created_at
+                    backend, license, size_bytes, sha256, installed, created_at,
+                    hf_repo, hf_revision, hf_files
              FROM models WHERE id = ?1",
             params![id],
             row_to_model,
@@ -864,7 +884,8 @@ fn list_models_on(conn: &Connection) -> Result<Vec<ModelMetadata>> {
     let mut stmt = conn.prepare(
         "SELECT id, name, language, version, COALESCE(model_path, path),
                 source_kind, vocab_path, extra_args, description,
-                backend, license, size_bytes, sha256, installed, created_at
+                backend, license, size_bytes, sha256, installed, created_at,
+                hf_repo, hf_revision, hf_files
          FROM models ORDER BY created_at, id",
     )?;
     let rows = stmt.query_map([], row_to_model)?;
@@ -905,6 +926,12 @@ fn row_to_model(row: &Row<'_>) -> rusqlite::Result<ModelMetadata> {
     let source_kind = ModelSourceKind::from_str(&source_kind)
         .map_err(|e| status_error(5, format!("invalid model source kind: {e}")))?;
     let installed: i64 = row.get(13)?;
+    let hf_files_json: Option<String> = row.get(17)?;
+    let hf_files = match hf_files_json {
+        Some(raw) if !raw.trim().is_empty() => serde_json::from_str(&raw)
+            .map_err(|e| status_error(17, format!("invalid model hf_files: {e}")))?,
+        _ => Vec::new(),
+    };
     Ok(ModelMetadata {
         id: row.get(0)?,
         name: row.get(1)?,
@@ -921,6 +948,9 @@ fn row_to_model(row: &Row<'_>) -> rusqlite::Result<ModelMetadata> {
         sha256: row.get(12)?,
         installed: installed != 0,
         created_at: row.get(14)?,
+        hf_repo: row.get(15)?,
+        hf_revision: row.get(16)?,
+        hf_files,
     })
 }
 
@@ -1554,5 +1584,84 @@ mod tests {
             db.get_run(&run.id).expect("run").error.as_deref(),
             Some("boom")
         );
+    }
+
+    #[test]
+    fn additive_hf_columns_migrate_existing_database_without_touching_rows() {
+        let work = TempWorkDir::new("athanscribe-db-hf-migration").expect("temp dir");
+        let db_path = work.path().join("legacy.db");
+        {
+            let conn = Connection::open(&db_path).expect("open legacy");
+            conn.execute_batch(
+                "CREATE TABLE models (
+                    id          TEXT PRIMARY KEY,
+                    name        TEXT NOT NULL,
+                    language    TEXT NOT NULL,
+                    version     TEXT,
+                    path        TEXT,
+                    description TEXT,
+                    backend     TEXT,
+                    license     TEXT,
+                    size_bytes  INTEGER,
+                    sha256      TEXT,
+                    installed   INTEGER NOT NULL DEFAULT 0,
+                    created_at  INTEGER NOT NULL,
+                    source_kind TEXT NOT NULL DEFAULT 'catalog',
+                    model_path  TEXT,
+                    vocab_path  TEXT,
+                    extra_args  TEXT
+                );
+                CREATE TABLE jobs (
+                    id           TEXT PRIMARY KEY,
+                    source_path  TEXT NOT NULL,
+                    status       TEXT NOT NULL CHECK (status IN
+                        ('queued', 'preprocessing', 'transcribing', 'merging', 'completed', 'failed', 'cancelled')),
+                    duration_ms  INTEGER,
+                    error        TEXT,
+                    created_at   INTEGER NOT NULL,
+                    updated_at   INTEGER NOT NULL
+                );
+                INSERT INTO models
+                    (id, name, language, version, path, description, backend, license, size_bytes,
+                     sha256, installed, created_at, source_kind, model_path, vocab_path, extra_args)
+                VALUES
+                    ('legacy-hf', 'Legacy HF', 'my', NULL, NULL, 'legacy row', 'gguf', 'Apache-2.0',
+                     123, NULL, 1, 10, 'hf_repo', 'owner/legacy', NULL, '--beam 5');
+                INSERT INTO jobs (id, source_path, status, duration_ms, error, created_at, updated_at)
+                VALUES ('job-1', '/audio/a.wav', 'completed', 1000, NULL, 20, 30);",
+            )
+            .expect("seed legacy schema");
+        }
+
+        let db = Database::open(&db_path).expect("migrate");
+        let mut columns = Vec::new();
+        {
+            let mut stmt = db.connection().prepare("PRAGMA table_info(models)").expect("pragma");
+            let rows = stmt.query_map([], |row| row.get::<_, String>(1)).expect("query");
+            for name in rows {
+                columns.push(name.expect("column"));
+            }
+        }
+        for expected in ["hf_repo", "hf_revision", "hf_files"] {
+            assert!(columns.iter().any(|name| name == expected), "missing {expected}");
+        }
+
+        let legacy = db.get_model("legacy-hf").expect("legacy row");
+        assert_eq!(legacy.name, "Legacy HF");
+        assert_eq!(legacy.source_kind, ModelSourceKind::HfRepo);
+        assert_eq!(legacy.model_path.as_deref(), Some("owner/legacy"));
+        assert_eq!(legacy.extra_args.as_deref(), Some("--beam 5"));
+        assert!(legacy.installed);
+        assert_eq!(legacy.hf_repo, None);
+        assert_eq!(legacy.hf_revision, None);
+        assert!(legacy.hf_files.is_empty());
+
+        let job = db.get_job("job-1").expect("job kept");
+        assert_eq!(job.source_path, "/audio/a.wav");
+        assert_eq!(job.status, JobStatus::Completed);
+
+        // Re-running initialize is idempotent and keeps the migrated row.
+        db.initialize().expect("re-initialize");
+        assert_eq!(db.get_model("legacy-hf").expect("row").name, "Legacy HF");
     }
 }

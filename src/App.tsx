@@ -17,6 +17,7 @@ import type {
   AudioProbe,
   CustomModelSpec,
   DownloadProgress,
+  HfDownloadModelSpec,
   JobTranscript,
   ModelActionResult,
   ModelMetadata,
@@ -420,6 +421,24 @@ export default function App() {
     }
   };
 
+  const handleRegisterHfDownloadModel = async (
+    spec: HfDownloadModelSpec,
+  ): Promise<boolean> => {
+    try {
+      const model = await api.registerHfDownloadModel(spec);
+      notify(
+        "success",
+        `${model.name} was added as Not installed — download it from its model card.`,
+        "Hugging Face model added",
+      );
+      await refreshModels();
+      return true;
+    } catch (error) {
+      notify("error", errorMessage(error), "Could not add Hugging Face model");
+      return false;
+    }
+  };
+
   const handleRemoveCustomModel = async (modelId: string): Promise<ModelActionResult> => {
     try {
       const removed = await api.removeCustomModel(modelId);
@@ -635,6 +654,7 @@ export default function App() {
               onCancel={(modelId) => void handleCancelDownload(modelId)}
               onRefresh={handleRefreshModels}
               onRegisterCustom={handleRegisterCustomModel}
+              onRegisterHfDownload={handleRegisterHfDownloadModel}
               onRemoveCustom={handleRemoveCustomModel}
               onUninstall={handleUninstallModel}
               notify={notify}

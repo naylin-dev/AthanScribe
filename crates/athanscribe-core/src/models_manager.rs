@@ -34,7 +34,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use crate::audio::CancelToken;
 use crate::db::{Database, delete_model_on, get_model_on, save_model_on};
 use crate::error::{CoreError, Result};
-use crate::models::{ModelBackend, ModelMetadata, ModelSourceKind, new_id, now_ms};
+use crate::models::{
+    HfFileRole, HfModelFile, ModelBackend, ModelMetadata, ModelSourceKind, new_id, now_ms,
+};
 
 /// Read/write buffer size for streaming downloads (64 KiB).
 const TRANSFER_BUFFER: usize = 64 * 1024;
@@ -186,6 +188,30 @@ pub struct CustomModelSpec {
     #[serde(default)]
     pub vocab_path: Option<String>,
     /// Optional extra CLI arguments forwarded to the sidecar runtime.
+    #[serde(default)]
+    pub extra_args: Option<String>,
+    /// Optional language code (defaults to `my`).
+    #[serde(default)]
+    pub language: Option<String>,
+}
+
+/// User-supplied description of a model added from a Hugging Face repository.
+///
+/// The record is created as not installed; its selected files are pinned to
+/// `revision` and downloaded later into the app-owned model folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HfDownloadModelSpec {
+    /// Hugging Face repository id (`owner/repo`).
+    pub repo_id: String,
+    /// Pinned commit sha of the repository at add time.
+    pub revision: String,
+    /// Display name shown in the engine picker.
+    pub name: String,
+    /// Execution backend (`gguf` or `onnx` in this version).
+    pub backend: ModelBackend,
+    /// Selected files with their repository paths, sizes, checksums and roles.
+    pub files: Vec<HfModelFile>,
+    /// Optional extra CLI arguments forwarded to the runtime.
     #[serde(default)]
     pub extra_args: Option<String>,
     /// Optional language code (defaults to `my`).
@@ -630,6 +656,9 @@ fn installed_metadata(
         sha256: Some(sha256),
         installed: true,
         created_at: now_ms(),
+        hf_repo: None,
+        hf_revision: None,
+        hf_files: Vec::new(),
     }
 }
 
@@ -1061,7 +1090,7 @@ pub async fn verify_installed_model(metadata: &ModelMetadata) -> Result<()> {
                 )));
             }
         }
-        ModelSourceKind::Catalog => {
+        ModelSourceKind::Catalog | ModelSourceKind::HfDownload => {
             let path = Path::new(model_path);
             if !path.exists() {
                 return Err(CoreError::Model(format!(
@@ -1119,6 +1148,12 @@ pub fn register_custom_model(db: &Database, spec: &CustomModelSpec) -> Result<Mo
                 .to_string(),
         ));
     }
+    if spec.source_kind == ModelSourceKind::HfDownload {
+        return Err(CoreError::InvalidConfig(
+            "hf_download models are added from a Hugging Face repository inspection"
+                .to_string(),
+        ));
+    }
 
     let model_path = spec.model_path.trim();
     if model_path.is_empty() {
@@ -1147,17 +1182,9 @@ pub fn register_custom_model(db: &Database, spec: &CustomModelSpec) -> Result<Mo
             }
         }
         ModelSourceKind::HfRepo => {
-            let parts: Vec<&str> = model_path.split('/').collect();
-            if parts.len() != 2
-                || parts.iter().any(|part| part.is_empty())
-                || model_path.contains(char::is_whitespace)
-            {
-                return Err(CoreError::InvalidConfig(format!(
-                    "Hugging Face repo id must look like `owner/repo`, got `{model_path}`"
-                )));
-            }
+            crate::hf_repo::validate_hf_repo_id(model_path)?;
         }
-        ModelSourceKind::Catalog => unreachable!("guarded above"),
+        ModelSourceKind::Catalog | ModelSourceKind::HfDownload => {}
     }
 
     let vocab_path = spec
@@ -1206,8 +1233,166 @@ pub fn register_custom_model(db: &Database, spec: &CustomModelSpec) -> Result<Mo
         sha256: None,
         installed: true,
         created_at: now_ms(),
+        hf_repo: None,
+        hf_revision: None,
+        hf_files: Vec::new(),
     };
 
+    db.save_model(&metadata)?;
+    Ok(metadata)
+}
+
+/// Register a model added from a Hugging Face repository as not installed.
+///
+/// The selected files are pinned to `spec.revision` in `hf_files`, the main
+/// file's expected local path is recorded in `model_path` and (for ONNX) the
+/// vocabulary file's path in `vocab_path`. No download happens here; removing
+/// the registration does not touch any files.
+pub fn register_hf_download_model(
+    db: &Database,
+    spec: &HfDownloadModelSpec,
+    models_dir: &Path,
+) -> Result<ModelMetadata> {
+    let repo_id = spec.repo_id.trim();
+    crate::hf_repo::validate_hf_repo_id(repo_id)?;
+    let revision = spec.revision.trim();
+    if revision.is_empty() {
+        return Err(CoreError::InvalidConfig(
+            "Hugging Face revision must not be empty".to_string(),
+        ));
+    }
+    let name = spec.name.trim();
+    if name.is_empty() {
+        return Err(CoreError::InvalidConfig(
+            "custom model name must not be empty".to_string(),
+        ));
+    }
+    if spec.files.is_empty() {
+        return Err(CoreError::InvalidConfig(
+            "select at least one file from the repository".to_string(),
+        ));
+    }
+    for (index, file) in spec.files.iter().enumerate() {
+        validate_relative_path(&file.path)?;
+        if spec.files[..index]
+            .iter()
+            .any(|previous| previous.path == file.path)
+        {
+            return Err(CoreError::InvalidConfig(format!(
+                "duplicate selected file `{}`",
+                file.path
+            )));
+        }
+    }
+    if spec.files.iter().any(|file| file.role == HfFileRole::Other) {
+        return Err(CoreError::InvalidConfig(
+            "only main, projector and vocabulary files can be selected".to_string(),
+        ));
+    }
+    let mains: Vec<&HfModelFile> = spec
+        .files
+        .iter()
+        .filter(|file| file.role == HfFileRole::Main)
+        .collect();
+    let vocab_files: Vec<&HfModelFile> = spec
+        .files
+        .iter()
+        .filter(|file| file.role == HfFileRole::Vocab)
+        .collect();
+    let mmproj_files: Vec<&HfModelFile> = spec
+        .files
+        .iter()
+        .filter(|file| file.role == HfFileRole::Mmproj)
+        .collect();
+    if mains.len() != 1 {
+        return Err(CoreError::InvalidConfig(
+            "select exactly one main weights file".to_string(),
+        ));
+    }
+    let main = mains[0];
+    match spec.backend {
+        ModelBackend::Gguf => {
+            if !main.path.to_ascii_lowercase().ends_with(".gguf") {
+                return Err(CoreError::InvalidConfig(
+                    "a gguf model needs a .gguf main file".to_string(),
+                ));
+            }
+            if !mmproj_files.is_empty() || !vocab_files.is_empty() {
+                return Err(CoreError::InvalidConfig(
+                    "a gguf (whisper.cpp) model uses a single .gguf file in this version"
+                        .to_string(),
+                ));
+            }
+        }
+        ModelBackend::Onnx => {
+            if !main.path.to_ascii_lowercase().ends_with(".onnx") {
+                return Err(CoreError::InvalidConfig(
+                    "an onnx model needs a .onnx main file".to_string(),
+                ));
+            }
+            if vocab_files.len() != 1 {
+                return Err(CoreError::InvalidConfig(
+                    "an onnx model needs exactly one paired vocab.json file".to_string(),
+                ));
+            }
+            if !mmproj_files.is_empty() {
+                return Err(CoreError::InvalidConfig(
+                    "an onnx model does not use a projector file".to_string(),
+                ));
+            }
+        }
+        ModelBackend::Seamless | ModelBackend::CustomSidecar => {
+            return Err(CoreError::InvalidConfig(
+                "Hugging Face downloads support the gguf (whisper.cpp) and onnx backends in this version"
+                    .to_string(),
+            ));
+        }
+    }
+
+    let extra_args = spec
+        .extra_args
+        .as_deref()
+        .map(str::trim)
+        .filter(|args| !args.is_empty())
+        .map(str::to_string);
+    let language = spec
+        .language
+        .as_deref()
+        .map(str::trim)
+        .filter(|lang| !lang.is_empty())
+        .unwrap_or("my")
+        .to_string();
+    let id = format!("hf-{}", new_id());
+    let model_dir = model_install_dir(models_dir, &id);
+    let model_path = model_dir.join(&main.path);
+    let vocab_path = vocab_files
+        .first()
+        .map(|file| model_dir.join(&file.path))
+        .map(|path| path.to_string_lossy().to_string());
+    let total_size: u64 = spec.files.iter().map(|file| file.size_bytes).sum();
+
+    let metadata = ModelMetadata {
+        id,
+        name: name.to_string(),
+        language,
+        version: None,
+        source_kind: ModelSourceKind::HfDownload,
+        model_path: Some(model_path.to_string_lossy().to_string()),
+        vocab_path,
+        extra_args,
+        description: Some(format!(
+            "Hugging Face repository `{repo_id}` pinned at revision {revision}."
+        )),
+        backend: Some(spec.backend),
+        license: Some("User-provided (check upstream license)".to_string()),
+        size_bytes: Some(total_size),
+        sha256: main.sha256.clone(),
+        installed: false,
+        created_at: now_ms(),
+        hf_repo: Some(repo_id.to_string()),
+        hf_revision: Some(revision.to_string()),
+        hf_files: spec.files.clone(),
+    };
     db.save_model(&metadata)?;
     Ok(metadata)
 }
@@ -2761,5 +2946,200 @@ mod tests {
 
         assert!(collect_files(&target).is_empty());
         assert!(!work.path().join("escape.bin").exists());
+    }
+
+    fn hf_file(path: &str, size_bytes: u64, role: HfFileRole) -> HfModelFile {
+        HfModelFile {
+            path: path.to_string(),
+            size_bytes,
+            sha256: None,
+            role,
+        }
+    }
+
+    #[tokio::test]
+    async fn hf_download_model_registers_not_installed_with_pinned_fields() {
+        let db = Database::open_in_memory().expect("open");
+        let work = TempWorkDir::new("athanscribe-hf-download").expect("temp dir");
+        let models_dir = work.path().join("models");
+        let main_sha = "c".repeat(64);
+        let mut main = hf_file("onnx/model.onnx", 100, HfFileRole::Main);
+        main.sha256 = Some(main_sha.clone());
+        let spec = HfDownloadModelSpec {
+            repo_id: "owner/burmese-onnx".to_string(),
+            revision: "abc123def".to_string(),
+            name: "  Burmese ONNX  ".to_string(),
+            backend: ModelBackend::Onnx,
+            files: vec![main, hf_file("vocab.json", 20, HfFileRole::Vocab)],
+            extra_args: Some("  --threads 2  ".to_string()),
+            language: None,
+        };
+
+        let registered = register_hf_download_model(&db, &spec, &models_dir).expect("register");
+        assert!(registered.id.starts_with("hf-"));
+        assert_eq!(registered.name, "Burmese ONNX");
+        assert_eq!(registered.source_kind, ModelSourceKind::HfDownload);
+        assert_eq!(registered.backend, Some(ModelBackend::Onnx));
+        assert!(!registered.installed);
+        assert_eq!(registered.language, "my");
+        assert_eq!(registered.hf_repo.as_deref(), Some("owner/burmese-onnx"));
+        assert_eq!(registered.hf_revision.as_deref(), Some("abc123def"));
+        assert_eq!(registered.hf_files, spec.files);
+        assert_eq!(registered.size_bytes, Some(120));
+        assert_eq!(registered.sha256.as_deref(), Some(main_sha.as_str()));
+        assert_eq!(registered.extra_args.as_deref(), Some("--threads 2"));
+        assert!(
+            registered
+                .description
+                .as_deref()
+                .unwrap_or("")
+                .contains("owner/burmese-onnx")
+        );
+        let model_dir = model_install_dir(&models_dir, &registered.id);
+        assert_eq!(
+            registered.model_path.as_deref(),
+            Some(model_dir.join("onnx/model.onnx").to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            registered.vocab_path.as_deref(),
+            Some(model_dir.join("vocab.json").to_string_lossy().as_ref())
+        );
+
+        let stored = db.get_model(&registered.id).expect("stored");
+        assert_eq!(stored, registered);
+        let listed = db.list_models().expect("list");
+        assert!(listed.iter().any(|model| model.id == registered.id));
+        let err = verify_installed_model(&stored)
+            .await
+            .expect_err("not installed yet");
+        assert!(
+            matches!(err, CoreError::Model(ref message) if message.contains("not installed yet")),
+            "got {err:?}"
+        );
+
+        // Whisper GGUF registration records no vocabulary path.
+        let gguf_spec = HfDownloadModelSpec {
+            repo_id: "owner/whisper-gguf".to_string(),
+            revision: "rev-2".to_string(),
+            name: "Whisper GGUF".to_string(),
+            backend: ModelBackend::Gguf,
+            files: vec![hf_file("whisper-q4_k_m.gguf", 50, HfFileRole::Main)],
+            extra_args: None,
+            language: Some("en".to_string()),
+        };
+        let gguf = register_hf_download_model(&db, &gguf_spec, &models_dir).expect("gguf");
+        assert_eq!(gguf.backend, Some(ModelBackend::Gguf));
+        assert_eq!(gguf.vocab_path, None);
+        assert_eq!(gguf.language, "en");
+        assert_eq!(gguf.size_bytes, Some(50));
+
+        // Removing the registration touches no files.
+        assert!(remove_custom_model(&db, &registered.id).expect("remove"));
+        assert!(matches!(db.get_model(&registered.id), Err(CoreError::NotFound(_))));
+        assert!(db.get_model(&gguf.id).is_ok());
+    }
+
+    #[test]
+    fn hf_download_model_rejects_invalid_selections() {
+        let db = Database::open_in_memory().expect("open");
+        let work = TempWorkDir::new("athanscribe-hf-validation").expect("temp dir");
+        let models_dir = work.path().join("models");
+        let base = HfDownloadModelSpec {
+            repo_id: "owner/repo".to_string(),
+            revision: "rev".to_string(),
+            name: "Model".to_string(),
+            backend: ModelBackend::Gguf,
+            files: vec![hf_file("model.gguf", 10, HfFileRole::Main)],
+            extra_args: None,
+            language: None,
+        };
+
+        let invalid = [
+            HfDownloadModelSpec {
+                repo_id: "noslash".to_string(),
+                ..base.clone()
+            },
+            HfDownloadModelSpec {
+                revision: "   ".to_string(),
+                ..base.clone()
+            },
+            HfDownloadModelSpec {
+                name: "  ".to_string(),
+                ..base.clone()
+            },
+            HfDownloadModelSpec {
+                files: Vec::new(),
+                ..base.clone()
+            },
+            HfDownloadModelSpec {
+                files: vec![
+                    hf_file("model.gguf", 10, HfFileRole::Main),
+                    hf_file("model.gguf", 10, HfFileRole::Main),
+                ],
+                ..base.clone()
+            },
+            HfDownloadModelSpec {
+                files: vec![
+                    hf_file("model.gguf", 10, HfFileRole::Main),
+                    hf_file("other.gguf", 10, HfFileRole::Main),
+                ],
+                ..base.clone()
+            },
+            HfDownloadModelSpec {
+                files: vec![hf_file("model.gguf", 10, HfFileRole::Other)],
+                ..base.clone()
+            },
+            HfDownloadModelSpec {
+                backend: ModelBackend::Onnx,
+                ..base.clone()
+            },
+            HfDownloadModelSpec {
+                files: vec![
+                    hf_file("model.gguf", 10, HfFileRole::Main),
+                    hf_file("vocab.json", 5, HfFileRole::Vocab),
+                ],
+                ..base.clone()
+            },
+            HfDownloadModelSpec {
+                files: vec![hf_file("model.bin", 10, HfFileRole::Main)],
+                ..base.clone()
+            },
+            HfDownloadModelSpec {
+                backend: ModelBackend::Onnx,
+                files: vec![hf_file("model.onnx", 10, HfFileRole::Main)],
+                ..base.clone()
+            },
+            HfDownloadModelSpec {
+                backend: ModelBackend::Onnx,
+                files: vec![
+                    hf_file("model.onnx", 10, HfFileRole::Main),
+                    hf_file("vocab.json", 5, HfFileRole::Vocab),
+                    hf_file("mmproj.gguf", 5, HfFileRole::Mmproj),
+                ],
+                ..base.clone()
+            },
+            HfDownloadModelSpec {
+                backend: ModelBackend::Seamless,
+                ..base.clone()
+            },
+            HfDownloadModelSpec {
+                files: vec![hf_file("../escape.gguf", 10, HfFileRole::Main)],
+                ..base.clone()
+            },
+            HfDownloadModelSpec {
+                files: vec![hf_file("/absolute.gguf", 10, HfFileRole::Main)],
+                ..base.clone()
+            },
+        ];
+        for spec in invalid {
+            let err = register_hf_download_model(&db, &spec, &models_dir)
+                .expect_err("invalid selection");
+            assert!(
+                matches!(err, CoreError::InvalidConfig(_)),
+                "spec {:?} gave {err:?}",
+                spec
+            );
+        }
+        assert!(db.list_models().expect("list").is_empty());
     }
 }

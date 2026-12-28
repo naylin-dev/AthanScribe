@@ -14,7 +14,14 @@ export type RunStatus = "pending" | "running" | "completed" | "failed" | "cancel
 
 export type ModelBackend = "gguf" | "onnx" | "seamless" | "custom_sidecar";
 
-export type ModelSourceKind = "catalog" | "local_file" | "local_dir" | "hf_repo";
+export type ModelSourceKind =
+  | "catalog"
+  | "local_file"
+  | "local_dir"
+  | "hf_repo"
+  | "hf_download";
+
+export type HfFileRole = "main" | "mmproj" | "vocab" | "other";
 
 export type Encoding = "unicode" | "zawgyi";
 
@@ -90,6 +97,52 @@ export interface ModelMetadata {
   sha256: string | null;
   installed: boolean;
   created_at: number;
+  hf_repo: string | null;
+  hf_revision: string | null;
+  hf_files: HfModelFile[];
+}
+
+export interface HfModelFile {
+  path: string;
+  size_bytes: number;
+  sha256: string | null;
+  role: HfFileRole;
+}
+
+export interface HfRepoFile {
+  path: string;
+  size_bytes: number;
+  sha256: string | null;
+  role: HfFileRole;
+  enabled: boolean;
+  disabled_reason: string | null;
+}
+
+export interface HfRepoSuggestions {
+  name: string;
+  language: string;
+  backend: ModelBackend | null;
+  main_file: string | null;
+  mmproj_file: string | null;
+  vocab_file: string | null;
+  reason: string | null;
+}
+
+export interface HfRepoInspection {
+  repo_id: string;
+  revision_sha: string;
+  files: HfRepoFile[];
+  suggestions: HfRepoSuggestions;
+}
+
+export interface HfDownloadModelSpec {
+  repo_id: string;
+  revision: string;
+  name: string;
+  backend: ModelBackend;
+  files: HfModelFile[];
+  extra_args?: string | null;
+  language?: string | null;
 }
 
 export interface CustomModelSpec {

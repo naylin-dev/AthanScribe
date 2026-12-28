@@ -3,13 +3,13 @@
  *
  * Mirrors `native_onnx_vocab` from `build_transcriber` (`src-tauri/src/commands.rs`),
  * whose unit test pins the same shapes:
- * a local ONNX model (anything except a Hugging Face repo id) with a non-empty
- * `vocab_path` runs natively in-process through the ONNX CTC runner; every
- * other model — including a Hugging Face ONNX repo that does have a vocab file
- * — runs through the Python sidecar. Models and the Transcribe engine hint
- * both use these helpers so their labels cannot diverge again.
+ * an ONNX model with a non-empty `vocab_path` runs natively in-process through
+ * the ONNX CTC runner for every source kind except the legacy `hf_repo` kind
+ * (which is resolved by the Python sidecar); every other model runs through
+ * the Python sidecar. Models and the Transcribe engine hint both use these
+ * helpers so their labels cannot diverge again.
  */
-import type { ModelMetadata } from "./types";
+import type { ModelMetadata, ModelSourceKind } from "./types";
 
 export type ModelRuntime = "mock" | "native-onnx-ctc" | "python-sidecar";
 
@@ -27,6 +27,22 @@ export function modelRuntime(model: RuntimeModel | null): ModelRuntime {
     return "native-onnx-ctc";
   }
   return "python-sidecar";
+}
+
+/** Source chip shown on model cards in the Models tab. */
+export function modelSourceLabel(kind: ModelSourceKind): string {
+  switch (kind) {
+    case "catalog":
+      return "Catalog";
+    case "local_file":
+      return "Local file";
+    case "local_dir":
+      return "Local folder";
+    case "hf_repo":
+      return "Hugging Face repo (legacy)";
+    case "hf_download":
+      return "Hugging Face download";
+  }
 }
 
 /** Short runtime chip shown on model cards in the Models tab. */

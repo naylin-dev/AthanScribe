@@ -9,6 +9,8 @@ import type {
   Encoding,
   ExportFormat,
   ExportOptions,
+  HfDownloadModelSpec,
+  HfRepoInspection,
   JobProgressPayload,
   JobTranscript,
   ModelDownloadFinishedPayload,
@@ -49,6 +51,10 @@ export const api = {
 
   // Models
   listModels: () => invoke<ModelMetadata[]>("list_models"),
+  inspectHfRepo: (repoId: string) =>
+    invoke<HfRepoInspection>("inspect_hf_repo", { repoId }),
+  registerHfDownloadModel: (spec: HfDownloadModelSpec) =>
+    invoke<ModelMetadata>("register_hf_download_model", { spec }),
   downloadModel: (modelId: string) => invoke<void>("download_model", { modelId }),
   cancelModelDownload: (modelId: string) => invoke<boolean>("cancel_model_download", { modelId }),
   registerCustomModel: (spec: CustomModelSpec) =>

@@ -1,10 +1,19 @@
 import { useState } from "react";
 
 import { api, errorMessage, formatBytes } from "../api";
-import { modelRuntimeLabel } from "../modelRuntime";
+import {
+  buildHfDownloadSpec,
+  hfRoleLabel,
+  selectedHfFiles,
+  suggestedHfSelection,
+  toggleHfFile,
+} from "../hfRepoForm";
+import { modelRuntimeLabel, modelSourceLabel } from "../modelRuntime";
 import type {
   CustomModelSpec,
   DownloadProgress,
+  HfDownloadModelSpec,
+  HfRepoInspection,
   ModelActionResult,
   ModelBackend,
   ModelInstallInfo,
@@ -23,6 +32,7 @@ interface Props {
   onCancel: (modelId: string) => void;
   onRefresh: () => void;
   onRegisterCustom: (spec: CustomModelSpec) => Promise<boolean>;
+  onRegisterHfDownload: (spec: HfDownloadModelSpec) => Promise<boolean>;
   onRemoveCustom: (modelId: string) => Promise<ModelActionResult>;
   onUninstall: (modelId: string) => Promise<ModelActionResult>;
   notify: (kind: ToastData["kind"], message: string) => void;
@@ -35,12 +45,9 @@ const BACKEND_OPTIONS: { value: ModelBackend; label: string }[] = [
   { value: "custom_sidecar", label: "Custom sidecar script" },
 ];
 
-const SOURCE_LABELS: Record<ModelSourceKind, string> = {
-  catalog: "Catalog",
-  local_file: "Local file",
-  local_dir: "Local folder",
-  hf_repo: "Hugging Face repo",
-};
+const HF_BACKEND_OPTIONS = BACKEND_OPTIONS.filter(
+  (option) => option.value === "gguf" || option.value === "onnx",
+);
 
 type DialogKind = "uninstall" | "remove";
 
@@ -58,6 +65,7 @@ export default function ModelsView({
   onCancel,
   onRefresh,
   onRegisterCustom,
+  onRegisterHfDownload,
   onRemoveCustom,
   onUninstall,
   notify,
@@ -67,6 +75,11 @@ export default function ModelsView({
   const [sourceKind, setSourceKind] = useState<ModelSourceKind>("local_file");
   const [backend, setBackend] = useState<ModelBackend>("onnx");
   const [modelPath, setModelPath] = useState("");
+  const [repoId, setRepoId] = useState("");
+  const [inspection, setInspection] = useState<HfRepoInspection | null>(null);
+  const [checkingRepo, setCheckingRepo] = useState(false);
+  const [repoError, setRepoError] = useState<string | null>(null);
+  const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
   const [vocabPath, setVocabPath] = useState("");
   const [extraArgs, setExtraArgs] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -101,16 +114,90 @@ export default function ModelsView({
     setSourceKind("local_file");
     setBackend("onnx");
     setModelPath("");
+    setRepoId("");
+    setInspection(null);
+    setRepoError(null);
+    setSelectedPaths([]);
     setVocabPath("");
     setExtraArgs("");
   };
 
-  const canSubmit = name.trim().length > 0 && modelPath.trim().length > 0 && !submitting;
+  const selectSource = (kind: ModelSourceKind) => {
+    setSourceKind(kind);
+    setModelPath("");
+    setRepoId("");
+    setInspection(null);
+    setRepoError(null);
+    setSelectedPaths([]);
+    if (kind === "hf_repo" && backend !== "gguf" && backend !== "onnx") {
+      setBackend("gguf");
+    }
+  };
+
+  const isHfSource = sourceKind === "hf_repo";
+  const enabledVocabFiles =
+    inspection?.files.filter((file) => file.enabled && file.role === "vocab") ?? [];
+  const selectedVocabPath = inspection
+    ? (selectedHfFiles(inspection, selectedPaths).find((file) => file.role === "vocab")?.path ?? "")
+    : "";
+  const hfBuild =
+    isHfSource && inspection
+      ? buildHfDownloadSpec({
+          inspection,
+          selection: selectedPaths,
+          name,
+          backend,
+          extraArgs,
+          language: "my",
+        })
+      : null;
+  const hfValidationReason = hfBuild && !hfBuild.ok ? hfBuild.reason : null;
+
+  const canSubmit = !submitting && (
+    isHfSource
+      ? !checkingRepo && Boolean(inspection) && Boolean(hfBuild?.ok)
+      : name.trim().length > 0 && modelPath.trim().length > 0
+  );
+
+  const handleCheckRepository = async () => {
+    const id = repoId.trim();
+    if (!id || checkingRepo) return;
+    setCheckingRepo(true);
+    setRepoError(null);
+    setInspection(null);
+    setSelectedPaths([]);
+    try {
+      const result = await api.inspectHfRepo(id);
+      setInspection(result);
+      setSelectedPaths(suggestedHfSelection(result));
+      if (result.suggestions.name) {
+        setName(result.suggestions.name);
+      }
+      if (result.suggestions.backend === "gguf" || result.suggestions.backend === "onnx") {
+        setBackend(result.suggestions.backend);
+      } else {
+        setBackend("gguf");
+      }
+    } catch (error) {
+      setRepoError(errorMessage(error));
+    } finally {
+      setCheckingRepo(false);
+    }
+  };
 
   const handleSubmit = async () => {
     if (!canSubmit) return;
     setSubmitting(true);
     try {
+      if (isHfSource) {
+        if (!hfBuild?.ok || !hfBuild.spec) return;
+        const ok = await onRegisterHfDownload(hfBuild.spec);
+        if (ok) {
+          resetForm();
+          setFormOpen(false);
+        }
+        return;
+      }
       const spec: CustomModelSpec = {
         name: name.trim(),
         backend,
@@ -218,10 +305,10 @@ export default function ModelsView({
           <div>
             <h3>Native ONNX vs Python sidecar</h3>
             <p>
-              Local ONNX CTC models with a <code>vocab.json</code> run natively without Python.
-              Hugging Face ONNX repos use the Python sidecar even with a vocab file, and
-              Seamless, GGUF, Whisper-ONNX, and custom-sidecar models require the Python sidecar
-              runtime.
+              Local ONNX CTC models with a <code>vocab.json</code> run natively without Python, and
+              downloaded Hugging Face ONNX + vocab models run natively too. Legacy Hugging Face
+              repo registrations use the Python sidecar even with a vocab file, and Seamless, GGUF,
+              Whisper-ONNX, and custom-sidecar models require the Python sidecar runtime.
             </p>
           </div>
         </div>
@@ -286,7 +373,7 @@ export default function ModelsView({
                   </span>
                   <span className="chip mono">{formatBytes(model.size_bytes)}</span>
                   {placeholder && <span className="chip">Placeholder URL/size</span>}
-                  {isCustom && <span className="chip">Source: {SOURCE_LABELS[model.source_kind]}</span>}
+                  {isCustom && <span className="chip">Source: {modelSourceLabel(model.source_kind)}</span>}
                 </div>
 
                 <p className="model-desc">{model.description ?? model.id}</p>
@@ -384,7 +471,8 @@ export default function ModelsView({
           <div>
             <h2>Add custom model</h2>
             <p className="page-sub">
-              Register a local model file, local model folder, or Hugging Face repository.
+              Register a local model file or folder, or browse a Hugging Face repository and pick
+              the files to download.
             </p>
           </div>
           {!formOpen && (
@@ -418,7 +506,7 @@ export default function ModelsView({
                     value={backend}
                     onChange={(event) => setBackend(event.target.value as ModelBackend)}
                   >
-                    {BACKEND_OPTIONS.map((option) => (
+                    {(isHfSource ? HF_BACKEND_OPTIONS : BACKEND_OPTIONS).map((option) => (
                       <option key={option.value} value={option.value}>
                         {option.label}
                       </option>
@@ -438,86 +526,185 @@ export default function ModelsView({
                   <button
                     type="button"
                     className={sourceKind === "local_file" ? "active" : ""}
-                    onClick={() => {
-                      setSourceKind("local_file");
-                      setModelPath("");
-                    }}
+                    onClick={() => selectSource("local_file")}
                   >
                     Local file
                   </button>
                   <button
                     type="button"
                     className={sourceKind === "local_dir" ? "active" : ""}
-                    onClick={() => {
-                      setSourceKind("local_dir");
-                      setModelPath("");
-                    }}
+                    onClick={() => selectSource("local_dir")}
                   >
                     Local folder
                   </button>
                   <button
                     type="button"
                     className={sourceKind === "hf_repo" ? "active" : ""}
-                    onClick={() => {
-                      setSourceKind("hf_repo");
-                      setModelPath("");
-                    }}
+                    onClick={() => selectSource("hf_repo")}
                   >
                     Hugging Face
                   </button>
                 </div>
-                <input
-                  type="text"
-                  className="mono source-input"
-                  value={modelPath}
-                  placeholder={
-                    sourceKind === "hf_repo"
-                      ? "owner/repo"
-                      : sourceKind === "local_dir"
-                        ? "/path/to/model-folder"
-                        : "/path/to/model.onnx or owner/repo"
-                  }
-                  onChange={(event) => setModelPath(event.target.value)}
-                />
-                {sourceKind !== "hf_repo" && (
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    onClick={() => void chooseModelPath()}
-                  >
-                    Browse…
-                  </button>
+                {isHfSource ? (
+                  <>
+                    <input
+                      type="text"
+                      className="mono source-input"
+                      value={repoId}
+                      placeholder="owner/repo"
+                      onChange={(event) => {
+                        setRepoId(event.target.value);
+                        setInspection(null);
+                        setRepoError(null);
+                        setSelectedPaths([]);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => void handleCheckRepository()}
+                      disabled={checkingRepo || repoId.trim().length === 0}
+                    >
+                      {checkingRepo ? "Checking…" : "Check repository"}
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <input
+                      type="text"
+                      className="mono source-input"
+                      value={modelPath}
+                      placeholder={
+                        sourceKind === "local_dir"
+                          ? "/path/to/model-folder"
+                          : "/path/to/model.onnx"
+                      }
+                      onChange={(event) => setModelPath(event.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => void chooseModelPath()}
+                    >
+                      Browse…
+                    </button>
+                  </>
                 )}
               </div>
               <p className="field-hint">
-                {sourceKind === "hf_repo"
-                  ? "A Hugging Face repo id looks like owner/repo and is resolved by the backend at transcription time."
+                {isHfSource
+                  ? "Enter a Hugging Face owner/repo id and check it to see its files. Adding pins the chosen files and marks the model Not installed — no download happens yet."
                   : "Local files and folders must exist on this machine. Files are never modified or deleted by registration."}
               </p>
+              {repoError && <p className="dialog-error">{repoError}</p>}
+              {isHfSource && inspection && (
+                <div className="hf-inspection">
+                  <p className="field-hint">
+                    Revision <code className="mono">{inspection.revision_sha.slice(0, 12)}</code>
+                    {inspection.suggestions.backend
+                      ? ` — suggested backend: ${
+                          inspection.suggestions.backend === "gguf"
+                            ? "GGUF (whisper.cpp)"
+                            : "ONNX CTC"
+                        }`
+                      : ` — ${inspection.suggestions.reason ?? "No usable files for this version yet."}`}
+                  </p>
+                  <ul className="hf-file-list">
+                    {inspection.files.map((file) => (
+                      <li
+                        key={file.path}
+                        className={`hf-file-row ${file.enabled ? "" : "is-disabled"}`}
+                      >
+                        <label className="hf-file-check">
+                          <input
+                            type="checkbox"
+                            checked={file.enabled && selectedPaths.includes(file.path)}
+                            disabled={!file.enabled}
+                            onChange={() =>
+                              setSelectedPaths((current) =>
+                                toggleHfFile(current, file, inspection.files),
+                              )
+                            }
+                          />
+                          <span className="mono">{file.path}</span>
+                        </label>
+                        <span className="chip">{hfRoleLabel(file.role)}</span>
+                        <span className="chip mono">{formatBytes(file.size_bytes)}</span>
+                        {!file.enabled && (
+                          <span className="hf-disabled-reason">
+                            {file.disabled_reason ?? "Not supported by this version yet"}
+                          </span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                  {hfValidationReason && <p className="field-hint">{hfValidationReason}</p>}
+                </div>
+              )}
             </div>
 
             <div className="form-two-col">
+              {isHfSource ? (
+                <label className="field">
+                  <span className="field-label">Vocabulary file (ONNX pair)</span>
+                  <div className="select-wrap">
+                    <select
+                      value={selectedVocabPath}
+                      disabled={!inspection || enabledVocabFiles.length === 0}
+                      onChange={(event) => {
+                        const path = event.target.value;
+                        setSelectedPaths((current) => {
+                          const vocabPaths = new Set(
+                            (inspection?.files ?? [])
+                              .filter((file) => file.role === "vocab")
+                              .map((file) => file.path),
+                          );
+                          const withoutVocab = current.filter(
+                            (selected) => !vocabPaths.has(selected),
+                          );
+                          return path ? [...withoutVocab, path] : withoutVocab;
+                        });
+                      }}
+                    >
+                      <option value="">
+                        {enabledVocabFiles.length === 0 ? "No vocab.json available" : "None"}
+                      </option>
+                      {enabledVocabFiles.map((file) => (
+                        <option key={file.path} value={file.path}>
+                          {file.path}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="select-caret">
+                      <Icon name="chevronDown" size={14} />
+                    </span>
+                  </div>
+                </label>
+              ) : (
+                <label className="field">
+                  <span className="field-label">Optional vocabulary / tokenizer file</span>
+                  <div className="input-with-btn">
+                    <input
+                      type="text"
+                      className="mono"
+                      value={vocabPath}
+                      placeholder="vocab.json or tokenizer.json"
+                      onChange={(event) => setVocabPath(event.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => void chooseVocabPath()}
+                    >
+                      Pick…
+                    </button>
+                  </div>
+                </label>
+              )}
               <label className="field">
-                <span className="field-label">Optional vocabulary / tokenizer file</span>
-                <div className="input-with-btn">
-                  <input
-                    type="text"
-                    className="mono"
-                    value={vocabPath}
-                    placeholder="vocab.json or tokenizer.json"
-                    onChange={(event) => setVocabPath(event.target.value)}
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => void chooseVocabPath()}
-                  >
-                    Pick…
-                  </button>
-                </div>
-              </label>
-              <label className="field">
-                <span className="field-label">Optional extra sidecar arguments</span>
+                <span className="field-label">
+                  {isHfSource ? "Optional extra arguments" : "Optional extra sidecar arguments"}
+                </span>
                 <input
                   type="text"
                   className="mono"
@@ -546,7 +733,13 @@ export default function ModelsView({
                 onClick={() => void handleSubmit()}
                 disabled={!canSubmit}
               >
-                {submitting ? "Registering…" : "Register model"}
+                {submitting
+                  ? isHfSource
+                    ? "Adding…"
+                    : "Registering…"
+                  : isHfSource
+                    ? "Add model"
+                    : "Register model"}
               </button>
             </div>
           </div>

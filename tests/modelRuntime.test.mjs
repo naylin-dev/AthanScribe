@@ -7,7 +7,7 @@ const source = await readFile(new URL("../src/modelRuntime.ts", import.meta.url)
 const { outputText } = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 },
 });
-const { engineHint, modelRuntime, modelRuntimeLabel } = await import(
+const { engineHint, modelRuntime, modelRuntimeLabel, modelSourceLabel } = await import(
   `data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`
 );
 
@@ -51,6 +51,25 @@ const gguf = model({
   model_path: "/models/model.gguf",
   vocab_path: null,
 });
+const hfDownloadOnnxWithVocab = model({
+  id: "model-10",
+  source_kind: "hf_download",
+  model_path: "/models/hf-1/model.onnx",
+  vocab_path: "/models/hf-1/vocab.json",
+});
+const hfDownloadOnnxNoVocab = model({
+  id: "model-11",
+  source_kind: "hf_download",
+  model_path: "/models/hf-2/model.onnx",
+  vocab_path: null,
+});
+const hfDownloadGguf = model({
+  id: "model-12",
+  source_kind: "hf_download",
+  backend: "gguf",
+  model_path: "/models/hf-3/model.gguf",
+  vocab_path: null,
+});
 const seamless = model({ id: "model-8", backend: "seamless", vocab_path: null });
 const custom = model({ id: "model-9", backend: "custom_sidecar", vocab_path: null });
 
@@ -64,6 +83,9 @@ const shapes = [
   gguf,
   seamless,
   custom,
+  hfDownloadOnnxWithVocab,
+  hfDownloadOnnxNoVocab,
+  hfDownloadGguf,
 ];
 
 test("routing matches build_transcriber", () => {
@@ -74,6 +96,9 @@ test("routing matches build_transcriber", () => {
   assert.equal(modelRuntime(localOnnxBlankVocab), "python-sidecar");
   assert.equal(modelRuntime(hfOnnxWithVocab), "python-sidecar");
   assert.equal(modelRuntime(hfOnnxNoVocab), "python-sidecar");
+  assert.equal(modelRuntime(hfDownloadOnnxWithVocab), "native-onnx-ctc");
+  assert.equal(modelRuntime(hfDownloadOnnxNoVocab), "python-sidecar");
+  assert.equal(modelRuntime(hfDownloadGguf), "python-sidecar");
   assert.equal(modelRuntime(gguf), "python-sidecar");
   assert.equal(modelRuntime(seamless), "python-sidecar");
   assert.equal(modelRuntime(custom), "python-sidecar");
@@ -127,6 +152,26 @@ test("engine hint agrees with the runtime for both ONNX shapes", () => {
   assert.ok(ggufHint.includes("Python sidecar"), ggufHint);
   assert.ok(ggufHint.includes("whisper-cli"), ggufHint);
 
+  const hfDownloadHint = engineHint("model-10", models);
+  assert.ok(hfDownloadHint.includes("Native ONNX CTC"), hfDownloadHint);
+  assert.ok(hfDownloadHint.includes("without Python"), hfDownloadHint);
+
   assert.ok(engineHint("mock", models).includes("Deterministic offline"));
   assert.equal(engineHint("missing-id", models), "");
+});
+
+test("source labels distinguish downloaded repository models from legacy hf_repo rows", () => {
+  assert.equal(modelSourceLabel("catalog"), "Catalog");
+  assert.equal(modelSourceLabel("local_file"), "Local file");
+  assert.equal(modelSourceLabel("local_dir"), "Local folder");
+  assert.equal(modelSourceLabel("hf_download"), "Hugging Face download");
+  assert.equal(modelSourceLabel("hf_repo"), "Hugging Face repo (legacy)");
+  assert.equal(
+    modelRuntimeLabel(hfDownloadOnnxWithVocab),
+    "ONNX · native (no Python)",
+  );
+  assert.equal(
+    modelRuntimeLabel(hfDownloadGguf),
+    "GGUF · Python sidecar (whisper.cpp)",
+  );
 });

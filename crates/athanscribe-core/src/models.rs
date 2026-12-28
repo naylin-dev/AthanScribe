@@ -314,6 +314,8 @@ pub enum ModelSourceKind {
     LocalDir,
     /// User-registered Hugging Face repository id (resolved by the runtime).
     HfRepo,
+    /// Hugging Face repository files downloaded into app-owned storage.
+    HfDownload,
 }
 
 impl ModelSourceKind {
@@ -324,6 +326,7 @@ impl ModelSourceKind {
             ModelSourceKind::LocalFile => "local_file",
             ModelSourceKind::LocalDir => "local_dir",
             ModelSourceKind::HfRepo => "hf_repo",
+            ModelSourceKind::HfDownload => "hf_download",
         }
     }
 }
@@ -343,11 +346,40 @@ impl FromStr for ModelSourceKind {
             "local_file" | "local-file" => Ok(ModelSourceKind::LocalFile),
             "local_dir" | "local-dir" => Ok(ModelSourceKind::LocalDir),
             "hf_repo" | "hf-repo" => Ok(ModelSourceKind::HfRepo),
+            "hf_download" | "hf-download" => Ok(ModelSourceKind::HfDownload),
             other => Err(CoreError::InvalidConfig(format!(
                 "unknown model source kind `{other}`"
             ))),
         }
     }
+}
+
+/// Role of a file from a Hugging Face repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HfFileRole {
+    /// Primary model weights file.
+    Main,
+    /// Multimodal projector file paired with Qwen3-ASR weights.
+    Mmproj,
+    /// Vocabulary file paired with an ONNX CTC model.
+    Vocab,
+    /// Any other repository file shown in the browser list.
+    Other,
+}
+
+/// One file selected from a Hugging Face repository, pinned to a revision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HfModelFile {
+    /// Repository-relative path (also used inside the app-owned model folder).
+    pub path: String,
+    /// File size in bytes as reported by the repository API.
+    pub size_bytes: u64,
+    /// LFS SHA-256 digest when upstream publishes one.
+    #[serde(default)]
+    pub sha256: Option<String>,
+    /// Role of this file in the model.
+    pub role: HfFileRole,
 }
 
 /// Metadata describing a local speech-recognition model.
@@ -377,6 +409,15 @@ pub struct ModelMetadata {
     /// Whether the model is downloaded/registered and ready to run.
     pub installed: bool,
     pub created_at: i64,
+    /// Hugging Face repo id for `HfDownload` models.
+    #[serde(default)]
+    pub hf_repo: Option<String>,
+    /// Pinned revision sha for `HfDownload` models.
+    #[serde(default)]
+    pub hf_revision: Option<String>,
+    /// Files selected for an `HfDownload` model, pinned to `hf_revision`.
+    #[serde(default)]
+    pub hf_files: Vec<HfModelFile>,
 }
 
 impl ModelMetadata {
@@ -398,6 +439,9 @@ impl ModelMetadata {
             sha256: None,
             installed: false,
             created_at: now_ms(),
+            hf_repo: None,
+            hf_revision: None,
+            hf_files: Vec::new(),
         }
     }
 }

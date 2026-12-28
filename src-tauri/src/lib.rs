@@ -31,6 +31,8 @@ pub fn run() {
             commands::detect_myanmar_encoding,
             commands::check_audio_tools,
             commands::list_models,
+            commands::inspect_hf_repo,
+            commands::register_hf_download_model,
             commands::register_custom_model,
             commands::remove_custom_model,
             commands::get_model_install_info,
