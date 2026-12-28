@@ -121,6 +121,34 @@ pub struct DownloadProgress {
 /// Callback type receiving download progress updates.
 pub type DownloadProgressCallback<'a> = &'a (dyn Fn(DownloadProgress) + Send + Sync);
 
+/// One file pinned to an exact URL for [`download_pinned_files`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinnedFile {
+    /// Relative path inside the target model directory (for example
+    /// `model.onnx` or `subdir/vocab.json`).
+    pub path: String,
+    /// Exact URL to fetch the file from.
+    pub url: String,
+    /// Expected size in bytes, used for aggregate progress totals.
+    pub size_bytes: u64,
+    /// Expected SHA-256 hex digest; verified after download when present.
+    #[serde(default)]
+    pub sha256: Option<String>,
+}
+
+/// One file written by [`download_pinned_files`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadedFile {
+    /// Relative path as requested in the [`PinnedFile`].
+    pub path: String,
+    /// Final location of the file under the target model directory.
+    pub local_path: PathBuf,
+    /// Number of bytes written.
+    pub size_bytes: u64,
+    /// Actual lowercase SHA-256 hex digest of the file contents.
+    pub sha256: String,
+}
+
 /// Result of a completed, checksum-verified model install.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstalledModel {
@@ -404,6 +432,57 @@ fn validate_filename(filename: &str) -> Result<()> {
     Ok(())
 }
 
+/// Validate a file path relative to a model directory.
+///
+/// Rejects empty paths, absolute paths, empty or `.`/`..` segments and
+/// backslashes so a downloaded file can never escape the target directory.
+fn validate_relative_path(path: &str) -> Result<()> {
+    let safe = !path.is_empty()
+        && !path.starts_with('/')
+        && !path.ends_with('/')
+        && !path.contains('\\')
+        && !path.contains('\0')
+        && path
+            .split('/')
+            .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
+        && Path::new(path)
+            .components()
+            .all(|component| matches!(component, std::path::Component::Normal(_)));
+    if !safe {
+        return Err(CoreError::InvalidConfig(format!(
+            "unsafe relative file path `{path}`"
+        )));
+    }
+    Ok(())
+}
+
+/// Recursively collect `.part` temp files under `dir`.
+fn collect_part_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            collect_part_files(&path, out);
+        } else if file_type.is_file() && path.extension().is_some_and(|ext| ext == "part") {
+            out.push(path);
+        }
+    }
+}
+
+/// Build a download failure naming the optional model label and file path.
+fn download_error(label: Option<&str>, path: &str, detail: impl std::fmt::Display) -> CoreError {
+    let target = match label {
+        Some(label) => format!("`{label}` ({path})"),
+        None => format!("`{path}`"),
+    };
+    CoreError::Network(format!("download of {target} {detail}"))
+}
+
 /// Compute the lowercase hex SHA-256 of a file on disk (streamed).
 pub async fn file_sha256(path: &Path) -> Result<String> {
     let mut file = tokio::fs::File::open(path).await?;
@@ -648,6 +727,140 @@ where
     })
 }
 
+/// Download a pinned list of files into `target_dir`, in order.
+///
+/// Each entry's `path` is relative to `target_dir`; parent directories are
+/// created as needed and unsafe relative paths (absolute paths, `.`/`..`
+/// segments, empty segments or backslashes) are rejected before any request
+/// is made. Every file streams to a sibling `.part` file, is checksum-verified
+/// when `sha256` is set, and is renamed into place atomically. On cancellation
+/// or failure the files already installed by this call and all `.part` files
+/// under `target_dir` are removed, leaving no half-installed files.
+pub async fn download_pinned_files(
+    files: &[PinnedFile],
+    target_dir: &Path,
+    cancel: Option<&CancelToken>,
+    on_progress: Option<DownloadProgressCallback<'_>>,
+) -> Result<Vec<DownloadedFile>> {
+    download_pinned_files_labelled(files, target_dir, None, cancel, on_progress).await
+}
+
+async fn download_pinned_files_labelled(
+    files: &[PinnedFile],
+    target_dir: &Path,
+    label: Option<&str>,
+    cancel: Option<&CancelToken>,
+    on_progress: Option<DownloadProgressCallback<'_>>,
+) -> Result<Vec<DownloadedFile>> {
+    check_cancelled(cancel)?;
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    for file in files {
+        validate_relative_path(&file.path)?;
+    }
+
+    let client = reqwest::Client::builder()
+        .build()
+        .map_err(|err| CoreError::Network(err.to_string()))?;
+
+    let declared_total: u64 = files.iter().map(|file| file.size_bytes).sum();
+    let total = if declared_total > 0 {
+        Some(declared_total)
+    } else {
+        None
+    };
+    let mut tracker = ProgressTracker::new(total);
+    tracker.emit(on_progress, true);
+
+    let mut installed_paths: Vec<PathBuf> = Vec::new();
+    let mut downloaded_files: Vec<DownloadedFile> = Vec::new();
+
+    for file in files {
+        let final_path = target_dir.join(&file.path);
+
+        let download_result: Result<(PathBuf, String, u64)> = async {
+            let mut response = client.get(&file.url).send().await.map_err(|err| {
+                download_error(label, &file.path, format!("failed: {err}"))
+            })?;
+            if !response.status().is_success() {
+                let status = response.status();
+                return Err(download_error(
+                    label,
+                    &file.path,
+                    format!("failed with HTTP {status}"),
+                ));
+            }
+
+            let mut writer = PartWriter::create(final_path.clone()).await?;
+            loop {
+                if let Some(token) = cancel
+                    && token.is_cancelled()
+                {
+                    writer.abort().await;
+                    return Err(CoreError::Cancelled);
+                }
+                let next = match cancel {
+                    Some(token) => tokio::select! {
+                        result = response.chunk() => result,
+                        _ = token.cancelled() => {
+                            writer.abort().await;
+                            return Err(CoreError::Cancelled);
+                        }
+                    },
+                    None => response.chunk().await,
+                };
+                let chunk = match next {
+                    Ok(Some(chunk)) => chunk,
+                    Ok(None) => break,
+                    Err(err) => {
+                        writer.abort().await;
+                        return Err(download_error(
+                            label,
+                            &file.path,
+                            format!("failed: {err}"),
+                        ));
+                    }
+                };
+                if let Err(err) = writer.write_chunk(&chunk).await {
+                    writer.abort().await;
+                    return Err(err);
+                }
+                tracker.advance(chunk.len() as u64, on_progress, false);
+            }
+
+            writer.finish(file.sha256.as_deref()).await
+        }
+        .await;
+
+        match download_result {
+            Ok((path, sha, bytes)) => {
+                installed_paths.push(path.clone());
+                downloaded_files.push(DownloadedFile {
+                    path: file.path.clone(),
+                    local_path: path,
+                    size_bytes: bytes,
+                    sha256: sha,
+                });
+            }
+            Err(err) => {
+                for path in &installed_paths {
+                    let _ = tokio::fs::remove_file(path).await;
+                }
+                let mut parts = Vec::new();
+                collect_part_files(target_dir, &mut parts);
+                for part in parts {
+                    let _ = tokio::fs::remove_file(part).await;
+                }
+                return Err(err);
+            }
+        }
+    }
+
+    tracker.emit(on_progress, true);
+    Ok(downloaded_files)
+}
+
 /// Download every file of `entry` over HTTP(S), streaming each to a `.part`
 /// file, verifying per-file checksums and renaming atomically.
 ///
@@ -674,111 +887,36 @@ pub async fn download_model(
         validate_filename(&file.filename)?;
     }
 
-    let client = reqwest::Client::builder()
-        .build()
-        .map_err(|err| CoreError::Network(err.to_string()))?;
-
-    let declared_total: u64 = entry.files.iter().map(|file| file.size_bytes).sum();
-    let total = if declared_total > 0 {
-        Some(declared_total)
-    } else {
-        None
-    };
-    let mut tracker = ProgressTracker::new(total);
-    tracker.emit(on_progress, true);
-
     let model_dir = dest_dir.join(model_dir_name(&entry.model_id));
-    let mut installed_paths: Vec<PathBuf> = Vec::new();
+    let pinned: Vec<PinnedFile> = entry
+        .files
+        .iter()
+        .map(|file| PinnedFile {
+            path: file.filename.clone(),
+            url: file.download_url.clone(),
+            size_bytes: file.size_bytes,
+            sha256: file.sha256.clone(),
+        })
+        .collect();
+    let downloaded = download_pinned_files_labelled(
+        &pinned,
+        &model_dir,
+        Some(&entry.model_id),
+        cancel,
+        on_progress,
+    )
+    .await?;
+
+    let downloaded_bytes: u64 = downloaded.iter().map(|file| file.size_bytes).sum();
     let mut primary_path: Option<PathBuf> = None;
     let mut primary_sha: Option<String> = None;
     let mut vocab_path: Option<PathBuf> = None;
-
-    for file in &entry.files {
-        let final_path = model_dir.join(&file.filename);
-
-        let download_result: Result<(PathBuf, String, u64)> = async {
-            let mut response = client
-                .get(&file.download_url)
-                .send()
-                .await
-                .map_err(|err| {
-                    CoreError::Network(format!(
-                        "download of `{}` ({}) failed: {err}",
-                        entry.model_id, file.filename
-                    ))
-                })?;
-            if !response.status().is_success() {
-                return Err(CoreError::Network(format!(
-                    "download of `{}` ({}) failed with HTTP {}",
-                    entry.model_id,
-                    file.filename,
-                    response.status()
-                )));
-            }
-
-            let mut writer = PartWriter::create(final_path.clone()).await?;
-            loop {
-                if let Some(token) = cancel
-                    && token.is_cancelled()
-                {
-                    writer.abort().await;
-                    return Err(CoreError::Cancelled);
-                }
-                let next = match cancel {
-                    Some(token) => tokio::select! {
-                        result = response.chunk() => result,
-                        _ = token.cancelled() => {
-                            writer.abort().await;
-                            return Err(CoreError::Cancelled);
-                        }
-                    },
-                    None => response.chunk().await,
-                };
-                let chunk = match next {
-                    Ok(Some(chunk)) => chunk,
-                    Ok(None) => break,
-                    Err(err) => {
-                        writer.abort().await;
-                        return Err(CoreError::Network(format!(
-                            "download of `{}` ({}) failed: {err}",
-                            entry.model_id, file.filename
-                        )));
-                    }
-                };
-                if let Err(err) = writer.write_chunk(&chunk).await {
-                    writer.abort().await;
-                    return Err(err);
-                }
-                tracker.advance(chunk.len() as u64, on_progress, false);
-            }
-
-            writer.finish(file.sha256.as_deref()).await
-        }
-        .await;
-
-        match download_result {
-            Ok((path, sha, _bytes)) => {
-                if file.role == CatalogFileRole::Weights {
-                    primary_path = Some(path.clone());
-                    primary_sha = Some(sha);
-                } else if file.role == CatalogFileRole::Vocab {
-                    vocab_path = Some(path.clone());
-                }
-                installed_paths.push(path);
-            }
-            Err(err) => {
-                for path in &installed_paths {
-                    let _ = tokio::fs::remove_file(path).await;
-                }
-                if let Ok(mut entries) = std::fs::read_dir(&model_dir) {
-                    while let Some(entry) = entries.next().and_then(|e| e.ok()) {
-                        if entry.path().extension().is_some_and(|ext| ext == "part") {
-                            let _ = tokio::fs::remove_file(entry.path()).await;
-                        }
-                    }
-                }
-                return Err(err);
-            }
+    for (file, result) in entry.files.iter().zip(downloaded) {
+        if file.role == CatalogFileRole::Weights {
+            primary_path = Some(result.local_path.clone());
+            primary_sha = Some(result.sha256);
+        } else if file.role == CatalogFileRole::Vocab {
+            vocab_path = Some(result.local_path);
         }
     }
 
@@ -789,13 +927,12 @@ pub async fn download_model(
         ))
     })?;
     let primary_sha = primary_sha.unwrap_or_default();
-    tracker.emit(on_progress, true);
 
     let metadata = installed_metadata(entry, &primary_path, vocab_path.as_deref(), primary_sha.clone());
     Ok(InstalledModel {
         metadata,
         path: primary_path,
-        downloaded_bytes: tracker.downloaded,
+        downloaded_bytes,
         sha256: primary_sha,
     })
 }
@@ -2254,5 +2391,336 @@ mod tests {
         let _ = make_symlink(&outside, &target.join("link.bin"));
         assert_eq!(directory_size_bytes(&target), 150);
         assert_eq!(directory_size_bytes(&work.path().join("missing")), 0);
+    }
+
+    fn collect_files(dir: &Path) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(current) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&current) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                match entry.file_type() {
+                    Ok(file_type) if file_type.is_dir() => stack.push(path),
+                    Ok(file_type) if file_type.is_file() => files.push(path),
+                    _ => {}
+                }
+            }
+        }
+        files
+    }
+
+    async fn serve_files_logged(
+        files: Vec<(String, Vec<u8>)>,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<Vec<String>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let handle = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            for _ in 0..files.len() {
+                let (mut socket, _) = match listener.accept().await {
+                    Ok(pair) => pair,
+                    Err(_) => break,
+                };
+                let mut request = vec![0u8; 4096];
+                let read = socket.read(&mut request).await.unwrap_or(0);
+                let request_text = String::from_utf8_lossy(&request[..read]).to_string();
+                let path = request_text
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/")
+                    .to_string();
+                requests.push(path.clone());
+                let body = files
+                    .iter()
+                    .find(|(name, _)| {
+                        path == format!("/{name}") || path == format!("/{}", name.trim_start_matches('/'))
+                    })
+                    .map(|(_, bytes)| bytes.clone());
+                let response = match body {
+                    Some(bytes) => {
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n",
+                            bytes.len()
+                        );
+                        let mut response = header.into_bytes();
+                        response.extend_from_slice(&bytes);
+                        response
+                    }
+                    None => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+                };
+                let _ = socket.write_all(&response).await;
+                let _ = socket.flush().await;
+            }
+            requests
+        });
+        (addr, handle)
+    }
+
+    fn pinned(path: &str, base_url: &str, bytes: &[u8], sha256: Option<String>) -> PinnedFile {
+        PinnedFile {
+            path: path.to_string(),
+            url: format!("{base_url}/{path}"),
+            size_bytes: bytes.len() as u64,
+            sha256,
+        }
+    }
+
+    #[tokio::test]
+    async fn pinned_files_download_in_order_with_relative_paths() {
+        let work = TempWorkDir::new("athanscribe-pinned-order").expect("temp dir");
+        let weights = payload(90_000);
+        let vocab = b"{\"<blank>\": 0}".to_vec();
+        let config = b"{\"model\": true}".to_vec();
+        let (addr, server) = serve_files_logged(vec![
+            ("nested/weights/weights.onnx".to_string(), weights.clone()),
+            ("nested/vocab.json".to_string(), vocab.clone()),
+            ("config.json".to_string(), config.clone()),
+        ])
+        .await;
+        let base_url = format!("http://127.0.0.1:{}", addr.port());
+        let files = vec![
+            pinned(
+                "nested/weights/weights.onnx",
+                &base_url,
+                &weights,
+                Some(sha256_hex(&weights)),
+            ),
+            pinned("nested/vocab.json", &base_url, &vocab, Some(sha256_hex(&vocab))),
+            pinned("config.json", &base_url, &config, None),
+        ];
+        let target = work.path().join("model-dir");
+
+        let downloaded = tokio::time::timeout(
+            Duration::from_secs(15),
+            download_pinned_files(&files, &target, None, None),
+        )
+        .await
+        .expect("timeout")
+        .expect("download");
+        let requests = server.await.expect("server");
+
+        assert_eq!(
+            requests,
+            vec![
+                "/nested/weights/weights.onnx".to_string(),
+                "/nested/vocab.json".to_string(),
+                "/config.json".to_string(),
+            ]
+        );
+        let relative_paths: Vec<&str> = downloaded.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(
+            relative_paths,
+            vec!["nested/weights/weights.onnx", "nested/vocab.json", "config.json"]
+        );
+
+        let weights_path = target.join("nested").join("weights").join("weights.onnx");
+        let vocab_path = target.join("nested").join("vocab.json");
+        let config_path = target.join("config.json");
+        assert_eq!(std::fs::read(&weights_path).expect("weights"), weights);
+        assert_eq!(std::fs::read(&vocab_path).expect("vocab"), vocab);
+        assert_eq!(std::fs::read(&config_path).expect("config"), config);
+        assert_eq!(downloaded[0].local_path, weights_path);
+        assert_eq!(downloaded[1].local_path, vocab_path);
+        assert_eq!(downloaded[2].local_path, config_path);
+        assert_eq!(downloaded[0].sha256, sha256_hex(&weights));
+        assert_eq!(downloaded[1].sha256, sha256_hex(&vocab));
+        assert_eq!(downloaded[2].sha256, sha256_hex(&config));
+        assert_eq!(downloaded[0].size_bytes, weights.len() as u64);
+        assert_eq!(downloaded[2].size_bytes, config.len() as u64);
+        for file in &downloaded {
+            assert!(
+                !target.join(format!("{}.part", file.path)).exists(),
+                "temp file for {} must be cleaned up",
+                file.path
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn pinned_files_report_aggregate_progress_totals() {
+        let work = TempWorkDir::new("athanscribe-pinned-progress").expect("temp dir");
+        let weights = payload(140_000);
+        let vocab = payload(70_000);
+        let (addr, server) = serve_files_logged(vec![
+            ("weights.bin".to_string(), weights.clone()),
+            ("vocab.json".to_string(), vocab.clone()),
+        ])
+        .await;
+        let base_url = format!("http://127.0.0.1:{}", addr.port());
+        let files = vec![
+            pinned("weights.bin", &base_url, &weights, None),
+            pinned("vocab.json", &base_url, &vocab, None),
+        ];
+        let (log, callback) = progress_recorder();
+        let target = work.path().join("model-dir");
+        let expected_total = (weights.len() + vocab.len()) as u64;
+
+        tokio::time::timeout(
+            Duration::from_secs(15),
+            download_pinned_files(&files, &target, None, Some(&callback)),
+        )
+        .await
+        .expect("timeout")
+        .expect("download");
+        server.await.expect("server");
+
+        let events = log.lock().expect("lock").clone();
+        assert!(events.len() >= 2, "expected progress events: {events:?}");
+        assert_eq!(events.first().expect("first").downloaded_bytes, 0);
+        assert_eq!(events.first().expect("first").total_bytes, Some(expected_total));
+        assert_eq!(events.last().expect("last").downloaded_bytes, expected_total);
+        assert_eq!(events.last().expect("last").total_bytes, Some(expected_total));
+        assert!(events.windows(2).all(|pair| pair[0].downloaded_bytes <= pair[1].downloaded_bytes));
+        assert!(events.iter().all(|event| event.downloaded_bytes <= expected_total));
+    }
+
+    #[tokio::test]
+    async fn pinned_files_cancel_mid_download_cleans_up_every_file() {
+        let work = TempWorkDir::new("athanscribe-pinned-cancel").expect("temp dir");
+        let first = payload(1_000);
+        let second = payload(200_000);
+        let (addr, server) = serve_files_logged(vec![
+            ("first.bin".to_string(), first.clone()),
+            ("nested/second.bin".to_string(), second.clone()),
+        ])
+        .await;
+        let base_url = format!("http://127.0.0.1:{}", addr.port());
+        let files = vec![
+            pinned("first.bin", &base_url, &first, Some(sha256_hex(&first))),
+            pinned(
+                "nested/second.bin",
+                &base_url,
+                &second,
+                Some(sha256_hex(&second)),
+            ),
+        ];
+        let target = work.path().join("model-dir");
+        let cancel = CancelToken::new();
+        let callback_token = cancel.clone();
+        let callback = move |progress: DownloadProgress| {
+            if progress.downloaded_bytes > 0 {
+                callback_token.cancel();
+            }
+        };
+
+        let err = tokio::time::timeout(
+            Duration::from_secs(15),
+            download_pinned_files(&files, &target, Some(&cancel), Some(&callback)),
+        )
+        .await
+        .expect("timeout")
+        .expect_err("cancelled");
+        server.abort();
+
+        assert!(matches!(err, CoreError::Cancelled), "got {err:?}");
+        assert!(
+            collect_files(&target).is_empty(),
+            "no installed or partial files may remain: {:?}",
+            collect_files(&target)
+        );
+    }
+
+    #[tokio::test]
+    async fn pinned_files_checksum_mismatch_cleans_up_installed_and_partial_files() {
+        let work = TempWorkDir::new("athanscribe-pinned-mismatch").expect("temp dir");
+        let first = payload(70_000);
+        let second = payload(10_000);
+        let (addr, server) = serve_files_logged(vec![
+            ("weights/first.bin".to_string(), first.clone()),
+            ("nested/second.bin".to_string(), second.clone()),
+        ])
+        .await;
+        let base_url = format!("http://127.0.0.1:{}", addr.port());
+        let wrong_sha = "0".repeat(64);
+        let files = vec![
+            pinned("weights/first.bin", &base_url, &first, Some(sha256_hex(&first))),
+            pinned("nested/second.bin", &base_url, &second, Some(wrong_sha.clone())),
+        ];
+        let target = work.path().join("model-dir");
+
+        let err = tokio::time::timeout(
+            Duration::from_secs(15),
+            download_pinned_files(&files, &target, None, None),
+        )
+        .await
+        .expect("timeout")
+        .expect_err("checksum mismatch");
+        server.await.expect("server");
+
+        match err {
+            CoreError::ChecksumMismatch { expected, actual } => {
+                assert_eq!(expected, wrong_sha);
+                assert_eq!(actual, sha256_hex(&second));
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+        assert!(
+            collect_files(&target).is_empty(),
+            "installed and partial files must be cleaned up: {:?}",
+            collect_files(&target)
+        );
+    }
+
+    #[tokio::test]
+    async fn pinned_files_reject_path_traversal_before_downloading() {
+        let work = TempWorkDir::new("athanscribe-pinned-traversal").expect("temp dir");
+        let target = work.path().join("model-dir");
+        let bad_paths = [
+            "",
+            "..",
+            "../escape.bin",
+            "nested/../../escape.bin",
+            "/absolute.bin",
+            "nested//double.bin",
+            "nested/./dot.bin",
+            "nested/trailing/",
+            "windows\\escape.bin",
+        ];
+        for bad_path in bad_paths {
+            let files = vec![PinnedFile {
+                path: bad_path.to_string(),
+                url: "http://127.0.0.1:1/unused.bin".to_string(),
+                size_bytes: 1,
+                sha256: None,
+            }];
+            let err = download_pinned_files(&files, &target, None, None)
+                .await
+                .expect_err("unsafe path rejected");
+            assert!(
+                matches!(err, CoreError::InvalidConfig(_)),
+                "path `{bad_path}` gave {err:?}"
+            );
+        }
+
+        // Every path is validated before the first request is made.
+        let files = vec![
+            PinnedFile {
+                path: "valid.bin".to_string(),
+                url: "http://127.0.0.1:1/valid.bin".to_string(),
+                size_bytes: 1,
+                sha256: None,
+            },
+            PinnedFile {
+                path: "nested/../escape.bin".to_string(),
+                url: "http://127.0.0.1:1/escape.bin".to_string(),
+                size_bytes: 1,
+                sha256: None,
+            },
+        ];
+        let err = download_pinned_files(&files, &target, None, None)
+            .await
+            .expect_err("traversal in later entry rejected");
+        assert!(matches!(err, CoreError::InvalidConfig(_)), "got {err:?}");
+
+        assert!(collect_files(&target).is_empty());
+        assert!(!work.path().join("escape.bin").exists());
     }
 }
