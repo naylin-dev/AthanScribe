@@ -421,12 +421,12 @@ impl Transcriber for Qwen3AsrTranscriber {
     }
 
     async fn begin_job(&self, cancel: Option<&CancelToken>) -> Result<()> {
-        if cancel.is_some_and(CancelToken::is_cancelled) {
-            return Err(CoreError::Cancelled);
-        }
         let stale = self.lock_session().take();
         if let Some(mut stale) = stale {
             terminate_server(&mut stale).await;
+        }
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            return Err(CoreError::Cancelled);
         }
         if !self.main_path.is_file() {
             return Err(CoreError::Model(format!(
