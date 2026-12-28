@@ -1,0 +1,128 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import ts from "typescript";
+
+const source = await readFile(new URL("../src/modelRuntime.ts", import.meta.url), "utf8");
+const { outputText } = ts.transpileModule(source, {
+  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 },
+});
+const { engineHint, modelRuntime, modelRuntimeLabel } = await import(
+  `data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`
+);
+
+const model = (overrides) => ({
+  id: "model-1",
+  name: "Test model",
+  language: "my",
+  version: null,
+  source_kind: "local_file",
+  model_path: "/models/model.onnx",
+  vocab_path: "/models/vocab.json",
+  extra_args: null,
+  description: null,
+  backend: "onnx",
+  license: null,
+  size_bytes: null,
+  sha256: null,
+  installed: true,
+  created_at: 0,
+  ...overrides,
+});
+
+const localOnnxWithVocab = model({});
+const localDirOnnxWithVocab = model({ id: "model-2", source_kind: "local_dir" });
+const localOnnxNoVocab = model({ id: "model-3", vocab_path: null });
+const localOnnxBlankVocab = model({ id: "model-4", vocab_path: "   " });
+const hfOnnxWithVocab = model({
+  id: "model-5",
+  source_kind: "hf_repo",
+  model_path: "owner/repo",
+});
+const hfOnnxNoVocab = model({
+  id: "model-6",
+  source_kind: "hf_repo",
+  model_path: "owner/repo",
+  vocab_path: null,
+});
+const gguf = model({
+  id: "model-7",
+  backend: "gguf",
+  model_path: "/models/model.gguf",
+  vocab_path: null,
+});
+const seamless = model({ id: "model-8", backend: "seamless", vocab_path: null });
+const custom = model({ id: "model-9", backend: "custom_sidecar", vocab_path: null });
+
+const shapes = [
+  localOnnxWithVocab,
+  localDirOnnxWithVocab,
+  localOnnxNoVocab,
+  localOnnxBlankVocab,
+  hfOnnxWithVocab,
+  hfOnnxNoVocab,
+  gguf,
+  seamless,
+  custom,
+];
+
+test("routing matches build_transcriber", () => {
+  assert.equal(modelRuntime(null), "mock");
+  assert.equal(modelRuntime(localOnnxWithVocab), "native-onnx-ctc");
+  assert.equal(modelRuntime(localDirOnnxWithVocab), "native-onnx-ctc");
+  assert.equal(modelRuntime(localOnnxNoVocab), "python-sidecar");
+  assert.equal(modelRuntime(localOnnxBlankVocab), "python-sidecar");
+  assert.equal(modelRuntime(hfOnnxWithVocab), "python-sidecar");
+  assert.equal(modelRuntime(hfOnnxNoVocab), "python-sidecar");
+  assert.equal(modelRuntime(gguf), "python-sidecar");
+  assert.equal(modelRuntime(seamless), "python-sidecar");
+  assert.equal(modelRuntime(custom), "python-sidecar");
+});
+
+test("labels never claim native for a model that runs through the sidecar", () => {
+  for (const shape of shapes) {
+    const runtime = modelRuntime(shape);
+    const label = modelRuntimeLabel(shape);
+    if (runtime === "native-onnx-ctc") {
+      assert.ok(label.includes("native"), label);
+      assert.ok(label.includes("no Python"), label);
+      assert.ok(!label.includes("sidecar"), label);
+    } else {
+      assert.ok(
+        label.includes("sidecar") || label.includes("Python"),
+        `sidecar runtime but label is \`${label}\``,
+      );
+      assert.ok(!label.includes("no Python"), label);
+    }
+  }
+});
+
+test("Hugging Face ONNX repo with a vocab file is labelled as the Python sidecar", () => {
+  assert.equal(
+    modelRuntimeLabel(hfOnnxWithVocab),
+    "ONNX · Python sidecar (Hugging Face repo + vocab.json)",
+  );
+  assert.equal(modelRuntimeLabel(localOnnxWithVocab), "ONNX · native (no Python)");
+  assert.equal(modelRuntimeLabel(localOnnxNoVocab), "ONNX · Python sidecar (no vocab.json)");
+  assert.equal(modelRuntimeLabel(null), "Mock transcriber");
+});
+
+test("engine hint agrees with the runtime for both ONNX shapes", () => {
+  const models = shapes;
+
+  const nativeHint = engineHint("model-1", models);
+  assert.ok(nativeHint.includes("Native ONNX CTC"), nativeHint);
+  assert.ok(nativeHint.includes("without Python"), nativeHint);
+
+  const hfHint = engineHint("model-5", models);
+  assert.ok(hfHint.includes("Hugging Face"), hfHint);
+  assert.ok(hfHint.includes("Python sidecar"), hfHint);
+  assert.ok(!hfHint.includes("without Python"), hfHint);
+
+  const noVocabHint = engineHint("model-3", models);
+  assert.ok(noVocabHint.includes("Python sidecar"), noVocabHint);
+  assert.ok(noVocabHint.includes("without a vocab file"), noVocabHint);
+
+  assert.ok(engineHint("mock", models).includes("Deterministic offline"));
+  assert.equal(engineHint("missing-id", models), "");
+});

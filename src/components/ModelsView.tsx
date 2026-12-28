@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import { api, errorMessage, formatBytes } from "../api";
+import { modelRuntimeLabel } from "../modelRuntime";
 import type {
   CustomModelSpec,
   DownloadProgress,
@@ -25,20 +26,6 @@ interface Props {
   onRemoveCustom: (modelId: string) => Promise<ModelActionResult>;
   onUninstall: (modelId: string) => Promise<ModelActionResult>;
   notify: (kind: ToastData["kind"], message: string) => void;
-}
-
-const BACKEND_LABELS: Record<ModelBackend, string> = {
-  gguf: "GGUF · local runner",
-  onnx: "ONNX · native (no Python)",
-  seamless: "Seamless · Python sidecar",
-  custom_sidecar: "Custom sidecar",
-};
-
-function backendLabel(model: ModelMetadata): string {
-  if (model.backend === "onnx" && !model.vocab_path) {
-    return "ONNX · sidecar (no vocab.json)";
-  }
-  return model.backend ? BACKEND_LABELS[model.backend] : "Unknown backend";
 }
 
 const BACKEND_OPTIONS: { value: ModelBackend; label: string }[] = [
@@ -231,7 +218,8 @@ export default function ModelsView({
           <div>
             <h3>Native ONNX vs Python sidecar</h3>
             <p>
-              ONNX CTC models with a <code>vocab.json</code> run natively without Python.
+              Local ONNX CTC models with a <code>vocab.json</code> run natively without Python.
+              Hugging Face ONNX repos use the Python sidecar even with a vocab file, and
               Seamless, GGUF, Whisper-ONNX, and custom-sidecar models require the Python sidecar
               runtime.
             </p>
@@ -291,7 +279,7 @@ export default function ModelsView({
                 </div>
 
                 <div className="chip-row">
-                  <span className="chip chip-backend">{backendLabel(model)}</span>
+                  <span className="chip chip-backend">{modelRuntimeLabel(model)}</span>
                   <span className={nonCommercial ? "chip chip-ruby" : "chip"}>
                     {license}
                     {nonCommercial ? " · Non-commercial" : ""}

@@ -1,5 +1,6 @@
 import { basename, formatTimestamp } from "../api";
-import type { AudioProbe, ModelBackend, ModelMetadata } from "../types";
+import { engineHint } from "../modelRuntime";
+import type { AudioProbe, ModelMetadata } from "../types";
 import Icon from "./Icon";
 
 interface Props {
@@ -35,22 +36,6 @@ function formatLabel(probe: AudioProbe): string {
     return `${container} / ${codec.toUpperCase()}`;
   }
   return container;
-}
-
-function engineHint(modelChoice: string, models: ModelMetadata[]): string {
-  if (modelChoice === "mock") {
-    return "Deterministic offline sample output — no model weights or runtime needed.";
-  }
-  const model = models.find((item) => item.id === modelChoice);
-  if (!model) return "";
-  const backend: ModelBackend | null = model.backend;
-  if (backend === "onnx" && model.vocab_path) {
-    return "Native ONNX CTC runner with vocab.json — runs locally without Python.";
-  }
-  if (backend === "onnx") {
-    return "ONNX model without a vocab file — runs through the Python sidecar.";
-  }
-  return "Runs through the Python sidecar (python3 + backend packages).";
 }
 
 export default function AudioDropzone({
