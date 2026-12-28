@@ -102,6 +102,10 @@ pub struct ChunkSpan {
     pub end_ms: i64,
 }
 
+/// Message recorded on jobs and runs reconciled at startup after the app was
+/// closed or crashed while they were still in progress.
+pub const INTERRUPTED_JOB_MESSAGE: &str = "App closed while this job was running";
+
 /// One transcript segment to persist, optionally with a speaker label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NewSegment<'a> {
@@ -235,16 +239,7 @@ impl Database {
 
     /// List all jobs, newest first.
     pub fn list_jobs(&self) -> Result<Vec<TranscriptionJob>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, source_path, status, duration_ms, error, created_at, updated_at
-             FROM jobs ORDER BY created_at DESC, id",
-        )?;
-        let rows = stmt.query_map([], row_to_job)?;
-        let mut jobs = Vec::new();
-        for row in rows {
-            jobs.push(row?);
-        }
-        Ok(jobs)
+        list_jobs_on(&self.conn)
     }
 
     /// Update a job's status (and optional error message); returns the updated job.
@@ -425,16 +420,7 @@ impl Database {
 
     /// List a job's runs, oldest first (one per model when comparing models).
     pub fn list_runs(&self, job_id: &str) -> Result<Vec<TranscriptionRun>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, job_id, model_id, status, error, created_at, updated_at
-             FROM runs WHERE job_id = ?1 ORDER BY created_at, id",
-        )?;
-        let rows = stmt.query_map(params![job_id], row_to_run)?;
-        let mut runs = Vec::new();
-        for row in rows {
-            runs.push(row?);
-        }
-        Ok(runs)
+        list_runs_on(&self.conn, job_id)
     }
 
     /// Update a run's status (and optional error message); returns the updated run.
@@ -586,6 +572,36 @@ impl Database {
         })
     }
 
+    /// Reconcile jobs and runs left non-terminal by a previous process.
+    ///
+    /// Every non-terminal job whose id is not in `keep_job_ids` is marked
+    /// `failed` with `message`, and its non-terminal runs are marked `failed`
+    /// with the same message. Terminal rows are untouched and a second call
+    /// is a no-op. Returns how many jobs were reconciled.
+    pub fn reconcile_interrupted_jobs(
+        &self,
+        message: &str,
+        keep_job_ids: &[&str],
+    ) -> Result<u32> {
+        self.with_transaction(|conn| {
+            let mut reconciled = 0u32;
+            for job in list_jobs_on(conn)? {
+                if job.status.is_terminal() || keep_job_ids.contains(&job.id.as_str()) {
+                    continue;
+                }
+                update_job_status_on(conn, &job.id, JobStatus::Failed, Some(message))?;
+                for run in list_runs_on(conn, &job.id)? {
+                    if run.status.is_terminal() {
+                        continue;
+                    }
+                    update_run_status_on(conn, &run.id, RunStatus::Failed, Some(message))?;
+                }
+                reconciled += 1;
+            }
+            Ok(reconciled)
+        })
+    }
+
     /// Replace a run's segments with `segments` and mark the run and job
     /// `completed` in one transaction.
     ///
@@ -679,6 +695,32 @@ fn update_job_status_on(
         return Err(CoreError::NotFound(format!("job `{id}`")));
     }
     get_job_on(conn, id)
+}
+
+fn list_jobs_on(conn: &Connection) -> Result<Vec<TranscriptionJob>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, source_path, status, duration_ms, error, created_at, updated_at
+         FROM jobs ORDER BY created_at DESC, id",
+    )?;
+    let rows = stmt.query_map([], row_to_job)?;
+    let mut jobs = Vec::new();
+    for row in rows {
+        jobs.push(row?);
+    }
+    Ok(jobs)
+}
+
+fn list_runs_on(conn: &Connection, job_id: &str) -> Result<Vec<TranscriptionRun>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, job_id, model_id, status, error, created_at, updated_at
+         FROM runs WHERE job_id = ?1 ORDER BY created_at, id",
+    )?;
+    let rows = stmt.query_map(params![job_id], row_to_run)?;
+    let mut runs = Vec::new();
+    for row in rows {
+        runs.push(row?);
+    }
+    Ok(runs)
 }
 
 fn get_run_on(conn: &Connection, id: &str) -> Result<TranscriptionRun> {
@@ -1195,6 +1237,105 @@ mod tests {
         // Deleting a run removes its segments.
         db.delete_run(&run.id).expect("delete run");
         assert!(db.list_segments(&run.id).expect("list").is_empty());
+    }
+
+    #[test]
+    fn reconcile_interrupted_jobs_only_touches_non_terminal_rows() {
+        let db = Database::open_in_memory().expect("open");
+
+        // A previous process left one running job and one queued job behind.
+        let running_job = db.create_job("/audio/running.wav").expect("job");
+        let running_run = db.create_run(&running_job.id, None).expect("run");
+        db.start_job_and_run(&running_job.id, &running_run.id)
+            .expect("start");
+        db.update_job_status(&running_job.id, JobStatus::Transcribing, None)
+            .expect("transcribing");
+        let queued_job = db.create_job("/audio/queued.wav").expect("job");
+        let queued_run = db.create_run(&queued_job.id, None).expect("run");
+
+        // Terminal jobs stay exactly as they were.
+        let done_job = db.create_job("/audio/done.wav").expect("job");
+        let done_run = db.create_run(&done_job.id, None).expect("run");
+        db.update_job_status(&done_job.id, JobStatus::Completed, None)
+            .expect("complete job");
+        db.update_run_status(&done_run.id, RunStatus::Completed, None)
+            .expect("complete run");
+        // The other non-terminal statuses are reconciled too.
+        let preprocessing_job = db.create_job("/audio/preprocessing.wav").expect("job");
+        let preprocessing_run = db.create_run(&preprocessing_job.id, None).expect("run");
+        db.start_job_and_run(&preprocessing_job.id, &preprocessing_run.id)
+            .expect("preprocessing");
+        let merging_job = db.create_job("/audio/merging.wav").expect("job");
+        let merging_run = db.create_run(&merging_job.id, None).expect("run");
+        db.start_job_and_run(&merging_job.id, &merging_run.id)
+            .expect("merging start");
+        db.update_job_status(&merging_job.id, JobStatus::Merging, None)
+            .expect("merging");
+
+        let cancelled_job = db.create_job("/audio/cancelled.wav").expect("job");
+        let cancelled_run = db.create_run(&cancelled_job.id, None).expect("run");
+        db.finish_job_and_run(
+            &cancelled_job.id,
+            &cancelled_run.id,
+            JobStatus::Cancelled,
+            RunStatus::Cancelled,
+            Some("operation cancelled"),
+        )
+        .expect("cancel");
+
+        // A job belonging to the current process is explicitly kept.
+        let live_job = db.create_job("/audio/live.wav").expect("job");
+        let live_run = db.create_run(&live_job.id, None).expect("run");
+        db.start_job_and_run(&live_job.id, &live_run.id)
+            .expect("start live");
+
+        let reconciled = db
+            .reconcile_interrupted_jobs(INTERRUPTED_JOB_MESSAGE, &[live_job.id.as_str()])
+            .expect("reconcile");
+        assert_eq!(reconciled, 4);
+
+        for (job_id, run_id) in [
+            (&running_job.id, &running_run.id),
+            (&queued_job.id, &queued_run.id),
+            (&preprocessing_job.id, &preprocessing_run.id),
+            (&merging_job.id, &merging_run.id),
+        ] {
+            let job = db.get_job(job_id).expect("job");
+            assert_eq!(job.status, JobStatus::Failed);
+            assert_eq!(job.error.as_deref(), Some(INTERRUPTED_JOB_MESSAGE));
+            let run = db.get_run(run_id).expect("run");
+            assert_eq!(run.status, RunStatus::Failed);
+            assert_eq!(run.error.as_deref(), Some(INTERRUPTED_JOB_MESSAGE));
+        }
+
+        let done = db.get_job(&done_job.id).expect("done job");
+        assert_eq!(done.status, JobStatus::Completed);
+        assert!(done.error.is_none());
+        assert_eq!(
+            db.get_run(&done_run.id).expect("done run").status,
+            RunStatus::Completed
+        );
+        let cancelled = db.get_job(&cancelled_job.id).expect("cancelled job");
+        assert_eq!(cancelled.status, JobStatus::Cancelled);
+        assert_eq!(cancelled.error.as_deref(), Some("operation cancelled"));
+
+        let live = db.get_job(&live_job.id).expect("live job");
+        assert_eq!(live.status, JobStatus::Preprocessing);
+        assert_eq!(
+            db.get_run(&live_run.id).expect("live run").status,
+            RunStatus::Running
+        );
+
+        // Idempotent: with the live job still kept there is nothing left.
+        assert_eq!(
+            db.reconcile_interrupted_jobs(INTERRUPTED_JOB_MESSAGE, &[live_job.id.as_str()])
+                .expect("second reconcile"),
+            0
+        );
+        assert_eq!(
+            db.get_job(&running_job.id).expect("job").status,
+            JobStatus::Failed
+        );
     }
 
     #[test]

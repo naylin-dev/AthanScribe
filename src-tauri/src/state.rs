@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use athanscribe_core::{
-    CancelToken, CoreError, Database, SIDECAR_SCRIPT, cleanup_orphaned_job_dirs, register_catalog,
+    CancelToken, CoreError, Database, INTERRUPTED_JOB_MESSAGE, SIDECAR_SCRIPT,
+    cleanup_orphaned_job_dirs, register_catalog,
 };
 
 type CancelMap = Arc<Mutex<HashMap<String, CancelToken>>>;
@@ -165,6 +166,13 @@ impl AppState {
         let db_path = app_data_dir.join("athanscribe.db");
         let db = Database::open(&db_path)?;
         register_catalog(&db)?;
+        // Jobs left mid-flight by a previous process can never finish now:
+        // mark them (and their runs) failed so history stops showing them as
+        // in progress. No job of this process exists yet.
+        let reconciled = db.reconcile_interrupted_jobs(INTERRUPTED_JOB_MESSAGE, &[])?;
+        if reconciled > 0 {
+            eprintln!("athanscribe: marked {reconciled} interrupted job(s) as failed");
+        }
 
         let models_dir = app_data_dir.join("models");
         let jobs_dir = app_data_dir.join("jobs");
@@ -321,6 +329,60 @@ mod tests {
 
         // After release, jobs can start again.
         let _job_again = ops.acquire_job("model-a").expect("job after release");
+    }
+
+    #[test]
+    fn initialize_reconciles_jobs_left_running_by_a_previous_process() {
+        let work = athanscribe_core::TempWorkDir::new("athanscribe-state-reconcile")
+            .expect("temp dir");
+        let app_data = work.path().to_path_buf();
+
+        // Simulate a previous process that died mid-transcription, alongside
+        // a job that had already finished cleanly.
+        let (job_id, run_id, done_job_id) = {
+            let db = Database::open(app_data.join("athanscribe.db")).expect("seed db");
+            let job = db.create_job("/audio/interrupted.wav").expect("job");
+            let run = db.create_run(&job.id, None).expect("run");
+            db.start_job_and_run(&job.id, &run.id).expect("start");
+            db.update_job_status(&job.id, athanscribe_core::JobStatus::Transcribing, None)
+                .expect("transcribing");
+            let done = db.create_job("/audio/done.wav").expect("done job");
+            let done_run = db.create_run(&done.id, None).expect("done run");
+            db.update_job_status(&done.id, athanscribe_core::JobStatus::Completed, None)
+                .expect("complete job");
+            db.update_run_status(&done_run.id, athanscribe_core::RunStatus::Completed, None)
+                .expect("complete run");
+            (job.id, run.id, done.id)
+        };
+
+        let state = AppState::initialize(app_data).expect("initialize");
+
+        let done = state.db_op(|db| db.get_job(&done_job_id)).expect("done job");
+        assert_eq!(done.status, athanscribe_core::JobStatus::Completed);
+        assert!(done.error.is_none());
+
+        let job = state.db_op(|db| db.get_job(&job_id)).expect("job");
+        assert_eq!(job.status, athanscribe_core::JobStatus::Failed);
+        assert_eq!(
+            job.error.as_deref(),
+            Some(athanscribe_core::INTERRUPTED_JOB_MESSAGE)
+        );
+        let run = state.db_op(|db| db.get_run(&run_id)).expect("run");
+        assert_eq!(run.status, athanscribe_core::RunStatus::Failed);
+        assert_eq!(
+            run.error.as_deref(),
+            Some(athanscribe_core::INTERRUPTED_JOB_MESSAGE)
+        );
+
+        // A second startup is idempotent and keeps the reconciled rows.
+        drop(state);
+        let again = AppState::initialize(work.path().to_path_buf()).expect("re-initialize");
+        let job = again.db_op(|db| db.get_job(&job_id)).expect("job");
+        assert_eq!(job.status, athanscribe_core::JobStatus::Failed);
+        assert_eq!(
+            job.error.as_deref(),
+            Some(athanscribe_core::INTERRUPTED_JOB_MESSAGE)
+        );
     }
 
     #[test]

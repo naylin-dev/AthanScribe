@@ -25,7 +25,7 @@ pub use audio::{
     chunk_windows, preprocess_audio, probe_audio, read_normalized_wav_samples,
     split_wav_into_chunks, transcode_to_normalized_wav,
 };
-pub use db::{BUSY_TIMEOUT, ChunkSpan, Database, NewSegment};
+pub use db::{BUSY_TIMEOUT, ChunkSpan, Database, INTERRUPTED_JOB_MESSAGE, NewSegment};
 pub use error::{CoreError, Result};
 pub use export::{
     DEFAULT_DOCX_FONT, ExportFormat, ExportMetadata, ExportOptions, JsonSegment, JsonTranscript,

@@ -10,6 +10,7 @@ import JobsHistory from "./components/JobsHistory";
 import ModelsView from "./components/ModelsView";
 import Toast, { type ToastData } from "./components/Toast";
 import TranscriptEditor from "./components/TranscriptEditor";
+import { resolveStartOutcome } from "./jobStart";
 import type {
   AppInfo,
   AudioProbe,
@@ -196,6 +197,18 @@ export default function App() {
     [notify],
   );
 
+  /** Drop all active-job state for a job that reached a terminal stage. */
+  const clearActiveJob = useCallback((jobId: string) => {
+    setActiveJobId((current) => (current === jobId ? null : current));
+    finishedJobIdsRef.current.add(jobId);
+    setActiveModelJobs((prev) => {
+      if (!(jobId in prev)) return prev;
+      const next = { ...prev };
+      delete next[jobId];
+      return next;
+    });
+  }, []);
+
   useEffect(() => {
     void (async () => {
       try {
@@ -221,14 +234,7 @@ export default function App() {
             const stage = payload.event.stage;
             if (!isTerminal(stage)) return;
 
-            setActiveJobId((current) => (current === payload.job_id ? null : current));
-            finishedJobIdsRef.current.add(payload.job_id);
-            setActiveModelJobs((prev) => {
-              if (!(payload.job_id in prev)) return prev;
-              const next = { ...prev };
-              delete next[payload.job_id];
-              return next;
-            });
+            clearActiveJob(payload.job_id);
             void refreshJobs();
             if (stage === "failed") {
               notify(
@@ -292,7 +298,7 @@ export default function App() {
         unlisten();
       }
     };
-  }, [notify, openJob, refreshJobs, refreshModels]);
+  }, [notify, openJob, refreshJobs, refreshModels, clearActiveJob]);
 
   const handlePickAudio = async () => {
     try {
@@ -319,23 +325,47 @@ export default function App() {
     try {
       const modelId = modelChoice === "mock" ? null : modelChoice;
       const job = await api.createAndStartJob(audioPath, modelId);
-      setActiveJobId(job.id);
-      if (modelId && !finishedJobIdsRef.current.has(job.id)) {
-        setActiveModelJobs((prev) => ({ ...prev, [job.id]: modelId }));
+      // A fast failure/completion event can arrive before this promise
+      // resolves. Check both the event-derived set and the job's current
+      // status so an ended job never re-locks the rail.
+      let jobStatus: string | null = null;
+      try {
+        const latest = await api.listJobs();
+        jobStatus = latest.find((item) => item.id === job.id)?.status ?? null;
+      } catch {
+        // Status backstop is best-effort; the progress event path still applies.
       }
+      const outcome = resolveStartOutcome({
+        jobId: job.id,
+        modelId,
+        finishedJobIds: finishedJobIdsRef.current,
+        jobStatus,
+      });
       setSelectedJobId(job.id);
       setTranscript(null);
-      setJobProgress((prev) => ({
-        ...prev,
-        [job.id]: {
-          stage: "preprocessing",
-          current_chunk: 0,
-          total_chunks: 0,
-          percent: 0,
-          message: null,
-        },
-      }));
       setTab("workspace");
+      if (outcome.kind === "active") {
+        const activeModelId = outcome.modelId;
+        setActiveJobId(outcome.jobId);
+        if (activeModelId) {
+          setActiveModelJobs((prev) => ({ ...prev, [outcome.jobId]: activeModelId }));
+        }
+        setJobProgress((prev) => ({
+          ...prev,
+          [outcome.jobId]: {
+            stage: outcome.startStage,
+            current_chunk: 0,
+            total_chunks: 0,
+            percent: 0,
+            message: null,
+          },
+        }));
+      } else {
+        // The job already reached a terminal stage: clear any active state
+        // for it and show its real result (error or transcript).
+        clearActiveJob(outcome.jobId);
+        void openJob(outcome.jobId);
+      }
       await refreshJobs();
     } catch (error) {
       notify("error", errorMessage(error), "Could not start transcription");
