@@ -895,7 +895,15 @@ fn list_models_on(conn: &Connection) -> Result<Vec<ModelMetadata>> {
     let rows = stmt.query_map([], row_to_model)?;
     let mut models = Vec::new();
     for row in rows {
-        models.push(row?);
+        match row {
+            Ok(model) => models.push(model),
+            Err(rusqlite::Error::FromSqlConversionFailure(column, _, source)) => {
+                eprintln!(
+                    "athanscribe: skipping model row with unsupported data in column {column}: {source}"
+                );
+            }
+            Err(err) => return Err(err.into()),
+        }
     }
     Ok(models)
 }
@@ -1669,5 +1677,24 @@ mod tests {
         // Re-running initialize is idempotent and keeps the migrated row.
         db.initialize().expect("re-initialize");
         assert_eq!(db.get_model("legacy-hf").expect("row").name, "Legacy HF");
+    }
+
+    #[test]
+    fn list_models_skips_rows_with_unsupported_future_values() {
+        let db = Database::open_in_memory().expect("open");
+        let good = ModelMetadata::new("good-model", "my");
+        db.save_model(&good).expect("save good");
+        let future = ModelMetadata::new("future-model", "my");
+        db.save_model(&future).expect("save future");
+        db.connection()
+            .execute(
+                "UPDATE models SET source_kind = 'future_kind', backend = 'future_backend' WHERE id = ?1",
+                params![future.id],
+            )
+            .expect("mark future");
+
+        let listed = db.list_models().expect("list stays usable");
+        assert!(listed.iter().any(|model| model.id == good.id));
+        assert!(!listed.iter().any(|model| model.id == future.id));
     }
 }

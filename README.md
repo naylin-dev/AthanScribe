@@ -268,6 +268,18 @@ app-owned storage without Python or `huggingface_hub`.
   Python sidecar / `huggingface_hub` exactly as before, while models added
   through this browser use `hf_download` with local downloaded paths.
 
+### Database compatibility and downgrading
+
+Schema changes are additive. On startup the app also reconciles interrupted
+model replacements: stale `.hf-…-update-*` staging folders are removed and a
+`.hf-…-old-*` backup is restored when the active folder no longer matches the
+database record. This version's model list skips rows with unsupported future
+`source_kind`/`backend` values with a warning instead of failing the whole
+list. Older builds that predate `hf_download` and `qwen3_asr` cannot read those
+enum values, so before downgrading to such a build either back up
+`athanscribe.db` or remove downloaded Hugging Face models in the newer app
+first.
+
 ### Tool requirements and hints
 
 `gguf` models need `whisper-cli` (`brew install whisper.cpp`) and `qwen3_asr`

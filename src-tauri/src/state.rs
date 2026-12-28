@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use athanscribe_core::{
     CancelToken, CoreError, Database, INTERRUPTED_JOB_MESSAGE, SIDECAR_SCRIPT,
-    cleanup_orphaned_job_dirs, register_catalog,
+    cleanup_orphaned_job_dirs, reconcile_model_generations, register_catalog,
 };
 
 type CancelMap = Arc<Mutex<HashMap<String, CancelToken>>>;
@@ -183,6 +183,20 @@ impl AppState {
         let stale = cleanup_orphaned_job_dirs(&jobs_dir);
         if stale > 0 {
             eprintln!("athanscribe: removed {stale} stale job work dir(s)");
+        }
+        // Recover app-owned Hugging Face model folders left by an interrupted
+        // update or re-pick before any model can be selected.
+        match reconcile_model_generations(&db, &models_dir) {
+            Ok(report) if report.changed() > 0 => {
+                eprintln!(
+                    "athanscribe: reconciled {} interrupted model generation(s)",
+                    report.changed()
+                );
+            }
+            Ok(_) => {}
+            Err(err) => {
+                eprintln!("athanscribe: model generation reconciliation failed: {err}");
+            }
         }
 
         // Ship the reference sidecar script with the app data directory so

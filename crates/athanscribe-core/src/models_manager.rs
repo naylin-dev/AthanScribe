@@ -23,6 +23,7 @@
 //! Licenses are recorded verbatim from upstream and surfaced in the Models
 //! tab; re-verify them before redistribution or commercial use.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -2312,6 +2313,189 @@ pub fn remove_hf_download_model(db: &Database, model_id: &str, models_dir: &Path
 /// Install directory of a catalog model under `models_dir`.
 pub fn model_install_dir(models_dir: &Path, model_id: &str) -> PathBuf {
     models_dir.join(model_dir_name(model_id))
+}
+
+/// Summary of model directories recovered or cleaned at startup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ModelReconciliation {
+    pub staging_removed: usize,
+    pub backups_removed: usize,
+    pub backups_restored: usize,
+}
+
+impl ModelReconciliation {
+    /// Total directories cleaned or restored.
+    pub fn changed(&self) -> usize {
+        self.staging_removed + self.backups_removed + self.backups_restored
+    }
+}
+
+/// Reconcile app-owned Hugging Face model folders left by an interrupted
+/// update or re-pick.
+///
+/// `.{slug}-update-*` staging folders are removed, and `.{slug}-old-*` backup
+/// folders are compared against the database record's recorded files: a backup
+/// is restored when the active folder no longer matches the recorded revision,
+/// otherwise it is deleted. Nothing is executed; files that fail verification
+/// are left untouched for a later re-download or re-pick.
+pub fn reconcile_model_generations(
+    db: &Database,
+    models_dir: &Path,
+) -> Result<ModelReconciliation> {
+    let mut report = ModelReconciliation::default();
+    let Ok(entries) = std::fs::read_dir(models_dir) else {
+        return Ok(report);
+    };
+    let entries: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .map(|entry| {
+            (
+                entry.file_name().to_string_lossy().to_string(),
+                entry.path(),
+            )
+        })
+        .collect();
+
+    for model in db
+        .list_models()?
+        .into_iter()
+        .filter(|model| model.source_kind == ModelSourceKind::HfDownload)
+    {
+        let slug = model_dir_name(&model.id);
+        let update_prefix = format!(".{slug}-update-");
+        let old_prefix = format!(".{slug}-old-");
+        let mut backups = Vec::new();
+        for (name, path) in &entries {
+            let is_real_dir = std::fs::symlink_metadata(path)
+                .map(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
+                .unwrap_or(false);
+            if !is_real_dir {
+                continue;
+            }
+            if name.starts_with(&update_prefix) {
+                std::fs::remove_dir_all(path).map_err(|err| {
+                    CoreError::Model(format!(
+                        "failed to remove stale model staging folder `{}`: {err}",
+                        path.display()
+                    ))
+                })?;
+                report.staging_removed += 1;
+            } else if name.starts_with(&old_prefix) {
+                backups.push(path.clone());
+            }
+        }
+        if backups.is_empty() {
+            continue;
+        }
+        if !model.installed {
+            for backup in &backups {
+                std::fs::remove_dir_all(backup).map_err(|err| {
+                    CoreError::Model(format!(
+                        "failed to remove stale model backup folder `{}`: {err}",
+                        backup.display()
+                    ))
+                })?;
+                report.backups_removed += 1;
+            }
+            continue;
+        }
+        let active_dir = model_install_dir(models_dir, &model.id);
+        if generation_matches(&model, &active_dir, true) {
+            for backup in &backups {
+                std::fs::remove_dir_all(backup).map_err(|err| {
+                    CoreError::Model(format!(
+                        "failed to remove stale model backup folder `{}`: {err}",
+                        backup.display()
+                    ))
+                })?;
+                report.backups_removed += 1;
+            }
+            continue;
+        }
+        let mut restored = None;
+        for backup in &backups {
+            if generation_matches(&model, backup, true) {
+                restored = Some(backup.clone());
+                break;
+            }
+        }
+        let Some(backup) = restored else {
+            // Neither the active folder nor a backup matches the record; keep
+            // the folders so the user can re-download or re-pick explicitly.
+            continue;
+        };
+        if active_dir.exists() {
+            std::fs::remove_dir_all(&active_dir).map_err(|err| {
+                CoreError::Model(format!(
+                    "failed to remove mismatched model folder `{}`: {err}",
+                    active_dir.display()
+                ))
+            })?;
+        }
+        std::fs::rename(&backup, &active_dir).map_err(|err| {
+            CoreError::Model(format!(
+                "failed to restore model backup `{}`: {err}",
+                backup.display()
+            ))
+        })?;
+        report.backups_restored += 1;
+        for other in &backups {
+            if other == &backup || !other.exists() {
+                continue;
+            }
+            std::fs::remove_dir_all(other).map_err(|err| {
+                CoreError::Model(format!(
+                    "failed to remove stale model backup folder `{}`: {err}",
+                    other.display()
+                ))
+            })?;
+            report.backups_removed += 1;
+        }
+    }
+    Ok(report)
+}
+
+/// Whether every recorded file exists in `dir` with the recorded size and
+/// (when `verify_sha` is set and a digest was recorded) SHA-256 digest.
+fn generation_matches(metadata: &ModelMetadata, dir: &Path, verify_sha: bool) -> bool {
+    if metadata.hf_files.is_empty() || !dir.is_dir() {
+        return false;
+    }
+    for file in &metadata.hf_files {
+        if validate_relative_path(&file.path).is_err() {
+            return false;
+        }
+        let path = dir.join(&file.path);
+        let Ok(info) = std::fs::metadata(&path) else {
+            return false;
+        };
+        if !info.is_file() || info.len() != file.size_bytes {
+            return false;
+        }
+        if verify_sha && let Some(expected) = file.sha256.as_deref().filter(|sha| !sha.is_empty()) {
+            let Ok(actual) = sync_file_sha256(&path) else {
+                return false;
+            };
+            if !expected.eq_ignore_ascii_case(&actual) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn sync_file_sha256(path: &Path) -> Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(digest_hex(hasher.finalize()))
 }
 
 /// Remove hidden staging/backup directories left by an interrupted update or
@@ -5602,6 +5786,93 @@ mod tests {
             .filter(|name| name.starts_with('.'))
             .collect();
         assert!(hidden_leftovers.is_empty(), "{hidden_leftovers:?}");
+    }
+
+    #[tokio::test]
+    async fn reconcile_model_generations_restores_backup_after_interrupted_swap() {
+        let db = Database::open_in_memory().expect("open");
+        let work = TempWorkDir::new("athanscribe-reconcile-restore").expect("temp dir");
+        let models_dir = work.path().join("models");
+        let old_main = payload(4_000);
+        let old_vocab = b"old vocab".to_vec();
+        let installed = install_hf_onnx_at_revision(
+            &db,
+            &models_dir,
+            "owner/reconcile",
+            "rev-1",
+            &old_main,
+            &old_vocab,
+        )
+        .await;
+        let model_dir = model_install_dir(&models_dir, &installed.id);
+        let slug = model_dir
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| "model".to_string());
+        let backup = models_dir.join(format!(".{slug}-old-crash"));
+        let staging = models_dir.join(format!(".{slug}-update-crash"));
+        std::fs::rename(&model_dir, &backup).expect("move old install to backup");
+        std::fs::create_dir_all(model_dir.join("onnx")).expect("active dir");
+        // New generation with the same sizes but different bytes: recovery must
+        // use the recorded checksums, not only file sizes.
+        let mut new_main = old_main.clone();
+        new_main[0] ^= 0xff;
+        std::fs::write(model_dir.join("onnx").join("model.onnx"), &new_main).expect("new main");
+        std::fs::write(model_dir.join("vocab.json"), b"new vocab").expect("new vocab");
+        std::fs::create_dir_all(&staging).expect("stale staging");
+        std::fs::write(staging.join("partial.bin"), b"partial").expect("staging file");
+
+        let report = reconcile_model_generations(&db, &models_dir).expect("reconcile");
+        assert_eq!(report.backups_restored, 1);
+        assert_eq!(report.staging_removed, 1);
+        assert!(!backup.exists());
+        assert!(!staging.exists());
+        assert_eq!(
+            std::fs::read(model_dir.join("onnx").join("model.onnx")).expect("restored main"),
+            old_main
+        );
+        assert_eq!(
+            std::fs::read(model_dir.join("vocab.json")).expect("restored vocab"),
+            old_vocab
+        );
+        verify_installed_model(&installed)
+            .await
+            .expect("restored generation verifies");
+    }
+
+    #[tokio::test]
+    async fn reconcile_model_generations_keeps_matching_active_and_removes_backup() {
+        let db = Database::open_in_memory().expect("open");
+        let work = TempWorkDir::new("athanscribe-reconcile-clean").expect("temp dir");
+        let models_dir = work.path().join("models");
+        let main_bytes = payload(3_000);
+        let vocab_bytes = b"vocab".to_vec();
+        let installed = install_hf_onnx_at_revision(
+            &db,
+            &models_dir,
+            "owner/reconcile-clean",
+            "rev-1",
+            &main_bytes,
+            &vocab_bytes,
+        )
+        .await;
+        let model_dir = model_install_dir(&models_dir, &installed.id);
+        let slug = model_dir
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| "model".to_string());
+        let backup = models_dir.join(format!(".{slug}-old-done"));
+        std::fs::create_dir_all(&backup).expect("backup dir");
+        std::fs::write(backup.join("old.bin"), b"old").expect("backup file");
+
+        let report = reconcile_model_generations(&db, &models_dir).expect("reconcile");
+        assert_eq!(report.backups_removed, 1);
+        assert_eq!(report.backups_restored, 0);
+        assert!(!backup.exists());
+        assert!(model_dir.join("onnx").join("model.onnx").is_file());
+        verify_installed_model(&installed)
+            .await
+            .expect("active generation still verifies");
     }
 
     #[tokio::test]
