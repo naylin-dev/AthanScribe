@@ -26,9 +26,9 @@ export function previewConversionKey(
   segments: ReadonlyArray<PreviewSegmentText>,
   showRaw: boolean,
 ): string {
-  return segments
-    .map((segment) => `${segment.id}\u0001${basePreviewText(segment, showRaw)}`)
-    .join("\u0000");
+  return JSON.stringify(
+    segments.map((segment) => [segment.id, basePreviewText(segment, showRaw)]),
+  );
 }
 
 /**
@@ -45,4 +45,22 @@ export function mapConvertedTexts(
     map[id] = converted[index];
   });
   return map;
+}
+
+/**
+ * Convert all displayed base texts in one bulk call and map the results back
+ * by segment id. Any failure (rejected call or mismatched reply length) yields
+ * an empty map so callers fall back to showing the base text.
+ */
+export async function convertPreviewMap(
+  ids: ReadonlyArray<number>,
+  texts: ReadonlyArray<string>,
+  convert: (texts: string[]) => Promise<string[]>,
+): Promise<Record<number, string>> {
+  try {
+    const converted = await convert([...texts]);
+    return mapConvertedTexts(ids, converted);
+  } catch {
+    return {};
+  }
 }

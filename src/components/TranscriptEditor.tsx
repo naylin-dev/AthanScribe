@@ -1,9 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { api, basename, errorMessage, formatTimestamp } from "../api";
 import {
   basePreviewText,
-  mapConvertedTexts,
+  convertPreviewMap,
   previewConversionKey,
 } from "../previewConversion";
 import type { Encoding, JobTranscript, TranscriptSegment } from "../types";
@@ -248,6 +248,16 @@ export default function TranscriptEditor({
   // Stable key of the displayed base texts; a speaker-only edit leaves it
   // unchanged so the Zawgyi preview is not reconverted for nothing.
   const conversionKey = previewConversionKey(segments, showRaw);
+  const conversionItems = useMemo(
+    () =>
+      segments.map((segment) => ({
+        id: segment.id,
+        text: basePreviewText(segment, showRaw),
+      })),
+    // `conversionKey` captures `segments` and `showRaw` as far as the preview
+    // cares; speaker-only updates keep the previous items and map.
+    [conversionKey],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -255,26 +265,21 @@ export default function TranscriptEditor({
       setZawgyiText({});
       return;
     }
-    // `conversionKey` captures the current ids and base texts; every change
-    // that should trigger a reconversion changes the key.
-    const ids = segments.map((segment) => segment.id);
-    const texts = segments.map((segment) => basePreviewText(segment, showRaw));
     const run = async () => {
-      try {
-        const converted = await api.convertMyanmarTexts(texts, "zawgyi");
-        if (!cancelled) {
-          setZawgyiText(mapConvertedTexts(ids, converted));
-        }
-      } catch {
-        // Conversion failed: an empty map makes every row show its base text.
-        if (!cancelled) setZawgyiText({});
+      const converted = await convertPreviewMap(
+        conversionItems.map((item) => item.id),
+        conversionItems.map((item) => item.text),
+        (texts) => api.convertMyanmarTexts(texts, "zawgyi"),
+      );
+      if (!cancelled) {
+        setZawgyiText(converted);
       }
     };
     void run();
     return () => {
       cancelled = true;
     };
-  }, [encoding, conversionKey]);
+  }, [encoding, conversionItems]);
 
   const runId = transcript.run_id;
   const activeRun = transcript.runs.find((run) => run.id === runId);
