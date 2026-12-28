@@ -1,7 +1,8 @@
 /**
  * Runtime routing labels for models.
  *
- * Mirrors the routing rule in `build_transcriber` (`src-tauri/src/commands.rs`):
+ * Mirrors `native_onnx_vocab` from `build_transcriber` (`src-tauri/src/commands.rs`),
+ * whose unit test pins the same shapes:
  * a local ONNX model (anything except a Hugging Face repo id) with a non-empty
  * `vocab_path` runs natively in-process through the ONNX CTC runner; every
  * other model — including a Hugging Face ONNX repo that does have a vocab file
@@ -15,7 +16,7 @@ export type ModelRuntime = "mock" | "native-onnx-ctc" | "python-sidecar";
 type RuntimeModel = Pick<ModelMetadata, "backend" | "source_kind" | "vocab_path">;
 
 /** Whether the model records a usable vocabulary file path. */
-export function hasVocabFile(model: RuntimeModel): boolean {
+function hasVocabFile(model: RuntimeModel): boolean {
   return (model.vocab_path ?? "").trim() !== "";
 }
 
@@ -68,6 +69,9 @@ export function engineHint(modelChoice: string, models: ReadonlyArray<ModelMetad
   }
   if (model.backend === "onnx") {
     return "ONNX model without a vocab file — runs through the Python sidecar.";
+  }
+  if (model.backend === "gguf") {
+    return "Runs through the Python sidecar (python3 + whisper.cpp `whisper-cli`).";
   }
   return "Runs through the Python sidecar (python3 + backend packages).";
 }

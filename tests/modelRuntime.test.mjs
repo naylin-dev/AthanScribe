@@ -123,6 +123,10 @@ test("engine hint agrees with the runtime for both ONNX shapes", () => {
   assert.ok(noVocabHint.includes("Python sidecar"), noVocabHint);
   assert.ok(noVocabHint.includes("without a vocab file"), noVocabHint);
 
+  const ggufHint = engineHint("model-7", models);
+  assert.ok(ggufHint.includes("Python sidecar"), ggufHint);
+  assert.ok(ggufHint.includes("whisper-cli"), ggufHint);
+
   assert.ok(engineHint("mock", models).includes("Deterministic offline"));
   assert.equal(engineHint("missing-id", models), "");
 });

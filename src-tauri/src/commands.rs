@@ -175,6 +175,23 @@ pub fn create_and_start_job(
     Ok(job)
 }
 
+/// Vocabulary path (trimmed) when `build_transcriber` will run `model` natively
+/// through the in-process ONNX CTC runner; `None` means the Python sidecar.
+///
+/// The frontend mirrors this rule in `src/modelRuntime.ts`; the unit test at
+/// the bottom of this file pins the same shapes as `tests/modelRuntime.test.mjs`.
+fn native_onnx_vocab(model: &ModelMetadata) -> Option<&str> {
+    let backend = model.backend.unwrap_or(ModelBackend::Seamless);
+    if backend != ModelBackend::Onnx || model.source_kind == ModelSourceKind::HfRepo {
+        return None;
+    }
+    model
+        .vocab_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+}
+
 /// Pick the transcriber for a job: `None` uses the offline `MockTranscriber`,
 /// an installed catalog model id routes to the Python sidecar adapter with
 /// availability, presence and checksum checks.
@@ -221,13 +238,7 @@ async fn build_transcriber(
     // ship a vocabulary file (for example thura2/freococo-myanmar-asr-onnx).
     // ONNX models without a vocab, or Hugging Face repo ids, still go through
     // the Python sidecar path below.
-    if backend == ModelBackend::Onnx && model.source_kind != ModelSourceKind::HfRepo
-        && let Some(vocab_path) = model
-            .vocab_path
-            .as_deref()
-            .map(str::trim)
-            .filter(|path| !path.is_empty())
-    {
+    if let Some(vocab_path) = native_onnx_vocab(&model) {
         let transcriber =
             OnnxCtcTranscriber::new(PathBuf::from(&model_path), PathBuf::from(vocab_path))?;
         return Ok(Box::new(transcriber));
@@ -672,4 +683,86 @@ pub fn export_transcript(
         export_to_file(format, &output_path, &segments, &metadata, &options)?;
         Ok(output_path.clone())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn model(
+        backend: Option<ModelBackend>,
+        source_kind: ModelSourceKind,
+        vocab: Option<&str>,
+    ) -> ModelMetadata {
+        let mut model = ModelMetadata::new("test-model", "my");
+        model.backend = backend;
+        model.source_kind = source_kind;
+        model.vocab_path = vocab.map(str::to_string);
+        model
+    }
+
+    #[test]
+    fn native_onnx_routing_matches_the_frontend_rule() {
+        // Keep in sync with tests/modelRuntime.test.mjs.
+        assert_eq!(
+            native_onnx_vocab(&model(
+                Some(ModelBackend::Onnx),
+                ModelSourceKind::LocalFile,
+                Some("/v.json")
+            )),
+            Some("/v.json")
+        );
+        assert_eq!(
+            native_onnx_vocab(&model(
+                Some(ModelBackend::Onnx),
+                ModelSourceKind::LocalDir,
+                Some(" /v.json ")
+            )),
+            Some("/v.json")
+        );
+        assert_eq!(
+            native_onnx_vocab(&model(
+                Some(ModelBackend::Onnx),
+                ModelSourceKind::Catalog,
+                Some("/v.json")
+            )),
+            Some("/v.json")
+        );
+        for (backend, kind, vocab) in [
+            (Some(ModelBackend::Onnx), ModelSourceKind::LocalFile, None),
+            (
+                Some(ModelBackend::Onnx),
+                ModelSourceKind::LocalFile,
+                Some("   "),
+            ),
+            (
+                Some(ModelBackend::Onnx),
+                ModelSourceKind::HfRepo,
+                Some("/v.json"),
+            ),
+            (Some(ModelBackend::Onnx), ModelSourceKind::HfRepo, None),
+            (
+                Some(ModelBackend::Gguf),
+                ModelSourceKind::LocalFile,
+                Some("/v.json"),
+            ),
+            (
+                Some(ModelBackend::Seamless),
+                ModelSourceKind::LocalFile,
+                Some("/v.json"),
+            ),
+            (
+                Some(ModelBackend::CustomSidecar),
+                ModelSourceKind::LocalFile,
+                Some("/v.json"),
+            ),
+            (None, ModelSourceKind::LocalFile, Some("/v.json")),
+        ] {
+            assert_eq!(
+                native_onnx_vocab(&model(backend, kind, vocab)),
+                None,
+                "expected sidecar routing for {backend:?}/{kind:?}/{vocab:?}"
+            );
+        }
+    }
 }
