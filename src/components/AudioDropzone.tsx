@@ -130,10 +130,13 @@ export default function AudioDropzone({
         <div className="section-head">
           <h2>Transcription engine</h2>
         </div>
-        <label className="field">
-          <span className="field-label">Installed model or test runner</span>
+        <div className="field">
+          <label className="field-label" htmlFor="engine-model-select">
+            Installed model or test runner
+          </label>
           <div className="select-wrap">
             <select
+              id="engine-model-select"
               value={modelChoice}
               onChange={(event) => onModelChoice(event.target.value)}
               disabled={locked || starting}
@@ -151,7 +154,7 @@ export default function AudioDropzone({
               <Icon name="chevronDown" size={14} />
             </span>
           </div>
-        </label>
+        </div>
         <p className="field-hint">{engineHint(modelChoice, models, backendTools)}</p>
         {installedModels.length === 0 && (
           <p className="field-hint">

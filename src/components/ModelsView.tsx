@@ -158,7 +158,12 @@ export default function ModelsView({
     if (kind === "local_dir" && backend === "qwen3_asr") {
       setBackend("onnx");
     }
-    if (kind === "hf_repo" && backend !== "gguf" && backend !== "onnx") {
+    if (
+      kind === "hf_repo" &&
+      backend !== "gguf" &&
+      backend !== "onnx" &&
+      backend !== "qwen3_asr"
+    ) {
       setBackend("gguf");
     }
   };
@@ -728,10 +733,13 @@ export default function ModelsView({
                   onChange={(event) => setName(event.target.value)}
                 />
               </label>
-              <label className="field">
-                <span className="field-label">Backend runtime</span>
+              <div className="field">
+                <label className="field-label" htmlFor="custom-model-backend">
+                  Backend runtime
+                </label>
                 <div className="select-wrap">
                   <select
+                    id="custom-model-backend"
                     value={backend}
                     onChange={(event) => selectBackend(event.target.value as ModelBackend)}
                   >
@@ -745,7 +753,7 @@ export default function ModelsView({
                     <Icon name="chevronDown" size={14} />
                   </span>
                 </div>
-              </label>
+              </div>
             </div>
 
             <div className="field">
@@ -904,10 +912,13 @@ export default function ModelsView({
 
             <div className="form-two-col">
               {isHfSource ? (
-                <label className="field">
-                  <span className="field-label">Vocabulary file (ONNX pair)</span>
+                <div className="field">
+                  <label className="field-label" htmlFor="hf-vocab-file">
+                    Vocabulary file (ONNX pair)
+                  </label>
                   <div className="select-wrap">
                     <select
+                      id="hf-vocab-file"
                       value={selectedVocabPath}
                       disabled={!inspection || enabledVocabFiles.length === 0}
                       onChange={(event) => {
@@ -938,7 +949,7 @@ export default function ModelsView({
                       <Icon name="chevronDown" size={14} />
                     </span>
                   </div>
-                </label>
+                </div>
               ) : (
                 <label className="field">
                   <span className="field-label">Optional vocabulary / tokenizer file</span>
