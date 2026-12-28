@@ -89,6 +89,7 @@ export default function ModelsView({
   const [extraArgs, setExtraArgs] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [repickModelId, setRepickModelId] = useState<string | null>(null);
 
   const [dialogAction, setDialogAction] = useState<DialogAction | null>(null);
   const [installInfo, setInstallInfo] = useState<ModelInstallInfo | null>(null);
@@ -126,6 +127,7 @@ export default function ModelsView({
     setSelectedPaths([]);
     setVocabPath("");
     setExtraArgs("");
+    setRepickModelId(null);
   };
 
   const selectSource = (kind: ModelSourceKind) => {
@@ -213,6 +215,7 @@ export default function ModelsView({
     setRepoError(null);
     setSelectedPaths([]);
     setRepoId(repoIdValue);
+    setRepickModelId(model.id);
     if (backend !== "gguf" && backend !== "onnx") {
       setBackend("gguf");
     }
@@ -221,6 +224,10 @@ export default function ModelsView({
       paths: model.hf_files.map((file) => file.path),
     });
   };
+
+  const repickModel = repickModelId
+    ? (models.find((model) => model.id === repickModelId) ?? null)
+    : null;
 
   const handleUpdate = async (model: ModelMetadata) => {
     if (updatingId) return;
@@ -255,6 +262,34 @@ export default function ModelsView({
     try {
       if (isHfSource) {
         if (!hfBuild?.ok || !hfBuild.spec) return;
+        if (repickModelId) {
+          try {
+            const outcome = await api.repickHfDownloadModel(repickModelId, hfBuild.spec);
+            if (shouldReopenRepoBrowser(outcome)) {
+              notify(
+                "info",
+                `Files changed upstream (${outcome.missing_files.join(", ")}). Choose replacement files from the repository.`,
+                "Re-pick repository files",
+              );
+              void checkRepository(outcome.repo_id || repoId.trim(), {
+                name,
+                paths: selectedPaths,
+              });
+              return;
+            }
+            notify(
+              "success",
+              `${hfBuild.spec.name} updated to ${outcome.latest_sha.slice(0, 12)}.`,
+              "Model updated",
+            );
+            resetForm();
+            setFormOpen(false);
+            onRefresh();
+          } catch (error) {
+            notify("error", errorMessage(error), "Model update failed");
+          }
+          return;
+        }
         const ok = await onRegisterHfDownload(hfBuild.spec);
         if (ok) {
           resetForm();
@@ -339,7 +374,14 @@ export default function ModelsView({
           <button
             type="button"
             className="btn btn-primary"
-            onClick={() => setFormOpen((open) => !open)}
+            onClick={() => {
+              if (formOpen) {
+                setFormOpen(false);
+              } else {
+                resetForm();
+                setFormOpen(true);
+              }
+            }}
           >
             <Icon name="plus" size={15} />
             {formOpen ? "Close custom model form" : "Add custom model"}
@@ -727,7 +769,9 @@ export default function ModelsView({
               </div>
               <p className="field-hint">
                 {isHfSource
-                  ? "Enter a Hugging Face owner/repo id and check it to see its files. Adding pins the chosen files and marks the model Not installed — no download happens yet."
+                  ? repickModel
+                    ? `Re-picking files for ${repickModel.name}. Check the repository to see which files changed, then replace the model's files.`
+                    : "Enter a Hugging Face owner/repo id and check it to see its files. Adding pins the chosen files and marks the model Not installed — no download happens yet."
                   : "Local files and folders must exist on this machine. Files are never modified or deleted by registration."}
               </p>
               {repoError && <p className="dialog-error">{repoError}</p>}
@@ -872,7 +916,9 @@ export default function ModelsView({
                     ? "Adding…"
                     : "Registering…"
                   : isHfSource
-                    ? "Add model"
+                    ? repickModelId
+                      ? "Replace model files"
+                      : "Add model"
                     : "Register model"}
               </button>
             </div>

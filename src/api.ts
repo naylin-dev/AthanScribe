@@ -60,6 +60,8 @@ export const api = {
   checkModelUpdates: () => invoke<HfModelUpdateState[]>("check_model_updates"),
   updateHfDownloadModel: (modelId: string) =>
     invoke<HfModelUpdateOutcome>("update_hf_download_model", { modelId }),
+  repickHfDownloadModel: (modelId: string, spec: HfDownloadModelSpec) =>
+    invoke<HfModelUpdateOutcome>("repick_hf_download_model", { modelId, spec }),
   downloadModel: (modelId: string) => invoke<void>("download_model", { modelId }),
   cancelModelDownload: (modelId: string) => invoke<boolean>("cancel_model_download", { modelId }),
   registerCustomModel: (spec: CustomModelSpec) =>

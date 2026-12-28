@@ -834,6 +834,12 @@ textarea {
   border-color: var(--tertiary);
 }
 
+.chip-teal {
+  background: var(--secondary-container);
+  color: var(--on-secondary-container);
+  border-color: var(--secondary);
+}
+
 .badge-edited {
   background: rgba(205, 165, 114, 0.16);
   color: var(--champagne);

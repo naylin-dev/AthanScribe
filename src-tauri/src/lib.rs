@@ -35,6 +35,7 @@ pub fn run() {
             commands::register_hf_download_model,
             commands::check_model_updates,
             commands::update_hf_download_model,
+            commands::repick_hf_download_model,
             commands::register_custom_model,
             commands::remove_custom_model,
             commands::get_model_install_info,

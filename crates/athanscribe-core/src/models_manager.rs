@@ -1330,6 +1330,96 @@ pub async fn update_hf_download_model(
     .await
 }
 
+/// Re-pick files for an existing `hf_download` model after a vanished-file
+/// update and download the new selection at the latest revision.
+///
+/// The existing model row is kept (same id) and only updated when the new
+/// selection downloads and swaps successfully; a failure or another vanished
+/// file leaves the old record and working files intact.
+pub async fn repick_hf_download_model(
+    db: &Database,
+    model_id: &str,
+    spec: &HfDownloadModelSpec,
+    models_dir: &Path,
+    cancel: Option<&CancelToken>,
+    on_progress: Option<DownloadProgressCallback<'_>>,
+) -> Result<HfModelUpdateOutcome> {
+    let token = crate::hf_repo::hf_token_from_env();
+    repick_hf_download_model_at(
+        db,
+        model_id,
+        spec,
+        models_dir,
+        crate::hf_repo::HF_HUB_BASE_URL,
+        token.as_deref(),
+        cancel,
+        on_progress,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn repick_hf_download_model_at(
+    db: &Database,
+    model_id: &str,
+    spec: &HfDownloadModelSpec,
+    models_dir: &Path,
+    base_url: &str,
+    token: Option<&str>,
+    cancel: Option<&CancelToken>,
+    on_progress: Option<DownloadProgressCallback<'_>>,
+) -> Result<HfModelUpdateOutcome> {
+    let existing = db.get_model(model_id)?;
+    if existing.source_kind != ModelSourceKind::HfDownload {
+        return Err(CoreError::Model(format!(
+            "`{model_id}` is not a Hugging Face download model"
+        )));
+    }
+    let validated = validate_hf_download_spec(spec)?;
+    let existing_repo = existing
+        .hf_repo
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("");
+    if !existing_repo.eq_ignore_ascii_case(&validated.repo_id) {
+        return Err(CoreError::InvalidConfig(format!(
+            "re-picked files must come from the same repository `{existing_repo}`"
+        )));
+    }
+    let model_dir = model_install_dir(models_dir, model_id);
+    let model_path = model_dir.join(&validated.main_path);
+    let vocab_path = validated
+        .vocab_path
+        .as_ref()
+        .map(|path| model_dir.join(path).to_string_lossy().to_string());
+    let mut candidate = existing;
+    candidate.name = validated.name;
+    candidate.language = validated.language;
+    candidate.backend = Some(spec.backend);
+    candidate.model_path = Some(model_path.to_string_lossy().to_string());
+    candidate.vocab_path = vocab_path;
+    candidate.extra_args = validated.extra_args;
+    candidate.description = Some(format!(
+        "Hugging Face repository `{}` pinned at revision {}.",
+        validated.repo_id, validated.revision
+    ));
+    candidate.size_bytes = Some(validated.total_size);
+    candidate.sha256 = validated.main_sha;
+    candidate.hf_repo = Some(validated.repo_id);
+    candidate.hf_revision = Some(validated.revision);
+    candidate.hf_files = validated.files;
+    update_hf_model_with_selection(
+        db,
+        &candidate,
+        models_dir,
+        base_url,
+        token,
+        cancel,
+        on_progress,
+    )
+    .await
+}
+
 pub(crate) async fn update_hf_download_model_at(
     db: &Database,
     model_id: &str,
@@ -1339,10 +1429,25 @@ pub(crate) async fn update_hf_download_model_at(
     cancel: Option<&CancelToken>,
     on_progress: Option<DownloadProgressCallback<'_>>,
 ) -> Result<HfModelUpdateOutcome> {
-    let mut model = db.get_model(model_id)?;
+    let model = db.get_model(model_id)?;
+    update_hf_model_with_selection(db, &model, models_dir, base_url, token, cancel, on_progress)
+        .await
+}
+
+async fn update_hf_model_with_selection(
+    db: &Database,
+    model: &ModelMetadata,
+    models_dir: &Path,
+    base_url: &str,
+    token: Option<&str>,
+    cancel: Option<&CancelToken>,
+    on_progress: Option<DownloadProgressCallback<'_>>,
+) -> Result<HfModelUpdateOutcome> {
+    let mut model = model.clone();
     if model.source_kind != ModelSourceKind::HfDownload {
         return Err(CoreError::Model(format!(
-            "`{model_id}` is not a Hugging Face download model"
+            "`{}` is not a Hugging Face download model",
+            model.id
         )));
     }
     let repo_id = model
@@ -1824,20 +1929,23 @@ pub fn register_custom_model(db: &Database, spec: &CustomModelSpec) -> Result<Mo
     Ok(metadata)
 }
 
-/// Register a model added from a Hugging Face repository as not installed.
-///
-/// The selected files are pinned to `spec.revision` in `hf_files`, the main
-/// file's expected local path is recorded in `model_path` and (for ONNX) the
-/// vocabulary file's path in `vocab_path`. No download happens here; removing
-/// the registration does not touch any files.
-///
+/// Validated selection fields shared by adding and re-picking HF repo models.
+struct ValidatedHfSelection {
+    repo_id: String,
+    revision: String,
+    name: String,
+    extra_args: Option<String>,
+    language: String,
+    files: Vec<HfModelFile>,
+    main_path: String,
+    main_sha: Option<String>,
+    vocab_path: Option<String>,
+    total_size: u64,
+}
+
 /// The Add custom model form mirrors these selection rules in
 /// `src/hfRepoForm.ts` (`hfSelectionReason`); keep both in sync.
-pub fn register_hf_download_model(
-    db: &Database,
-    spec: &HfDownloadModelSpec,
-    models_dir: &Path,
-) -> Result<ModelMetadata> {
+fn validate_hf_download_spec(spec: &HfDownloadModelSpec) -> Result<ValidatedHfSelection> {
     let repo_id = spec.repo_id.trim();
     crate::hf_repo::validate_hf_repo_id(repo_id)?;
     let revision = spec.revision.trim();
@@ -1947,36 +2055,66 @@ pub fn register_hf_download_model(
         .filter(|lang| !lang.is_empty())
         .unwrap_or("my")
         .to_string();
+    let total_size: u64 = spec.files.iter().map(|file| file.size_bytes).sum();
+    Ok(ValidatedHfSelection {
+        repo_id: repo_id.to_string(),
+        revision: revision.to_string(),
+        name: name.to_string(),
+        extra_args,
+        language,
+        files: spec.files.clone(),
+        main_path: main.path.clone(),
+        main_sha: main.sha256.clone(),
+        vocab_path: vocab_files.first().map(|file| file.path.clone()),
+        total_size,
+    })
+}
+
+/// Register a model added from a Hugging Face repository as not installed.
+///
+/// The selected files are pinned to `spec.revision` in `hf_files`, the main
+/// file's expected local path is recorded in `model_path` and (for ONNX) the
+/// vocabulary file's path in `vocab_path`. No download happens here; removing
+/// the registration does not touch any files.
+///
+/// The Add custom model form mirrors these selection rules in
+/// `src/hfRepoForm.ts` (`hfSelectionReason`); keep both in sync.
+pub fn register_hf_download_model(
+    db: &Database,
+    spec: &HfDownloadModelSpec,
+    models_dir: &Path,
+) -> Result<ModelMetadata> {
+    let validated = validate_hf_download_spec(spec)?;
     let id = format!("hf-{}", new_id());
     let model_dir = model_install_dir(models_dir, &id);
-    let model_path = model_dir.join(&main.path);
-    let vocab_path = vocab_files
-        .first()
-        .map(|file| model_dir.join(&file.path))
-        .map(|path| path.to_string_lossy().to_string());
-    let total_size: u64 = spec.files.iter().map(|file| file.size_bytes).sum();
+    let model_path = model_dir.join(&validated.main_path);
+    let vocab_path = validated
+        .vocab_path
+        .as_ref()
+        .map(|path| model_dir.join(path).to_string_lossy().to_string());
 
     let metadata = ModelMetadata {
         id,
-        name: name.to_string(),
-        language,
+        name: validated.name,
+        language: validated.language,
         version: None,
         source_kind: ModelSourceKind::HfDownload,
         model_path: Some(model_path.to_string_lossy().to_string()),
         vocab_path,
-        extra_args,
+        extra_args: validated.extra_args,
         description: Some(format!(
-            "Hugging Face repository `{repo_id}` pinned at revision {revision}."
+            "Hugging Face repository `{}` pinned at revision {}.",
+            validated.repo_id, validated.revision
         )),
         backend: Some(spec.backend),
         license: Some("User-provided (check upstream license)".to_string()),
-        size_bytes: Some(total_size),
-        sha256: main.sha256.clone(),
+        size_bytes: Some(validated.total_size),
+        sha256: validated.main_sha,
         installed: false,
         created_at: now_ms(),
-        hf_repo: Some(repo_id.to_string()),
-        hf_revision: Some(revision.to_string()),
-        hf_files: spec.files.clone(),
+        hf_repo: Some(validated.repo_id),
+        hf_revision: Some(validated.revision),
+        hf_files: validated.files,
     };
     db.save_model(&metadata)?;
     Ok(metadata)
@@ -4858,5 +4996,187 @@ mod tests {
         verify_installed_model(&stored)
             .await
             .expect("old model still verifies");
+    }
+
+    #[tokio::test]
+    async fn hf_repick_updates_existing_model_record_for_vanished_files() {
+        let db = Database::open_in_memory().expect("open");
+        let work = TempWorkDir::new("athanscribe-hf-repick").expect("temp dir");
+        let models_dir = work.path().join("models");
+        let old_main = payload(2_500);
+        let old_vocab = b"old vocab".to_vec();
+        let installed = install_hf_onnx_at_revision(
+            &db,
+            &models_dir,
+            "owner/repick-model",
+            "rev-1",
+            &old_main,
+            &old_vocab,
+        )
+        .await;
+        let model_dir = model_install_dir(&models_dir, &installed.id);
+        let new_main = payload(4_500);
+        let new_vocab = b"new vocab".to_vec();
+        let new_main_sha = sha256_hex(&new_main);
+        let server = start_update_hf_server(
+            "owner/repick-model",
+            "rev-2",
+            vec![
+                (
+                    "onnx/new-model.onnx",
+                    new_main.len() as u64,
+                    Some(new_main_sha.as_str()),
+                ),
+                ("vocab_new.json", new_vocab.len() as u64, None),
+            ],
+            vec![
+                ("onnx/new-model.onnx", new_main.clone()),
+                ("vocab_new.json", new_vocab.clone()),
+            ],
+        )
+        .await;
+        let base_url = server.base_url();
+        let outcome = update_hf_download_model_at(
+            &db,
+            &installed.id,
+            &models_dir,
+            &base_url,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("update outcome");
+        assert!(outcome.needs_repick);
+        assert_eq!(
+            outcome.missing_files,
+            vec!["onnx/model.onnx".to_string(), "vocab.json".to_string()]
+        );
+        assert_eq!(
+            std::fs::read(model_dir.join("onnx").join("model.onnx")).expect("old main"),
+            old_main
+        );
+        assert_eq!(
+            std::fs::read(model_dir.join("vocab.json")).expect("old vocab"),
+            old_vocab
+        );
+
+        let mut new_main_file = hf_file(
+            "onnx/new-model.onnx",
+            new_main.len() as u64,
+            HfFileRole::Main,
+        );
+        new_main_file.sha256 = Some(new_main_sha.clone());
+        let base_spec = HfDownloadModelSpec {
+            repo_id: "owner/repick-model".to_string(),
+            revision: "rev-2".to_string(),
+            name: "Update target".to_string(),
+            backend: ModelBackend::Onnx,
+            files: vec![
+                new_main_file.clone(),
+                hf_file(
+                    "vocab_new.json",
+                    new_vocab.len() as u64,
+                    HfFileRole::Vocab,
+                ),
+            ],
+            extra_args: None,
+            language: None,
+        };
+        let wrong_repo = HfDownloadModelSpec {
+            repo_id: "owner/other-repo".to_string(),
+            ..base_spec.clone()
+        };
+        let err = repick_hf_download_model_at(
+            &db,
+            &installed.id,
+            &wrong_repo,
+            &models_dir,
+            &base_url,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect_err("repo mismatch refused");
+        assert!(matches!(err, CoreError::InvalidConfig(_)));
+        assert_eq!(db.get_model(&installed.id).expect("row"), installed);
+
+        let outcome = repick_hf_download_model_at(
+            &db,
+            &installed.id,
+            &base_spec,
+            &models_dir,
+            &base_url,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("repick");
+        assert!(!outcome.needs_repick);
+        assert_eq!(outcome.model_id, installed.id);
+        assert_eq!(outcome.latest_sha, "rev-2");
+        let updated = db.get_model(&installed.id).expect("existing row updated");
+        assert_eq!(db.list_models().expect("list").len(), 1, "no duplicate row");
+        assert_eq!(updated.id, installed.id);
+        assert_eq!(updated.hf_revision.as_deref(), Some("rev-2"));
+        assert_eq!(
+            updated
+                .hf_files
+                .iter()
+                .map(|file| (file.path.as_str(), file.role, file.size_bytes))
+                .collect::<Vec<_>>(),
+            vec![
+                ("onnx/new-model.onnx", HfFileRole::Main, new_main.len() as u64),
+                (
+                    "vocab_new.json",
+                    HfFileRole::Vocab,
+                    new_vocab.len() as u64
+                ),
+            ]
+        );
+        assert_eq!(
+            updated
+                .hf_files
+                .iter()
+                .find(|file| file.role == HfFileRole::Main)
+                .and_then(|file| file.sha256.as_deref()),
+            Some(new_main_sha.as_str())
+        );
+        assert!(
+            updated
+                .hf_files
+                .iter()
+                .find(|file| file.role == HfFileRole::Vocab)
+                .and_then(|file| file.sha256.as_deref())
+                .is_some(),
+            "actual vocab checksum is recorded"
+        );
+        assert!(updated.installed);
+        assert_eq!(
+            updated.model_path.as_deref(),
+            Some(model_dir.join("onnx").join("new-model.onnx").to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            updated.vocab_path.as_deref(),
+            Some(model_dir.join("vocab_new.json").to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            std::fs::read(model_dir.join("onnx").join("new-model.onnx")).expect("new main"),
+            new_main
+        );
+        assert_eq!(
+            std::fs::read(model_dir.join("vocab_new.json")).expect("new vocab"),
+            new_vocab
+        );
+        assert!(
+            !model_dir.join("onnx").join("model.onnx").exists(),
+            "old selected files are replaced"
+        );
+        assert!(!model_dir.join("vocab.json").exists());
+        verify_installed_model(&updated)
+            .await
+            .expect("re-picked model verifies");
     }
 }

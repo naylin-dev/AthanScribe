@@ -14,7 +14,8 @@ use athanscribe_core::{
     inspect_hf_repo as inspect_hf_repo_core, model_install_dir, now_ms, parse_extra_args,
     preflight_tools, probe_audio, register_custom_model as register_custom_model_core,
     register_hf_download_model as register_hf_download_model_core,
-    remove_custom_model as remove_custom_model_core, remove_hf_download_model, remove_work_dir,
+    remove_custom_model as remove_custom_model_core, remove_hf_download_model,
+    repick_hf_download_model as repick_hf_download_model_core, remove_work_dir,
     run_pipeline, uninstall_catalog_model, update_hf_download_model as update_hf_download_model_core,
     verify_installed_model,
 };
@@ -554,6 +555,25 @@ pub async fn update_hf_download_model(
     })
     .await
     .map_err(|err| format!("model update task failed: {err}"))?
+}
+
+#[tauri::command]
+pub async fn repick_hf_download_model(
+    state: tauri::State<'_, AppState>,
+    model_id: String,
+    spec: HfDownloadModelSpec,
+) -> Result<HfModelUpdateOutcome, String> {
+    let _reservation = reserve_update(&state.model_ops, &model_id)?;
+    let db_path = state.db_path.clone();
+    let models_dir = state.models_dir.clone();
+    let id = model_id.clone();
+    tokio::task::spawn_blocking(move || {
+        run_db_async(db_path, |db| async move {
+            repick_hf_download_model_core(&db, &id, &spec, &models_dir, None, None).await
+        })
+    })
+    .await
+    .map_err(|err| format!("model re-pick task failed: {err}"))?
 }
 
 #[tauri::command]
