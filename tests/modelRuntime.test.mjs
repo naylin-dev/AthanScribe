@@ -3,11 +3,24 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import ts from "typescript";
 
-const source = await readFile(new URL("../src/modelRuntime.ts", import.meta.url), "utf8");
-const { outputText } = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 },
-});
-const { engineHint, modelRuntime, modelRuntimeLabel } = await import(
+const compilerOptions = { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 };
+const backendSource = await readFile(
+  new URL("../src/backendTools.ts", import.meta.url),
+  "utf8",
+);
+const backendOutput = ts.transpileModule(backendSource, { compilerOptions }).outputText;
+const backendUrl = `data:text/javascript;base64,${Buffer.from(backendOutput).toString("base64")}`;
+const source = (
+  await readFile(new URL("../src/modelRuntime.ts", import.meta.url), "utf8")
+).replace("./backendTools", backendUrl);
+const { outputText } = ts.transpileModule(source, { compilerOptions });
+const {
+  engineHint,
+  modelRuntime,
+  modelRuntimeLabel,
+  modelSourceLabel,
+  selectableEngineModels,
+} = await import(
   `data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`
 );
 
@@ -51,6 +64,33 @@ const gguf = model({
   model_path: "/models/model.gguf",
   vocab_path: null,
 });
+const hfDownloadOnnxWithVocab = model({
+  id: "model-10",
+  source_kind: "hf_download",
+  model_path: "/models/hf-1/model.onnx",
+  vocab_path: "/models/hf-1/vocab.json",
+});
+const hfDownloadOnnxNoVocab = model({
+  id: "model-11",
+  source_kind: "hf_download",
+  model_path: "/models/hf-2/model.onnx",
+  vocab_path: null,
+});
+const hfDownloadGguf = model({
+  id: "model-12",
+  source_kind: "hf_download",
+  backend: "gguf",
+  model_path: "/models/hf-3/model.gguf",
+  vocab_path: null,
+});
+const qwen3Asr = model({
+  id: "model-13",
+  backend: "qwen3_asr",
+  source_kind: "local_file",
+  model_path: "/models/model.gguf",
+  projector_path: "/models/mmproj.gguf",
+  vocab_path: null,
+});
 const seamless = model({ id: "model-8", backend: "seamless", vocab_path: null });
 const custom = model({ id: "model-9", backend: "custom_sidecar", vocab_path: null });
 
@@ -64,6 +104,10 @@ const shapes = [
   gguf,
   seamless,
   custom,
+  hfDownloadOnnxWithVocab,
+  hfDownloadOnnxNoVocab,
+  hfDownloadGguf,
+  qwen3Asr,
 ];
 
 test("routing matches build_transcriber", () => {
@@ -74,6 +118,10 @@ test("routing matches build_transcriber", () => {
   assert.equal(modelRuntime(localOnnxBlankVocab), "python-sidecar");
   assert.equal(modelRuntime(hfOnnxWithVocab), "python-sidecar");
   assert.equal(modelRuntime(hfOnnxNoVocab), "python-sidecar");
+  assert.equal(modelRuntime(hfDownloadOnnxWithVocab), "native-onnx-ctc");
+  assert.equal(modelRuntime(hfDownloadOnnxNoVocab), "python-sidecar");
+  assert.equal(modelRuntime(hfDownloadGguf), "python-sidecar");
+  assert.equal(modelRuntime(qwen3Asr), "llama-cpp");
   assert.equal(modelRuntime(gguf), "python-sidecar");
   assert.equal(modelRuntime(seamless), "python-sidecar");
   assert.equal(modelRuntime(custom), "python-sidecar");
@@ -83,10 +131,14 @@ test("labels never claim native for a model that runs through the sidecar", () =
   for (const shape of shapes) {
     const runtime = modelRuntime(shape);
     const label = modelRuntimeLabel(shape);
-    if (runtime === "native-onnx-ctc") {
-      assert.ok(label.includes("native"), label);
+    if (runtime === "native-onnx-ctc" || runtime === "llama-cpp") {
       assert.ok(label.includes("no Python"), label);
       assert.ok(!label.includes("sidecar"), label);
+      if (runtime === "native-onnx-ctc") {
+        assert.ok(label.includes("native"), label);
+      } else {
+        assert.ok(label.includes("llama.cpp"), label);
+      }
     } else {
       assert.ok(
         label.includes("sidecar") || label.includes("Python"),
@@ -127,6 +179,81 @@ test("engine hint agrees with the runtime for both ONNX shapes", () => {
   assert.ok(ggufHint.includes("Python sidecar"), ggufHint);
   assert.ok(ggufHint.includes("whisper-cli"), ggufHint);
 
+  const hfDownloadHint = engineHint("model-10", models);
+  assert.ok(hfDownloadHint.includes("Native ONNX CTC"), hfDownloadHint);
+  assert.ok(hfDownloadHint.includes("without Python"), hfDownloadHint);
+
+  const qwen3Hint = engineHint("model-13", models);
+  assert.ok(qwen3Hint.includes("llama.cpp"), qwen3Hint);
+  assert.ok(qwen3Hint.includes("llama-server"), qwen3Hint);
+  assert.ok(qwen3Hint.includes("no Python"), qwen3Hint);
+
   assert.ok(engineHint("mock", models).includes("Deterministic offline"));
   assert.equal(engineHint("missing-id", models), "");
+});
+
+test("engine hint repeats a missing backend tool for the selected model only", () => {
+  const models = shapes;
+  const missingAll = { whisper_cli: false, llama_server: false };
+  const presentAll = { whisper_cli: true, llama_server: true };
+
+  const ggufMissing = engineHint("model-7", models, missingAll);
+  assert.ok(ggufMissing.includes("whisper-cli"), ggufMissing);
+  assert.ok(ggufMissing.includes("brew install whisper.cpp"), ggufMissing);
+  assert.equal(engineHint("model-7", models, presentAll), engineHint("model-7", models));
+
+  const qwenMissing = engineHint("model-13", models, missingAll);
+  assert.ok(qwenMissing.includes("llama-server"), qwenMissing);
+  assert.ok(qwenMissing.includes("brew install llama.cpp"), qwenMissing);
+  assert.equal(
+    engineHint("model-13", models, { whisper_cli: false, llama_server: true }),
+    engineHint("model-13", models),
+  );
+
+  for (const id of ["model-1", "model-5", "model-8", "model-9", "mock"]) {
+    const hint = engineHint(id, models, missingAll);
+    assert.ok(!hint.includes("brew install"), `${id}: ${hint}`);
+  }
+});
+
+test("source labels distinguish downloaded repository models from legacy hf_repo rows", () => {
+  assert.equal(modelSourceLabel("catalog"), "Catalog");
+  assert.equal(modelSourceLabel("local_file"), "Local file");
+  assert.equal(modelSourceLabel("local_dir"), "Local folder");
+  assert.equal(modelSourceLabel("hf_download"), "Hugging Face download");
+  assert.equal(modelSourceLabel("hf_repo"), "Hugging Face repo (legacy)");
+  assert.equal(
+    modelRuntimeLabel(hfDownloadOnnxWithVocab),
+    "ONNX · native (no Python)",
+  );
+  assert.equal(
+    modelRuntimeLabel(hfDownloadGguf),
+    "GGUF · Python sidecar (whisper.cpp)",
+  );
+  assert.equal(
+    modelRuntimeLabel(qwen3Asr),
+    "Qwen3-ASR GGUF · llama.cpp (no Python)",
+  );
+});
+
+test("engine selector includes not-installed repo downloads but hides other uninstalled models", () => {
+  const uninstalledCatalog = model({
+    id: "catalog-uninstalled",
+    installed: false,
+    source_kind: "catalog",
+  });
+  const uninstalledDownload = model({
+    id: "hf-download-uninstalled",
+    installed: false,
+    source_kind: "hf_download",
+    backend: "gguf",
+    vocab_path: null,
+  });
+  const installedLocal = model({ id: "local-installed", installed: true });
+  const ids = selectableEngineModels([
+    uninstalledCatalog,
+    uninstalledDownload,
+    installedLocal,
+  ]).map((item) => item.id);
+  assert.deepEqual(ids, ["hf-download-uninstalled", "local-installed"]);
 });

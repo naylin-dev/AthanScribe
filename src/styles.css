@@ -834,6 +834,12 @@ textarea {
   border-color: var(--tertiary);
 }
 
+.chip-teal {
+  background: var(--secondary-container);
+  color: var(--on-secondary-container);
+  border-color: var(--secondary);
+}
+
 .badge-edited {
   background: rgba(205, 165, 114, 0.16);
   color: var(--champagne);
@@ -2190,6 +2196,16 @@ textarea {
   color: var(--on-surface-variant);
 }
 
+.model-tool-hint {
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  background: rgba(224, 168, 88, 0.14);
+  border: 1px solid rgba(224, 168, 88, 0.4);
+  color: var(--warning);
+  font-size: 12px;
+  line-height: 18px;
+}
+
 .model-paths {
   display: flex;
   flex-direction: column;
@@ -2456,4 +2472,51 @@ textarea {
   .format-grid {
     grid-template-columns: 1fr 1fr;
   }
+}
+
+.hf-inspection {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--outline-variant);
+  border-radius: 10px;
+  background: var(--surface-container);
+}
+
+.hf-file-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hf-file-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.hf-file-row.is-disabled {
+  opacity: 0.75;
+}
+
+.hf-file-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.hf-file-check span {
+  overflow-wrap: anywhere;
+}
+
+.hf-disabled-reason {
+  flex-basis: 100%;
+  font-size: 12px;
+  color: var(--on-surface-variant);
 }

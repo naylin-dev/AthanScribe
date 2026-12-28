@@ -3,20 +3,26 @@
 use std::path::{Path, PathBuf};
 
 use athanscribe_core::{
-    AudioProbe, CoreError, CustomModelSpec, Database, DownloadProgress, Encoding, ExportFormat,
-    ExportMetadata, ExportOptions, JobStatus, MockTranscriber, ModelBackend, ModelMetadata,
-    ModelSourceKind, OnnxCtcTranscriber, PipelineConfig, PipelineStage, ProgressEvent, ProgressSink,
-    PythonSidecarTranscriber, RunStatus, Transcriber, TranscriptSegment, TranscriptionJob,
-    ToolPreflight, TranscriptionRun, cleanup_job_work_dir, convert_text, convert_texts,
-    detect_encoding, directory_size_bytes, download_and_install, preflight_tools,
-    export_to_file, find_model, model_install_dir, now_ms, parse_extra_args, probe_audio,
-    register_custom_model as register_custom_model_core,
-    remove_custom_model as remove_custom_model_core, remove_work_dir, run_pipeline,
-    uninstall_catalog_model, verify_installed_model,
+    AudioProbe, BackendTools, CoreError, CustomModelSpec, Database, DownloadProgress, Encoding,
+    ExportFormat, ExportMetadata, ExportOptions, HfDownloadModelSpec, HfModelUpdateOutcome,
+    HfModelUpdateState, HfRepoInspection, JobStatus, MockTranscriber, ModelBackend, ModelMetadata,
+    ModelSourceKind, OnnxCtcTranscriber, PipelineConfig, PipelineStage, ProgressEvent,
+    ProgressSink, PythonSidecarTranscriber, Qwen3AsrTranscriber, RunStatus, Transcriber,
+    TranscriptSegment, TranscriptionJob, ToolPreflight, TranscriptionRun,
+    check_hf_model_updates as check_hf_model_updates_core, cleanup_job_work_dir, convert_text,
+    convert_texts, detect_backend_tools, detect_encoding, directory_size_bytes,
+    download_and_install, download_hf_download_model, export_to_file, find_model,
+    inspect_hf_repo as inspect_hf_repo_core, model_install_dir, now_ms, parse_extra_args,
+    preflight_tools, probe_audio, register_custom_model as register_custom_model_core,
+    register_hf_download_model as register_hf_download_model_core,
+    remove_custom_model as remove_custom_model_core, remove_hf_download_model, remove_work_dir,
+    repick_hf_download_model as repick_hf_download_model_core, run_pipeline,
+    uninstall_catalog_model, update_hf_download_model as update_hf_download_model_core,
+    verify_installed_model,
 };
 use serde::Serialize;
 
-use crate::state::AppState;
+use crate::state::{AppState, ModelOps, ModelReservation};
 
 /// Event name for pipeline progress payloads.
 pub const EVENT_JOB_PROGRESS: &str = "job-progress";
@@ -45,6 +51,24 @@ where
             Err(err) => eprintln!("athanscribe: failed to start task runtime: {err}"),
         }
     });
+}
+
+/// Open the database and run an async core task on a current-thread runtime
+/// inside a blocking worker, returning its result to an async Tauri command.
+fn run_db_async<T, F, Fut>(db_path: PathBuf, task: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(Database) -> Fut,
+    Fut: std::future::Future<Output = Result<T, CoreError>>,
+{
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| format!("failed to start task runtime: {err}"))?;
+    runtime.block_on(async move {
+        let db = Database::open(&db_path).map_err(|err| err.to_string())?;
+        task(db).await.map_err(|err| err.to_string())
+    })
 }
 
 /// Basic application identity.
@@ -91,17 +115,17 @@ pub struct JobTranscript {
 #[derive(Debug, Clone, Serialize)]
 pub struct ModelInstallInfo {
     pub installed: bool,
-    /// True when uninstalling deletes app-owned files (catalog downloads).
+    /// True when uninstalling removes app-owned files (catalog and `hf_download`).
     pub deletable: bool,
-    /// Install directory (catalog) or informational model path (custom).
+    /// App-owned install directory (catalog / `hf_download`) or informational model path (local).
     pub directory: Option<String>,
-    /// Actual bytes on disk for catalog installs; 0 when nothing is deleted.
+    /// Actual bytes on disk for app-owned installs; 0 when nothing is deleted.
     pub disk_bytes: u64,
     pub in_use: bool,
     pub busy_reason: Option<String>,
 }
 
-/// Result of uninstalling a catalog model's downloaded files.
+/// Result of uninstalling an app-owned model's downloaded files.
 #[derive(Debug, Clone, Serialize)]
 pub struct UninstallResult {
     pub model: ModelMetadata,
@@ -176,7 +200,8 @@ pub fn create_and_start_job(
 }
 
 /// Vocabulary path (trimmed) when `build_transcriber` will run `model` natively
-/// through the in-process ONNX CTC runner; `None` means the Python sidecar.
+/// through the in-process ONNX CTC runner; `None` means it is not a native
+/// ONNX CTC model (it routes through llama.cpp or the Python sidecar).
 ///
 /// The frontend mirrors this rule in `src/modelRuntime.ts`; the unit test at
 /// the bottom of this file pins the same shapes as `tests/modelRuntime.test.mjs`.
@@ -192,9 +217,35 @@ fn native_onnx_vocab(model: &ModelMetadata) -> Option<&str> {
         .filter(|path| !path.is_empty())
 }
 
+/// Whether the sidecar receives `model_path` as a repository reference
+/// (`owner/repo`, legacy `hf_repo`) instead of a local file path.
+fn model_uses_repo_reference(source_kind: ModelSourceKind) -> bool {
+    source_kind == ModelSourceKind::HfRepo
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModelRuntimeKind {
+    NativeOnnxCtc,
+    LlamaCpp,
+    Sidecar,
+}
+
+/// Which local execution path `model` uses; mirrored by `modelRuntime` in
+/// `src/modelRuntime.ts` (see `tests/modelRuntime.test.mjs`).
+fn model_runtime_kind(model: &ModelMetadata) -> ModelRuntimeKind {
+    if model.backend == Some(ModelBackend::Qwen3Asr) {
+        ModelRuntimeKind::LlamaCpp
+    } else if native_onnx_vocab(model).is_some() {
+        ModelRuntimeKind::NativeOnnxCtc
+    } else {
+        ModelRuntimeKind::Sidecar
+    }
+}
+
 /// Pick the transcriber for a job: `None` uses the offline `MockTranscriber`,
-/// an installed catalog model id routes to the Python sidecar adapter with
-/// availability, presence and checksum checks.
+/// a known model routes to the runtime `model_runtime_kind` selects (native
+/// ONNX CTC, llama.cpp for `qwen3_asr`, or the Python sidecar), with
+/// availability, presence and checksum checks checked by `verify_installed_model`.
 async fn build_transcriber(
     db: &Database,
     model_id: Option<&str>,
@@ -234,14 +285,41 @@ async fn build_transcriber(
         )));
     }
 
-    // Native ONNX CTC runner (no Python): used for local ONNX models that
-    // ship a vocabulary file (for example thura2/freococo-myanmar-asr-onnx).
-    // ONNX models without a vocab, or Hugging Face repo ids, still go through
-    // the Python sidecar path below.
-    if let Some(vocab_path) = native_onnx_vocab(&model) {
-        let transcriber =
-            OnnxCtcTranscriber::new(PathBuf::from(&model_path), PathBuf::from(vocab_path))?;
-        return Ok(Box::new(transcriber));
+    // Native local runtimes (no Python) vs the Python sidecar path.
+    match model_runtime_kind(&model) {
+        ModelRuntimeKind::NativeOnnxCtc => {
+            let vocab_path = native_onnx_vocab(&model).ok_or_else(|| {
+                CoreError::Model(format!(
+                    "model `{}` has no vocabulary file recorded; re-register it from the Models tab",
+                    model.name
+                ))
+            })?;
+            let transcriber =
+                OnnxCtcTranscriber::new(PathBuf::from(&model_path), PathBuf::from(vocab_path))?;
+            return Ok(Box::new(transcriber));
+        }
+        ModelRuntimeKind::LlamaCpp => {
+            let projector = model
+                .projector_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|path| !path.is_empty())
+                .ok_or_else(|| {
+                    CoreError::Model(format!(
+                        "model `{}` has no projector GGUF file recorded; re-register it with a projector for Qwen3-ASR",
+                        model.name
+                    ))
+                })?;
+            let mut transcriber =
+                Qwen3AsrTranscriber::new(PathBuf::from(&model_path), PathBuf::from(projector));
+            if let Some(extra_args) = model.extra_args.as_deref() {
+                for arg in parse_extra_args(extra_args) {
+                    transcriber = transcriber.with_arg(arg);
+                }
+            }
+            return Ok(Box::new(transcriber));
+        }
+        ModelRuntimeKind::Sidecar => {}
     }
 
     let program = std::env::var("ATHANSCRIBE_PYTHON")
@@ -260,9 +338,10 @@ async fn build_transcriber(
     if !uses_bundled_script {
         transcriber = transcriber.with_per_chunk();
     }
-    transcriber = match model.source_kind {
-        ModelSourceKind::HfRepo => transcriber.with_model_reference(model_path),
-        _ => transcriber.with_model_path(PathBuf::from(model_path)),
+    transcriber = if model_uses_repo_reference(model.source_kind) {
+        transcriber.with_model_reference(model_path)
+    } else {
+        transcriber.with_model_path(PathBuf::from(model_path))
     };
     if let Some(vocab_path) = model
         .vocab_path
@@ -463,6 +542,13 @@ pub fn check_audio_tools() -> ToolPreflight {
     preflight_tools()
 }
 
+/// Check whether the optional backend tools (`whisper-cli`, `llama-server`)
+/// are available on `PATH` or via their env overrides. Never executes them.
+#[tauri::command]
+pub fn check_backend_tools() -> BackendTools {
+    detect_backend_tools()
+}
+
 // ----------------------------------------------------------------------
 // Models
 // ----------------------------------------------------------------------
@@ -470,6 +556,84 @@ pub fn check_audio_tools() -> ToolPreflight {
 #[tauri::command]
 pub fn list_models(state: tauri::State<'_, AppState>) -> Result<Vec<ModelMetadata>, String> {
     state.db_op(|db| db.list_models())
+}
+
+#[tauri::command]
+pub async fn inspect_hf_repo(repo_id: String) -> Result<HfRepoInspection, String> {
+    inspect_hf_repo_core(&repo_id)
+        .await
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub fn register_hf_download_model(
+    state: tauri::State<'_, AppState>,
+    spec: HfDownloadModelSpec,
+) -> Result<ModelMetadata, String> {
+    let models_dir = state.models_dir.clone();
+    state.db_op(|db| register_hf_download_model_core(db, &spec, &models_dir))
+}
+
+#[tauri::command]
+pub async fn check_model_updates(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<HfModelUpdateState>, String> {
+    let db_path = state.db_path.clone();
+    tokio::task::spawn_blocking(move || {
+        run_db_async(db_path, |db| async move {
+            check_hf_model_updates_core(&db).await
+        })
+    })
+    .await
+    .map_err(|err| format!("update check task failed: {err}"))?
+}
+
+fn reserve_update(
+    model_ops: &std::sync::Arc<ModelOps>,
+    model_id: &str,
+) -> Result<ModelReservation, String> {
+    model_ops.acquire_download(model_id)
+}
+
+#[tauri::command]
+pub async fn update_hf_download_model(
+    state: tauri::State<'_, AppState>,
+    model_id: String,
+) -> Result<HfModelUpdateOutcome, String> {
+    let _reservation = reserve_update(&state.model_ops, &model_id)?;
+    let token = state.register_download_cancel(&model_id);
+    let db_path = state.db_path.clone();
+    let models_dir = state.models_dir.clone();
+    let id = model_id.clone();
+    let joined = tokio::task::spawn_blocking(move || {
+        run_db_async(db_path, |db| async move {
+            update_hf_download_model_core(&db, &id, &models_dir, Some(&token), None).await
+        })
+    })
+    .await;
+    state.clear_download_cancel(&model_id);
+    joined.map_err(|err| format!("model update task failed: {err}"))?
+}
+
+#[tauri::command]
+pub async fn repick_hf_download_model(
+    state: tauri::State<'_, AppState>,
+    model_id: String,
+    spec: HfDownloadModelSpec,
+) -> Result<HfModelUpdateOutcome, String> {
+    let _reservation = reserve_update(&state.model_ops, &model_id)?;
+    let token = state.register_download_cancel(&model_id);
+    let db_path = state.db_path.clone();
+    let models_dir = state.models_dir.clone();
+    let id = model_id.clone();
+    let joined = tokio::task::spawn_blocking(move || {
+        run_db_async(db_path, |db| async move {
+            repick_hf_download_model_core(&db, &id, &spec, &models_dir, Some(&token), None).await
+        })
+    })
+    .await;
+    state.clear_download_cancel(&model_id);
+    joined.map_err(|err| format!("model re-pick task failed: {err}"))?
 }
 
 #[tauri::command]
@@ -486,7 +650,15 @@ pub fn remove_custom_model(
     model_id: String,
 ) -> Result<bool, String> {
     let _reservation = state.model_ops.acquire_uninstall(&model_id)?;
-    state.db_op(|db| remove_custom_model_core(db, &model_id))
+    let models_dir = state.models_dir.clone();
+    state.db_op(|db| {
+        let model = db.get_model(&model_id)?;
+        if model.source_kind == ModelSourceKind::HfDownload {
+            remove_hf_download_model(db, &model_id, &models_dir)
+        } else {
+            remove_custom_model_core(db, &model_id)
+        }
+    })
 }
 
 #[tauri::command]
@@ -525,6 +697,23 @@ pub async fn get_model_install_info(
                     in_use,
                     busy_reason,
                 }
+            }
+        }
+        ModelSourceKind::HfDownload => {
+            let directory = model_install_dir(&state.models_dir, &model_id);
+            let directory_for_size = directory.clone();
+            let disk_bytes = tokio::task::spawn_blocking(move || {
+                directory_size_bytes(&directory_for_size)
+            })
+            .await
+            .map_err(|err| format!("failed to measure model directory: {err}"))?;
+            ModelInstallInfo {
+                installed: model.installed,
+                deletable: true,
+                directory: Some(directory.to_string_lossy().to_string()),
+                disk_bytes,
+                in_use,
+                busy_reason,
             }
         }
         _ => ModelInstallInfo {
@@ -571,9 +760,20 @@ pub fn download_model(
 ) -> Result<(), String> {
     use tauri::Emitter;
 
-    let entry = find_model(&model_id)
-        .cloned()
-        .ok_or_else(|| format!("unknown model `{model_id}`"))?;
+    let model = state.db_op(|db| db.get_model(&model_id))?;
+    let entry = match model.source_kind {
+        ModelSourceKind::Catalog => Some(
+            find_model(&model_id)
+                .cloned()
+                .ok_or_else(|| format!("unknown model `{model_id}`"))?,
+        ),
+        ModelSourceKind::HfDownload => None,
+        _ => {
+            return Err(format!(
+                "model `{model_id}` cannot be downloaded; only catalog and Hugging Face download models support downloads"
+            ));
+        }
+    };
 
     // Single-flight: rejects while a download/uninstall runs or a job uses it.
     let reservation = state.model_ops.acquire_download(&model_id)?;
@@ -598,11 +798,29 @@ pub fn download_model(
                     },
                 );
             };
-            let installed =
-                download_and_install(&db, &entry, &models_dir, Some(&token), Some(&callback))
+            match entry {
+                Some(entry) => {
+                    let installed = download_and_install(
+                        &db,
+                        &entry,
+                        &models_dir,
+                        Some(&token),
+                        Some(&callback),
+                    )
                     .await
                     .map_err(|err| err.to_string())?;
-            Ok(installed.metadata)
+                    Ok(installed.metadata)
+                }
+                None => download_hf_download_model(
+                    &db,
+                    &id,
+                    &models_dir,
+                    Some(&token),
+                    Some(&callback),
+                )
+                .await
+                .map_err(|err| err.to_string()),
+            }
         }
         .await;
 
@@ -728,6 +946,14 @@ mod tests {
             )),
             Some("/v.json")
         );
+        assert_eq!(
+            native_onnx_vocab(&model(
+                Some(ModelBackend::Onnx),
+                ModelSourceKind::HfDownload,
+                Some("/v.json")
+            )),
+            Some("/v.json")
+        );
         for (backend, kind, vocab) in [
             (Some(ModelBackend::Onnx), ModelSourceKind::LocalFile, None),
             (
@@ -741,6 +967,13 @@ mod tests {
                 Some("/v.json"),
             ),
             (Some(ModelBackend::Onnx), ModelSourceKind::HfRepo, None),
+            (Some(ModelBackend::Onnx), ModelSourceKind::HfDownload, None),
+            (Some(ModelBackend::Onnx), ModelSourceKind::HfDownload, Some("  ")),
+            (
+                Some(ModelBackend::Gguf),
+                ModelSourceKind::HfDownload,
+                Some("/v.json"),
+            ),
             (
                 Some(ModelBackend::Gguf),
                 ModelSourceKind::LocalFile,
@@ -764,5 +997,310 @@ mod tests {
                 "expected sidecar routing for {backend:?}/{kind:?}/{vocab:?}"
             );
         }
+    }
+
+    #[test]
+    fn downloaded_models_use_local_paths_while_legacy_repos_use_references() {
+        assert!(model_uses_repo_reference(ModelSourceKind::HfRepo));
+        for kind in [
+            ModelSourceKind::Catalog,
+            ModelSourceKind::LocalFile,
+            ModelSourceKind::LocalDir,
+            ModelSourceKind::HfDownload,
+        ] {
+            assert!(
+                !model_uses_repo_reference(kind),
+                "{kind:?} must pass a local model path to the sidecar"
+            );
+        }
+    }
+
+    #[test]
+    fn update_respects_the_model_busy_guard() {
+        let ops = std::sync::Arc::new(ModelOps::default());
+        let job = ops.acquire_job("hf-model").expect("job");
+        let err = reserve_update(&ops, "hf-model").expect_err("busy while job uses model");
+        assert!(err.contains("model is busy"), "{err}");
+        drop(job);
+        let _reservation = reserve_update(&ops, "hf-model").expect("free after job");
+    }
+
+    #[test]
+    fn local_runtime_routing_matches_the_frontend_rule() {
+        // Keep in sync with tests/modelRuntime.test.mjs.
+        let mut qwen3 = model(
+            Some(ModelBackend::Qwen3Asr),
+            ModelSourceKind::LocalFile,
+            None,
+        );
+        qwen3.projector_path = Some("/models/mmproj.gguf".to_string());
+        assert_eq!(model_runtime_kind(&qwen3), ModelRuntimeKind::LlamaCpp);
+
+        assert_eq!(
+            model_runtime_kind(&model(
+                Some(ModelBackend::Onnx),
+                ModelSourceKind::HfDownload,
+                Some("/v.json")
+            )),
+            ModelRuntimeKind::NativeOnnxCtc
+        );
+        assert_eq!(
+            model_runtime_kind(&model(
+                Some(ModelBackend::Onnx),
+                ModelSourceKind::LocalFile,
+                Some("/v.json")
+            )),
+            ModelRuntimeKind::NativeOnnxCtc
+        );
+        assert_eq!(
+            model_runtime_kind(&model(
+                Some(ModelBackend::Onnx),
+                ModelSourceKind::HfRepo,
+                Some("/v.json")
+            )),
+            ModelRuntimeKind::Sidecar
+        );
+        assert_eq!(
+            model_runtime_kind(&model(
+                Some(ModelBackend::Gguf),
+                ModelSourceKind::HfDownload,
+                None
+            )),
+            ModelRuntimeKind::Sidecar
+        );
+        assert_eq!(
+            model_runtime_kind(&model(
+                Some(ModelBackend::Seamless),
+                ModelSourceKind::LocalFile,
+                None
+            )),
+            ModelRuntimeKind::Sidecar
+        );
+    }
+
+    #[test]
+    fn qwen3_asr_model_builds_the_llama_cpp_transcriber_without_python() {
+        let work = athanscribe_core::TempWorkDir::new("athanscribe-cmd-qwen3").expect("temp dir");
+        let db = Database::open(work.path().join("athanscribe.db")).expect("db");
+        let main = work.path().join("model-Q4_K_M.gguf");
+        let projector = work.path().join("mmproj-f16.gguf");
+        std::fs::write(&main, b"main").expect("main");
+        std::fs::write(&projector, b"projector").expect("projector");
+        let model = register_custom_model_core(
+            &db,
+            &CustomModelSpec {
+                name: "Qwen3 Local".to_string(),
+                backend: ModelBackend::Qwen3Asr,
+                source_kind: ModelSourceKind::LocalFile,
+                model_path: main.to_string_lossy().to_string(),
+                vocab_path: None,
+                projector_path: Some(projector.to_string_lossy().to_string()),
+                extra_args: Some("--ctx-size 4096".to_string()),
+                language: None,
+            },
+        )
+        .expect("register");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        let transcriber = runtime
+            .block_on(build_transcriber(
+                &db,
+                Some(&model.id),
+                Path::new("/unused/sidecar.py"),
+            ))
+            .expect("build qwen3 transcriber");
+        assert_eq!(transcriber.name(), "qwen3-asr-llama-server");
+
+        std::fs::remove_file(&projector).expect("remove projector");
+        let err = runtime
+            .block_on(build_transcriber(
+                &db,
+                Some(&model.id),
+                Path::new("/unused/sidecar.py"),
+            ))
+            .err()
+            .expect("missing projector fails verification");
+        assert!(
+            matches!(err, CoreError::Model(ref message) if message.contains("projector file")),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn downloaded_qwen3_pair_routes_to_the_llama_cpp_backend_with_local_paths() {
+        use std::io::{Read, Write};
+
+        let work =
+            athanscribe_core::TempWorkDir::new("athanscribe-cmd-hf-qwen3").expect("temp dir");
+        let db = Database::open(work.path().join("athanscribe.db")).expect("db");
+        let models_dir = work.path().join("models");
+        let main_bytes = b"downloaded qwen3 weights".to_vec();
+        let projector_bytes = b"downloaded mmproj".to_vec();
+        let model = athanscribe_core::register_hf_download_model(
+            &db,
+            &athanscribe_core::HfDownloadModelSpec {
+                repo_id: "owner/qwen3-asr-gguf".to_string(),
+                revision: "rev-qwen".to_string(),
+                name: "Repo Qwen3".to_string(),
+                backend: ModelBackend::Qwen3Asr,
+                files: vec![
+                    athanscribe_core::HfModelFile {
+                        path: "qwen3-Q4_K_M.gguf".to_string(),
+                        size_bytes: main_bytes.len() as u64,
+                        sha256: None,
+                        role: athanscribe_core::HfFileRole::Main,
+                        backend: None,
+                    },
+                    athanscribe_core::HfModelFile {
+                        path: "mmproj-f16.gguf".to_string(),
+                        size_bytes: projector_bytes.len() as u64,
+                        sha256: None,
+                        role: athanscribe_core::HfFileRole::Mmproj,
+                        backend: None,
+                    },
+                ],
+                extra_args: None,
+                language: None,
+            },
+            &models_dir,
+        )
+        .expect("register");
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind fake HF");
+        let addr = listener.local_addr().expect("addr");
+        let served = [
+            (
+                "/owner/qwen3-asr-gguf/resolve/rev-qwen/qwen3-Q4_K_M.gguf".to_string(),
+                main_bytes.clone(),
+            ),
+            (
+                "/owner/qwen3-asr-gguf/resolve/rev-qwen/mmproj-f16.gguf".to_string(),
+                projector_bytes.clone(),
+            ),
+        ];
+        let server = std::thread::spawn(move || {
+            for _ in 0..served.len() {
+                let Ok((mut socket, _)) = listener.accept() else {
+                    break;
+                };
+                let mut request = [0u8; 4096];
+                let read = socket.read(&mut request).unwrap_or(0);
+                let text = String::from_utf8_lossy(&request[..read]).to_string();
+                let path = text
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/")
+                    .to_string();
+                let response = match served.iter().find(|(name, _)| *name == path) {
+                    Some((_, bytes)) => {
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            bytes.len()
+                        );
+                        let mut response = header.into_bytes();
+                        response.extend_from_slice(bytes);
+                        response
+                    }
+                    None => {
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_vec()
+                    }
+                };
+                let _ = socket.write_all(&response);
+                let _ = socket.flush();
+            }
+        });
+        let base_url = format!("http://127.0.0.1:{}", addr.port());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let stored = runtime
+            .block_on(athanscribe_core::download_hf_download_model_at(
+                &db,
+                &model.id,
+                &models_dir,
+                &base_url,
+                None,
+                None,
+                None,
+            ))
+            .expect("download qwen3 pair");
+        server.join().expect("fake HF server");
+
+        let model_dir = athanscribe_core::model_install_dir(&models_dir, &model.id);
+        let main_path = model_dir.join("qwen3-Q4_K_M.gguf");
+        let projector_path = model_dir.join("mmproj-f16.gguf");
+        assert!(stored.installed);
+        assert_eq!(
+            stored.model_path.as_deref(),
+            Some(main_path.to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            stored.projector_path.as_deref(),
+            Some(projector_path.to_string_lossy().as_ref())
+        );
+        assert_eq!(std::fs::read(&main_path).expect("main"), main_bytes);
+        assert_eq!(
+            std::fs::read(&projector_path).expect("projector"),
+            projector_bytes
+        );
+
+        assert_eq!(model_runtime_kind(&stored), ModelRuntimeKind::LlamaCpp);
+        let transcriber = runtime
+            .block_on(build_transcriber(
+                &db,
+                Some(&stored.id),
+                Path::new("/unused/sidecar.py"),
+            ))
+            .expect("build downloaded qwen3 transcriber");
+        assert_eq!(transcriber.name(), "qwen3-asr-llama-server");
+    }
+
+    #[test]
+    fn not_installed_hf_download_model_fails_with_not_installed_yet() {
+        let work = athanscribe_core::TempWorkDir::new("athanscribe-cmd-hf-not-installed")
+            .expect("temp dir");
+        let db = Database::open(work.path().join("athanscribe.db")).expect("db");
+        let models_dir = work.path().join("models");
+        let model = athanscribe_core::register_hf_download_model(
+            &db,
+            &athanscribe_core::HfDownloadModelSpec {
+                repo_id: "owner/repo".to_string(),
+                revision: "rev".to_string(),
+                name: "Repo model".to_string(),
+                backend: ModelBackend::Gguf,
+                files: vec![athanscribe_core::HfModelFile {
+                    path: "model-Q4_K_M.gguf".to_string(),
+                    size_bytes: 100,
+                    sha256: None,
+                    role: athanscribe_core::HfFileRole::Main,
+                    backend: None,
+                }],
+                extra_args: None,
+                language: None,
+            },
+            &models_dir,
+        )
+        .expect("register");
+        assert!(!model.installed);
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        let err = runtime
+            .block_on(build_transcriber(
+                &db,
+                Some(&model.id),
+                Path::new("/unused/sidecar.py"),
+            ))
+            .err()
+            .expect("not installed");
+        assert!(
+            matches!(err, CoreError::Model(ref message) if message.contains("not installed yet")),
+            "got {err:?}"
+        );
     }
 }

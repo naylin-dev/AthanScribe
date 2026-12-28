@@ -5,10 +5,15 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   AppInfo,
   AudioProbe,
+  BackendTools,
   CustomModelSpec,
   Encoding,
   ExportFormat,
   ExportOptions,
+  HfDownloadModelSpec,
+  HfModelUpdateOutcome,
+  HfModelUpdateState,
+  HfRepoInspection,
   JobProgressPayload,
   JobTranscript,
   ModelDownloadFinishedPayload,
@@ -24,6 +29,7 @@ import type {
 export const api = {
   appInfo: () => invoke<AppInfo>("app_info"),
   checkAudioTools: () => invoke<ToolPreflight>("check_audio_tools"),
+  checkBackendTools: () => invoke<BackendTools>("check_backend_tools"),
 
   // Jobs & pipeline
   listJobs: () => invoke<TranscriptionJob[]>("list_jobs"),
@@ -49,6 +55,15 @@ export const api = {
 
   // Models
   listModels: () => invoke<ModelMetadata[]>("list_models"),
+  inspectHfRepo: (repoId: string) =>
+    invoke<HfRepoInspection>("inspect_hf_repo", { repoId }),
+  registerHfDownloadModel: (spec: HfDownloadModelSpec) =>
+    invoke<ModelMetadata>("register_hf_download_model", { spec }),
+  checkModelUpdates: () => invoke<HfModelUpdateState[]>("check_model_updates"),
+  updateHfDownloadModel: (modelId: string) =>
+    invoke<HfModelUpdateOutcome>("update_hf_download_model", { modelId }),
+  repickHfDownloadModel: (modelId: string, spec: HfDownloadModelSpec) =>
+    invoke<HfModelUpdateOutcome>("repick_hf_download_model", { modelId, spec }),
   downloadModel: (modelId: string) => invoke<void>("download_model", { modelId }),
   cancelModelDownload: (modelId: string) => invoke<boolean>("cancel_model_download", { modelId }),
   registerCustomModel: (spec: CustomModelSpec) =>
@@ -129,6 +144,18 @@ export const api = {
       multiple: false,
       directory: true,
       title: "Choose a local model folder",
+    });
+    return Array.isArray(result) ? (result[0] ?? null) : (result ?? null);
+  },
+  pickProjectorFile: async (): Promise<string | null> => {
+    const result = await open({
+      multiple: false,
+      directory: false,
+      title: "Choose a projector file (mmproj GGUF)",
+      filters: [
+        { name: "GGUF projector", extensions: ["gguf"] },
+        { name: "All files", extensions: ["*"] },
+      ],
     });
     return Array.isArray(result) ? (result[0] ?? null) : (result ?? null);
   },

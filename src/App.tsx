@@ -11,12 +11,16 @@ import ModelsView from "./components/ModelsView";
 import Toast, { type ToastData } from "./components/Toast";
 import TranscriptEditor from "./components/TranscriptEditor";
 import { resolveStartOutcome } from "./jobStart";
+import { updateStatesById } from "./modelUpdates";
 import { formatToolNotice } from "./toolPreflight";
 import type {
   AppInfo,
   AudioProbe,
+  BackendTools,
   CustomModelSpec,
   DownloadProgress,
+  HfDownloadModelSpec,
+  HfModelUpdateState,
   JobTranscript,
   ModelActionResult,
   ModelMetadata,
@@ -122,12 +126,15 @@ function WorkspacePlaceholder({
 export default function App() {
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [audioTools, setAudioTools] = useState<ToolPreflight | null>(null);
+  const [backendTools, setBackendTools] = useState<BackendTools | null>(null);
   const [tab, setTab] = useState<Tab>("workspace");
   const [toast, setToast] = useState<ToastData | null>(null);
 
   const [jobs, setJobs] = useState<TranscriptionJob[]>([]);
   const [jobsLoading, setJobsLoading] = useState(false);
   const [models, setModels] = useState<ModelMetadata[]>([]);
+  const [modelUpdates, setModelUpdates] = useState<Record<string, HfModelUpdateState>>({});
+  const updateCheckSeqRef = useRef(0);
 
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [transcript, setTranscript] = useState<JobTranscript | null>(null);
@@ -141,6 +148,7 @@ export default function App() {
 
   const [downloadProgress, setDownloadProgress] = useState<Record<string, DownloadProgress>>({});
   const [downloading, setDownloading] = useState<Record<string, boolean>>({});
+  const [updatingModelId, setUpdatingModelId] = useState<string | null>(null);
 
   const [audioPath, setAudioPath] = useState<string | null>(null);
   const [audioProbe, setAudioProbe] = useState<AudioProbe | null>(null);
@@ -185,6 +193,18 @@ export default function App() {
     }
   }, [notify]);
 
+  const refreshModelUpdates = useCallback(async () => {
+    const requestId = ++updateCheckSeqRef.current;
+    try {
+      const states = updateStatesById(await api.checkModelUpdates());
+      if (updateCheckSeqRef.current === requestId) {
+        setModelUpdates(states);
+      }
+    } catch {
+      // Best-effort and silent when offline or the token is missing/rejected.
+    }
+  }, []);
+
   const openJob = useCallback(
     async (jobId: string) => {
       try {
@@ -227,9 +247,17 @@ export default function App() {
         // Preflight is a non-blocking notice; a failed check stays silent.
       }
     })();
+    void (async () => {
+      try {
+        setBackendTools(await api.checkBackendTools());
+      } catch {
+        // Backend tool hints are best-effort; a failed check stays silent.
+      }
+    })();
     void refreshJobs();
     void refreshModels();
-  }, [notify, refreshJobs, refreshModels]);
+    void refreshModelUpdates();
+  }, [notify, refreshJobs, refreshModels, refreshModelUpdates]);
 
   useEffect(() => {
     let active = true;
@@ -406,7 +434,8 @@ export default function App() {
 
   const handleRefreshModels = useCallback(() => {
     void refreshModels();
-  }, [refreshModels]);
+    void refreshModelUpdates();
+  }, [refreshModels, refreshModelUpdates]);
 
   const handleRegisterCustomModel = async (spec: CustomModelSpec): Promise<boolean> => {
     try {
@@ -420,7 +449,26 @@ export default function App() {
     }
   };
 
+  const handleRegisterHfDownloadModel = async (
+    spec: HfDownloadModelSpec,
+  ): Promise<boolean> => {
+    try {
+      const model = await api.registerHfDownloadModel(spec);
+      notify(
+        "success",
+        `${model.name} was added as Not installed.`,
+        "Hugging Face model added",
+      );
+      await refreshModels();
+      return true;
+    } catch (error) {
+      notify("error", errorMessage(error), "Could not add Hugging Face model");
+      return false;
+    }
+  };
+
   const handleRemoveCustomModel = async (modelId: string): Promise<ModelActionResult> => {
+    const target = models.find((model) => model.id === modelId);
     try {
       const removed = await api.removeCustomModel(modelId);
       if (!removed) {
@@ -430,7 +478,9 @@ export default function App() {
       }
       notify(
         "success",
-        "The registration was removed; local files were not changed.",
+        target?.source_kind === "hf_download"
+          ? "The registration and downloaded files were removed."
+          : "The registration was removed; local files were not changed.",
         "Custom model removed",
       );
       await refreshModels();
@@ -542,6 +592,7 @@ export default function App() {
             onClick={() => {
               setTab("models");
               void refreshModels();
+              void refreshModelUpdates();
             }}
           >
             <Icon name="cube" size={16} />
@@ -574,6 +625,7 @@ export default function App() {
                 probing={probing}
                 models={models}
                 modelChoice={modelChoice}
+                backendTools={backendTools}
                 starting={starting}
                 locked={running}
                 onPick={() => void handlePickAudio()}
@@ -628,13 +680,18 @@ export default function App() {
           <div className="page">
             <ModelsView
               models={models}
+              updates={modelUpdates}
               progress={downloadProgress}
               downloading={downloading}
               activeModelIds={activeModelIds}
+              backendTools={backendTools}
+              updatingModelId={updatingModelId}
+              onUpdatingChange={setUpdatingModelId}
               onDownload={(modelId) => void handleDownloadModel(modelId)}
               onCancel={(modelId) => void handleCancelDownload(modelId)}
               onRefresh={handleRefreshModels}
               onRegisterCustom={handleRegisterCustomModel}
+              onRegisterHfDownload={handleRegisterHfDownloadModel}
               onRemoveCustom={handleRemoveCustomModel}
               onUninstall={handleUninstallModel}
               notify={notify}

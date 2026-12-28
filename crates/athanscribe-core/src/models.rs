@@ -265,6 +265,8 @@ pub enum ModelBackend {
     Seamless,
     /// User-provided sidecar runtime implemented by a custom script.
     CustomSidecar,
+    /// Qwen3-ASR GGUF model with a multimodal projector, run by llama.cpp.
+    Qwen3Asr,
 }
 
 impl ModelBackend {
@@ -275,6 +277,7 @@ impl ModelBackend {
             ModelBackend::Onnx => "onnx",
             ModelBackend::Seamless => "seamless",
             ModelBackend::CustomSidecar => "custom_sidecar",
+            ModelBackend::Qwen3Asr => "qwen3_asr",
         }
     }
 }
@@ -294,6 +297,7 @@ impl FromStr for ModelBackend {
             "onnx" => Ok(ModelBackend::Onnx),
             "seamless" | "python_sidecar" | "python-sidecar" => Ok(ModelBackend::Seamless),
             "custom_sidecar" | "custom-sidecar" => Ok(ModelBackend::CustomSidecar),
+            "qwen3_asr" | "qwen3-asr" => Ok(ModelBackend::Qwen3Asr),
             other => Err(CoreError::InvalidConfig(format!(
                 "unknown model backend `{other}`"
             ))),
@@ -314,6 +318,8 @@ pub enum ModelSourceKind {
     LocalDir,
     /// User-registered Hugging Face repository id (resolved by the runtime).
     HfRepo,
+    /// Hugging Face repository files downloaded into app-owned storage.
+    HfDownload,
 }
 
 impl ModelSourceKind {
@@ -324,6 +330,7 @@ impl ModelSourceKind {
             ModelSourceKind::LocalFile => "local_file",
             ModelSourceKind::LocalDir => "local_dir",
             ModelSourceKind::HfRepo => "hf_repo",
+            ModelSourceKind::HfDownload => "hf_download",
         }
     }
 }
@@ -343,11 +350,43 @@ impl FromStr for ModelSourceKind {
             "local_file" | "local-file" => Ok(ModelSourceKind::LocalFile),
             "local_dir" | "local-dir" => Ok(ModelSourceKind::LocalDir),
             "hf_repo" | "hf-repo" => Ok(ModelSourceKind::HfRepo),
+            "hf_download" | "hf-download" => Ok(ModelSourceKind::HfDownload),
             other => Err(CoreError::InvalidConfig(format!(
                 "unknown model source kind `{other}`"
             ))),
         }
     }
+}
+
+/// Role of a file from a Hugging Face repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HfFileRole {
+    /// Primary model weights file.
+    Main,
+    /// Multimodal projector file paired with Qwen3-ASR weights.
+    Mmproj,
+    /// Vocabulary file paired with an ONNX CTC model.
+    Vocab,
+    /// Any other repository file shown in the browser list.
+    Other,
+}
+
+/// One file selected from a Hugging Face repository, pinned to a revision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HfModelFile {
+    /// Repository-relative path (also used inside the app-owned model folder).
+    pub path: String,
+    /// File size in bytes as reported by the repository API.
+    pub size_bytes: u64,
+    /// LFS SHA-256 digest when upstream publishes one.
+    #[serde(default)]
+    pub sha256: Option<String>,
+    /// Role of this file in the model.
+    pub role: HfFileRole,
+    /// Backend this file is compatible with, when known from inspection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<ModelBackend>,
 }
 
 /// Metadata describing a local speech-recognition model.
@@ -363,6 +402,9 @@ pub struct ModelMetadata {
     pub model_path: Option<String>,
     /// Optional vocabulary/tokenizer file (for example `vocab.json`).
     pub vocab_path: Option<String>,
+    /// Optional multimodal projector file (mmproj GGUF) for Qwen3-ASR models.
+    #[serde(default)]
+    pub projector_path: Option<String>,
     /// Optional extra arguments forwarded to the sidecar runtime.
     pub extra_args: Option<String>,
     pub description: Option<String>,
@@ -377,6 +419,15 @@ pub struct ModelMetadata {
     /// Whether the model is downloaded/registered and ready to run.
     pub installed: bool,
     pub created_at: i64,
+    /// Hugging Face repo id for `HfDownload` models.
+    #[serde(default)]
+    pub hf_repo: Option<String>,
+    /// Pinned revision sha for `HfDownload` models.
+    #[serde(default)]
+    pub hf_revision: Option<String>,
+    /// Files selected for an `HfDownload` model, pinned to `hf_revision`.
+    #[serde(default)]
+    pub hf_files: Vec<HfModelFile>,
 }
 
 impl ModelMetadata {
@@ -390,6 +441,7 @@ impl ModelMetadata {
             source_kind: ModelSourceKind::Catalog,
             model_path: None,
             vocab_path: None,
+            projector_path: None,
             extra_args: None,
             description: None,
             backend: None,
@@ -398,6 +450,9 @@ impl ModelMetadata {
             sha256: None,
             installed: false,
             created_at: now_ms(),
+            hf_repo: None,
+            hf_revision: None,
+            hf_files: Vec::new(),
         }
     }
 }

@@ -12,9 +12,21 @@ export type JobStatus =
 
 export type RunStatus = "pending" | "running" | "completed" | "failed" | "cancelled";
 
-export type ModelBackend = "gguf" | "onnx" | "seamless" | "custom_sidecar";
+export type ModelBackend =
+  | "gguf"
+  | "onnx"
+  | "seamless"
+  | "custom_sidecar"
+  | "qwen3_asr";
 
-export type ModelSourceKind = "catalog" | "local_file" | "local_dir" | "hf_repo";
+export type ModelSourceKind =
+  | "catalog"
+  | "local_file"
+  | "local_dir"
+  | "hf_repo"
+  | "hf_download";
+
+export type HfFileRole = "main" | "mmproj" | "vocab" | "other";
 
 export type Encoding = "unicode" | "zawgyi";
 
@@ -38,6 +50,11 @@ export interface ToolPreflight {
   missing: string[];
   message: string | null;
   guidance: string;
+}
+
+export interface BackendTools {
+  whisper_cli: boolean;
+  llama_server: boolean;
 }
 
 export interface TranscriptionJob {
@@ -82,6 +99,7 @@ export interface ModelMetadata {
   source_kind: ModelSourceKind;
   model_path: string | null;
   vocab_path: string | null;
+  projector_path: string | null;
   extra_args: string | null;
   description: string | null;
   backend: ModelBackend | null;
@@ -90,6 +108,70 @@ export interface ModelMetadata {
   sha256: string | null;
   installed: boolean;
   created_at: number;
+  hf_repo: string | null;
+  hf_revision: string | null;
+  hf_files: HfModelFile[];
+}
+
+export interface HfModelFile {
+  path: string;
+  size_bytes: number;
+  sha256: string | null;
+  role: HfFileRole;
+  backend?: ModelBackend | null;
+}
+
+export interface HfRepoFile {
+  path: string;
+  size_bytes: number;
+  sha256: string | null;
+  role: HfFileRole;
+  backend: ModelBackend | null;
+  enabled: boolean;
+  disabled_reason: string | null;
+}
+
+export interface HfRepoSuggestions {
+  name: string;
+  language: string;
+  backend: ModelBackend | null;
+  main_file: string | null;
+  mmproj_file: string | null;
+  vocab_file: string | null;
+  reason: string | null;
+}
+
+export interface HfRepoInspection {
+  repo_id: string;
+  revision_sha: string;
+  files: HfRepoFile[];
+  suggestions: HfRepoSuggestions;
+}
+
+export interface HfDownloadModelSpec {
+  repo_id: string;
+  revision: string;
+  name: string;
+  backend: ModelBackend;
+  files: HfModelFile[];
+  extra_args?: string | null;
+  language?: string | null;
+}
+
+export interface HfModelUpdateState {
+  model_id: string;
+  pinned_revision: string;
+  latest_sha: string;
+  update_available: boolean;
+}
+
+export interface HfModelUpdateOutcome {
+  needs_repick: boolean;
+  model_id: string;
+  repo_id: string;
+  latest_sha: string;
+  missing_files: string[];
+  model: ModelMetadata | null;
 }
 
 export interface CustomModelSpec {
@@ -98,6 +180,7 @@ export interface CustomModelSpec {
   source_kind: ModelSourceKind;
   model_path: string;
   vocab_path?: string | null;
+  projector_path?: string | null;
   extra_args?: string | null;
   language?: string | null;
 }

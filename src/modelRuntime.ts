@@ -3,15 +3,17 @@
  *
  * Mirrors `native_onnx_vocab` from `build_transcriber` (`src-tauri/src/commands.rs`),
  * whose unit test pins the same shapes:
- * a local ONNX model (anything except a Hugging Face repo id) with a non-empty
- * `vocab_path` runs natively in-process through the ONNX CTC runner; every
- * other model — including a Hugging Face ONNX repo that does have a vocab file
- * — runs through the Python sidecar. Models and the Transcribe engine hint
- * both use these helpers so their labels cannot diverge again.
+ * an ONNX model with a non-empty `vocab_path` runs natively in-process through
+ * the ONNX CTC runner for every source kind except the legacy `hf_repo` kind
+ * (which is resolved by the Python sidecar); `qwen3_asr` models run locally
+ * through llama.cpp (`llama-server`); every other model runs through the Python
+ * sidecar. Models and the Transcribe engine hint both use these helpers so
+ * their labels cannot diverge again.
  */
-import type { ModelMetadata } from "./types";
+import { backendToolHint } from "./backendTools";
+import type { BackendTools, ModelMetadata, ModelSourceKind } from "./types";
 
-export type ModelRuntime = "mock" | "native-onnx-ctc" | "python-sidecar";
+export type ModelRuntime = "mock" | "native-onnx-ctc" | "llama-cpp" | "python-sidecar";
 
 type RuntimeModel = Pick<ModelMetadata, "backend" | "source_kind" | "vocab_path">;
 
@@ -23,10 +25,38 @@ function hasVocabFile(model: RuntimeModel): boolean {
 /** How `model` will actually execute at transcription time. */
 export function modelRuntime(model: RuntimeModel | null): ModelRuntime {
   if (!model) return "mock";
+  if (model.backend === "qwen3_asr") {
+    return "llama-cpp";
+  }
   if (model.backend === "onnx" && model.source_kind !== "hf_repo" && hasVocabFile(model)) {
     return "native-onnx-ctc";
   }
   return "python-sidecar";
+}
+
+/** Source chip shown on model cards in the Models tab. */
+export function modelSourceLabel(kind: ModelSourceKind): string {
+  switch (kind) {
+    case "catalog":
+      return "Catalog";
+    case "local_file":
+      return "Local file";
+    case "local_dir":
+      return "Local folder";
+    case "hf_repo":
+      return "Hugging Face repo (legacy)";
+    case "hf_download":
+      return "Hugging Face download";
+  }
+}
+
+/**
+ * Models offered by the Transcribe engine selector: installed models plus
+ * added Hugging Face downloads, which stay selectable while Not installed so
+ * starting a job reports the existing "not installed yet" message.
+ */
+export function selectableEngineModels(models: ReadonlyArray<ModelMetadata>): ModelMetadata[] {
+  return models.filter((model) => model.installed || model.source_kind === "hf_download");
 }
 
 /** Short runtime chip shown on model cards in the Models tab. */
@@ -49,18 +79,33 @@ export function modelRuntimeLabel(model: RuntimeModel | null): string {
       return "Seamless · Python sidecar";
     case "custom_sidecar":
       return "Custom sidecar";
+    case "qwen3_asr":
+      return "Qwen3-ASR GGUF · llama.cpp (no Python)";
     default:
       return "Unknown backend";
   }
 }
 
 /** One-line hint under the Transcribe engine selector. */
-export function engineHint(modelChoice: string, models: ReadonlyArray<ModelMetadata>): string {
+export function engineHint(
+  modelChoice: string,
+  models: ReadonlyArray<ModelMetadata>,
+  tools: BackendTools | null = null,
+): string {
   if (modelChoice === "mock") {
     return "Deterministic offline sample output — no model weights or runtime needed.";
   }
   const model = models.find((item) => item.id === modelChoice);
   if (!model) return "";
+  const hint = runtimeHint(model);
+  const toolHint = backendToolHint(model, tools);
+  return toolHint ? `${hint} ${toolHint}` : hint;
+}
+
+function runtimeHint(model: ModelMetadata): string {
+  if (modelRuntime(model) === "llama-cpp") {
+    return "Runs locally through llama.cpp `llama-server` with its projector — no Python needed.";
+  }
   if (modelRuntime(model) === "native-onnx-ctc") {
     return "Native ONNX CTC runner with vocab.json — runs locally without Python.";
   }

@@ -23,7 +23,9 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use crate::asr::{
-    ChunkTranscription, TranscribedSegment, Transcriber, TranscriptionRequest, wait_for_cancel,
+    ChunkTranscription, Interruptible, TranscribedSegment, Transcriber, TranscriptionRequest,
+    parse_timeout_override, run_interruptible, stderr_detail, terminate_child, wait_for_cancel,
+    wait_for_timeout,
 };
 use crate::audio::CancelToken;
 use crate::error::{CoreError, Result};
@@ -37,17 +39,6 @@ pub const SIDECAR_TIMEOUT_ENV: &str = "ATHANSCRIBE_SIDECAR_TIMEOUT_SECS";
 
 /// Default per-chunk sidecar timeout used when none is configured.
 pub const DEFAULT_SIDECAR_TIMEOUT: Duration = Duration::from_secs(600);
-
-/// Parse a timeout override in whole seconds (`None` when absent, zero or not
-/// a number).
-fn parse_timeout_override(value: Option<&str>) -> Option<Duration> {
-    let secs = value?.trim().parse::<u64>().ok()?;
-    if secs == 0 {
-        None
-    } else {
-        Some(Duration::from_secs(secs))
-    }
-}
 
 /// Per-chunk timeout from [`SIDECAR_TIMEOUT_ENV`], else [`DEFAULT_SIDECAR_TIMEOUT`].
 fn default_sidecar_timeout() -> Duration {
@@ -99,6 +90,7 @@ impl Transcriber for LocalModelRunner {
             ModelBackend::Onnx => "local-onnx-runner",
             ModelBackend::Seamless => "local-seamless-runner",
             ModelBackend::CustomSidecar => "local-custom-sidecar-runner",
+            ModelBackend::Qwen3Asr => "local-qwen3-asr-runner",
         }
     }
 
@@ -358,35 +350,6 @@ enum WaitOutcome {
     TimedOut,
 }
 
-/// How awaiting a sidecar step ended before it produced its result.
-enum Interruptible<T> {
-    Done(T),
-    Cancelled,
-    TimedOut,
-}
-
-/// Await `future` until it completes, cancellation is requested, or the
-/// timeout elapses.
-async fn run_interruptible<F: std::future::Future>(
-    future: F,
-    cancel: Option<&CancelToken>,
-    timeout: Option<Duration>,
-) -> Interruptible<F::Output> {
-    tokio::pin!(future);
-    tokio::select! {
-        biased;
-        _ = wait_for_cancel(cancel) => Interruptible::Cancelled,
-        _ = wait_for_timeout(timeout) => Interruptible::TimedOut,
-        output = &mut future => Interruptible::Done(output),
-    }
-}
-
-/// Kill the child and reap it so no zombie process is left behind.
-async fn terminate_child(child: &mut tokio::process::Child) {
-    let _ = child.start_kill();
-    let _ = child.wait().await;
-}
-
 /// Read a child pipe to EOF; returns empty bytes for a missing pipe or a
 /// cancelled/aborted reader.
 async fn read_pipe<R: tokio::io::AsyncRead + Unpin>(pipe: Option<R>) -> Vec<u8> {
@@ -396,13 +359,6 @@ async fn read_pipe<R: tokio::io::AsyncRead + Unpin>(pipe: Option<R>) -> Vec<u8> 
         let _ = pipe.read_to_end(&mut buffer).await;
     }
     buffer
-}
-
-async fn wait_for_timeout(timeout: Option<Duration>) {
-    match timeout {
-        Some(timeout) => tokio::time::sleep(timeout).await,
-        None => std::future::pending::<()>().await,
-    }
 }
 
 fn spawn_error(program: &str, err: std::io::Error) -> CoreError {
@@ -839,20 +795,6 @@ impl PythonSidecarTranscriber {
                 request.chunk_index
             ))
         })
-    }
-}
-
-/// Stderr captured so far from a sidecar worker, trimmed for error messages.
-fn stderr_detail(stderr: &Arc<Mutex<Vec<u8>>>) -> String {
-    let bytes = match stderr.lock() {
-        Ok(guard) => guard.clone(),
-        Err(poisoned) => poisoned.into_inner().clone(),
-    };
-    let text = String::from_utf8_lossy(&bytes).trim().to_string();
-    if text.is_empty() {
-        "no error output".to_string()
-    } else {
-        text
     }
 }
 

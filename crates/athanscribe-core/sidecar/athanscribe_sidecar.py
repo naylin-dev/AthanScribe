@@ -386,7 +386,8 @@ def load_onnx_whisper(args):
 
 
 def load_gguf(args):
-    binary = os.environ.get("ATHANSCRIBE_WHISPER_CLI") or shutil.which("whisper-cli")
+    override = (os.environ.get("ATHANSCRIBE_WHISPER_CLI") or "").strip()
+    binary = override or shutil.which("whisper-cli")
     if not binary:
         fail(
             "GGUF backend needs `whisper-cli` from whisper.cpp on PATH "

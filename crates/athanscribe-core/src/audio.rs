@@ -414,7 +414,7 @@ pub fn tool_search_dirs() -> Vec<PathBuf> {
 }
 
 /// Whether `path` is an executable file.
-fn is_executable_file(path: &Path) -> bool {
+pub(crate) fn is_executable_file(path: &Path) -> bool {
     let Ok(metadata) = std::fs::metadata(path) else {
         return false;
     };
@@ -433,7 +433,7 @@ fn is_executable_file(path: &Path) -> bool {
 }
 
 /// Look for `tool` in `dirs` without executing anything.
-fn find_tool_in(tool: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+pub(crate) fn find_tool_in(tool: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     let mut names = vec![tool.to_string()];
     if cfg!(windows) {
         names.insert(0, format!("{tool}.exe"));

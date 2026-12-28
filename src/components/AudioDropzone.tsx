@@ -1,6 +1,6 @@
 import { basename, formatTimestamp } from "../api";
-import { engineHint } from "../modelRuntime";
-import type { AudioProbe, ModelMetadata } from "../types";
+import { engineHint, selectableEngineModels } from "../modelRuntime";
+import type { AudioProbe, BackendTools, ModelMetadata } from "../types";
 import Icon from "./Icon";
 
 interface Props {
@@ -9,6 +9,7 @@ interface Props {
   probing: boolean;
   models: ModelMetadata[];
   modelChoice: string;
+  backendTools: BackendTools | null;
   starting: boolean;
   locked: boolean;
   onPick: () => void;
@@ -44,6 +45,7 @@ export default function AudioDropzone({
   probing,
   models,
   modelChoice,
+  backendTools,
   starting,
   locked,
   onPick,
@@ -52,6 +54,7 @@ export default function AudioDropzone({
   onStart,
 }: Props) {
   const installedModels = models.filter((model) => model.installed);
+  const selectableModels = selectableEngineModels(models);
 
   return (
     <>
@@ -127,19 +130,23 @@ export default function AudioDropzone({
         <div className="section-head">
           <h2>Transcription engine</h2>
         </div>
-        <label className="field">
-          <span className="field-label">Installed model or test runner</span>
+        <div className="field">
+          <label className="field-label" htmlFor="engine-model-select">
+            Installed model or test runner
+          </label>
           <div className="select-wrap">
             <select
+              id="engine-model-select"
               value={modelChoice}
               onChange={(event) => onModelChoice(event.target.value)}
               disabled={locked || starting}
             >
               <option value="mock">MockTranscriber (offline test output)</option>
-              {installedModels.map((model) => (
+              {selectableModels.map((model) => (
                 <option key={model.id} value={model.id}>
                   {model.name}
                   {model.source_kind !== "catalog" ? " (custom)" : ""}
+                  {!model.installed ? " — not installed" : ""}
                 </option>
               ))}
             </select>
@@ -147,8 +154,8 @@ export default function AudioDropzone({
               <Icon name="chevronDown" size={14} />
             </span>
           </div>
-        </label>
-        <p className="field-hint">{engineHint(modelChoice, models)}</p>
+        </div>
+        <p className="field-hint">{engineHint(modelChoice, models, backendTools)}</p>
         {installedModels.length === 0 && (
           <p className="field-hint">
             No local models installed yet — download one in the <strong>Models</strong> tab, or
