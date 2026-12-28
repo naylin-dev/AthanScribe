@@ -49,7 +49,7 @@ pub use models_manager::{
     verify_installed_model,
 };
 pub use myanmar::{
-    CleanupOptions, Encoding, clean_text, convert_text, detect_encoding, is_zawgyi,
+    CleanupOptions, Encoding, clean_text, convert_text, convert_texts, detect_encoding, is_zawgyi,
     unicode_to_zawgyi, zawgyi_to_unicode,
 };
 pub use pipeline::{

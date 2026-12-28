@@ -40,6 +40,8 @@ export const api = {
   // Myanmar helpers
   convertMyanmarText: (text: string, encoding: Encoding) =>
     invoke<string>("convert_myanmar_text", { text, encoding }),
+  convertMyanmarTexts: (texts: string[], encoding: Encoding) =>
+    invoke<string[]>("convert_myanmar_texts", { texts, encoding }),
   detectMyanmarEncoding: (text: string) =>
     invoke<Encoding>("detect_myanmar_encoding", { text }),
 

@@ -1,6 +1,11 @@
 import { useEffect, useState } from "react";
 
 import { api, basename, errorMessage, formatTimestamp } from "../api";
+import {
+  basePreviewText,
+  mapConvertedTexts,
+  previewConversionKey,
+} from "../previewConversion";
 import type { Encoding, JobTranscript, TranscriptSegment } from "../types";
 import Icon from "./Icon";
 import type { ToastData } from "./Toast";
@@ -240,6 +245,9 @@ export default function TranscriptEditor({
   const [showRaw, setShowRaw] = useState(false);
   const [zawgyiText, setZawgyiText] = useState<Record<number, string>>({});
   const segments = transcript.segments;
+  // Stable key of the displayed base texts; a speaker-only edit leaves it
+  // unchanged so the Zawgyi preview is not reconverted for nothing.
+  const conversionKey = previewConversionKey(segments, showRaw);
 
   useEffect(() => {
     let cancelled = false;
@@ -247,25 +255,26 @@ export default function TranscriptEditor({
       setZawgyiText({});
       return;
     }
+    // `conversionKey` captures the current ids and base texts; every change
+    // that should trigger a reconversion changes the key.
+    const ids = segments.map((segment) => segment.id);
+    const texts = segments.map((segment) => basePreviewText(segment, showRaw));
     const run = async () => {
-      const entries: [number, string][] = [];
-      for (const segment of segments) {
-        const base = showRaw ? segment.raw_text : segment.edited_text ?? segment.raw_text;
-        try {
-          entries.push([segment.id, await api.convertMyanmarText(base, "zawgyi")]);
-        } catch {
-          entries.push([segment.id, base]);
+      try {
+        const converted = await api.convertMyanmarTexts(texts, "zawgyi");
+        if (!cancelled) {
+          setZawgyiText(mapConvertedTexts(ids, converted));
         }
-      }
-      if (!cancelled) {
-        setZawgyiText(Object.fromEntries(entries));
+      } catch {
+        // Conversion failed: an empty map makes every row show its base text.
+        if (!cancelled) setZawgyiText({});
       }
     };
     void run();
     return () => {
       cancelled = true;
     };
-  }, [encoding, showRaw, segments]);
+  }, [encoding, conversionKey]);
 
   const runId = transcript.run_id;
   const activeRun = transcript.runs.find((run) => run.id === runId);
@@ -339,7 +348,7 @@ export default function TranscriptEditor({
       ) : (
         <ul className="segment-list">
           {segments.map((segment) => {
-            const base = showRaw ? segment.raw_text : segment.edited_text ?? segment.raw_text;
+            const base = basePreviewText(segment, showRaw);
             const viewedText = encoding === "zawgyi" ? (zawgyiText[segment.id] ?? base) : base;
             return (
               <SegmentRow

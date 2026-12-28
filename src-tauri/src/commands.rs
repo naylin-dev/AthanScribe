@@ -7,7 +7,7 @@ use athanscribe_core::{
     ExportMetadata, ExportOptions, JobStatus, MockTranscriber, ModelBackend, ModelMetadata,
     ModelSourceKind, OnnxCtcTranscriber, PipelineConfig, PipelineStage, ProgressEvent, ProgressSink,
     PythonSidecarTranscriber, RunStatus, Transcriber, TranscriptSegment, TranscriptionJob,
-    TranscriptionRun, cleanup_job_work_dir, convert_text, detect_encoding, directory_size_bytes,
+    TranscriptionRun, cleanup_job_work_dir, convert_text, convert_texts, detect_encoding, directory_size_bytes,
     download_and_install,
     export_to_file, find_model, model_install_dir, now_ms, parse_extra_args, probe_audio,
     register_custom_model as register_custom_model_core,
@@ -425,6 +425,14 @@ pub fn update_segment_speaker(
 pub fn convert_myanmar_text(text: String, encoding: String) -> Result<String, String> {
     let encoding: Encoding = encoding.parse().map_err(|err: CoreError| err.to_string())?;
     Ok(convert_text(&text, encoding))
+}
+
+/// Convert an ordered list of texts in one IPC call (for the transcript
+/// preview toggle); results come back in the same order.
+#[tauri::command]
+pub fn convert_myanmar_texts(texts: Vec<String>, encoding: String) -> Result<Vec<String>, String> {
+    let encoding: Encoding = encoding.parse().map_err(|err: CoreError| err.to_string())?;
+    Ok(convert_texts(&texts, encoding))
 }
 
 #[tauri::command]

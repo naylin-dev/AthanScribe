@@ -27,6 +27,7 @@ pub fn run() {
             commands::update_segment_text,
             commands::update_segment_speaker,
             commands::convert_myanmar_text,
+            commands::convert_myanmar_texts,
             commands::detect_myanmar_encoding,
             commands::list_models,
             commands::register_custom_model,

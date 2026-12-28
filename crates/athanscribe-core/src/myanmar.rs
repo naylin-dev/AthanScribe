@@ -361,6 +361,17 @@ pub fn convert_text(text: &str, encoding: Encoding) -> String {
     }
 }
 
+/// Convert an ordered list of texts with [`convert_text`], preserving order.
+///
+/// Zawgyi remains a preview/export rendering only; stored text stays
+/// canonical Myanmar Unicode.
+pub fn convert_texts(texts: &[String], encoding: Encoding) -> Vec<String> {
+    texts
+        .iter()
+        .map(|text| convert_text(text, encoding))
+        .collect()
+}
+
 /// Options for [`clean_text`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CleanupOptions {
@@ -544,6 +555,35 @@ mod tests {
         let text = "မင်္ဂလာပါ";
         assert_eq!(convert_text(text, Encoding::Unicode), "မင်္ဂလာပါ");
         assert_eq!(convert_text(text, Encoding::Zawgyi), "မဂၤလာပါ");
+    }
+
+    #[test]
+    fn bulk_conversion_matches_single_conversion_in_order() {
+        let texts = vec![
+            "မင်္ဂလာပါ".to_string(),
+            "AthanScribe မှ ကြိုဆိုပါတယ်".to_string(),
+            String::new(),
+            "အသံဖိုင်ကို အပိုင်းများခွဲ၍".to_string(),
+            "AthanScribe".to_string(),
+        ];
+        for encoding in [Encoding::Unicode, Encoding::Zawgyi] {
+            let bulk = convert_texts(&texts, encoding);
+            let single: Vec<String> = texts
+                .iter()
+                .map(|text| convert_text(text, encoding))
+                .collect();
+            assert_eq!(bulk, single, "bulk != single for {encoding}");
+            assert_eq!(bulk.len(), texts.len());
+            for (index, original) in texts.iter().enumerate() {
+                assert_eq!(bulk[index], convert_text(original, encoding));
+            }
+        }
+        // Zawgyi really converts Burmese while leaving ASCII and order intact.
+        let zawgyi = convert_texts(&texts, Encoding::Zawgyi);
+        assert_ne!(zawgyi[0], texts[0]);
+        assert_eq!(zawgyi[1], convert_text(&texts[1], Encoding::Zawgyi));
+        assert_eq!(zawgyi[2], "");
+        assert_eq!(zawgyi[4], "AthanScribe");
     }
 
     #[test]
