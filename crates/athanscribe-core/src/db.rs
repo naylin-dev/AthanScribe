@@ -63,7 +63,8 @@ CREATE TABLE IF NOT EXISTS models (
     extra_args  TEXT,
     hf_repo     TEXT,
     hf_revision TEXT,
-    hf_files    TEXT
+    hf_files    TEXT,
+    projector_path TEXT
 );
 
 CREATE TABLE IF NOT EXISTS runs (
@@ -184,6 +185,7 @@ impl Database {
         self.ensure_column("models", "hf_repo", "TEXT")?;
         self.ensure_column("models", "hf_revision", "TEXT")?;
         self.ensure_column("models", "hf_files", "TEXT")?;
+        self.ensure_column("models", "projector_path", "TEXT")?;
         // Migrate legacy rows created before BYO-model support landed.
         self.conn.execute_batch(
             "UPDATE models SET model_path = path
@@ -819,9 +821,9 @@ pub(crate) fn save_model_on(conn: &Connection, model: &ModelMetadata) -> Result<
         "INSERT INTO models
             (id, name, language, version, path, description, backend, license, size_bytes, sha256,
              installed, created_at, source_kind, model_path, vocab_path, extra_args,
-             hf_repo, hf_revision, hf_files)
+             hf_repo, hf_revision, hf_files, projector_path)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                 ?17, ?18, ?19)
+                 ?17, ?18, ?19, ?20)
          ON CONFLICT(id) DO UPDATE SET
             name = excluded.name,
             language = excluded.language,
@@ -839,7 +841,8 @@ pub(crate) fn save_model_on(conn: &Connection, model: &ModelMetadata) -> Result<
             extra_args = excluded.extra_args,
             hf_repo = excluded.hf_repo,
             hf_revision = excluded.hf_revision,
-            hf_files = excluded.hf_files",
+            hf_files = excluded.hf_files,
+            projector_path = excluded.projector_path",
         params![
             model.id,
             model.name,
@@ -860,6 +863,7 @@ pub(crate) fn save_model_on(conn: &Connection, model: &ModelMetadata) -> Result<
             model.hf_repo,
             model.hf_revision,
             hf_files_json,
+            model.projector_path,
         ],
     )?;
     Ok(())
@@ -871,7 +875,7 @@ pub(crate) fn get_model_on(conn: &Connection, id: &str) -> Result<ModelMetadata>
             "SELECT id, name, language, version, COALESCE(model_path, path),
                     source_kind, vocab_path, extra_args, description,
                     backend, license, size_bytes, sha256, installed, created_at,
-                    hf_repo, hf_revision, hf_files
+                    hf_repo, hf_revision, hf_files, projector_path
              FROM models WHERE id = ?1",
             params![id],
             row_to_model,
@@ -885,7 +889,7 @@ fn list_models_on(conn: &Connection) -> Result<Vec<ModelMetadata>> {
         "SELECT id, name, language, version, COALESCE(model_path, path),
                 source_kind, vocab_path, extra_args, description,
                 backend, license, size_bytes, sha256, installed, created_at,
-                hf_repo, hf_revision, hf_files
+                hf_repo, hf_revision, hf_files, projector_path
          FROM models ORDER BY created_at, id",
     )?;
     let rows = stmt.query_map([], row_to_model)?;
@@ -951,6 +955,7 @@ fn row_to_model(row: &Row<'_>) -> rusqlite::Result<ModelMetadata> {
         hf_repo: row.get(15)?,
         hf_revision: row.get(16)?,
         hf_files,
+        projector_path: row.get(18)?,
     })
 }
 
@@ -1642,7 +1647,7 @@ mod tests {
                 columns.push(name.expect("column"));
             }
         }
-        for expected in ["hf_repo", "hf_revision", "hf_files"] {
+        for expected in ["hf_repo", "hf_revision", "hf_files", "projector_path"] {
             assert!(columns.iter().any(|name| name == expected), "missing {expected}");
         }
 
@@ -1655,6 +1660,7 @@ mod tests {
         assert_eq!(legacy.hf_repo, None);
         assert_eq!(legacy.hf_revision, None);
         assert!(legacy.hf_files.is_empty());
+        assert_eq!(legacy.projector_path, None);
 
         let job = db.get_job("job-1").expect("job kept");
         assert_eq!(job.source_path, "/audio/a.wav");

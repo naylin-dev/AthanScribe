@@ -187,6 +187,9 @@ pub struct CustomModelSpec {
     /// Optional vocabulary file (`vocab.json`, …).
     #[serde(default)]
     pub vocab_path: Option<String>,
+    /// Optional multimodal projector file (mmproj GGUF) for Qwen3-ASR models.
+    #[serde(default)]
+    pub projector_path: Option<String>,
     /// Optional extra CLI arguments forwarded to the sidecar runtime.
     #[serde(default)]
     pub extra_args: Option<String>,
@@ -671,6 +674,7 @@ fn installed_metadata(
         source_kind: ModelSourceKind::Catalog,
         model_path: Some(primary_path.to_string_lossy().to_string()),
         vocab_path: vocab_path.map(|path| path.to_string_lossy().to_string()),
+        projector_path: None,
         extra_args: None,
         description: Some(entry.description.clone()),
         backend: Some(entry.backend),
@@ -1748,6 +1752,26 @@ pub async fn verify_installed_model(metadata: &ModelMetadata) -> Result<()> {
             ))
         })?;
 
+    if metadata.backend == Some(ModelBackend::Qwen3Asr) {
+        let projector = metadata
+            .projector_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .ok_or_else(|| {
+                CoreError::Model(format!(
+                    "model `{}` has no projector file recorded; register a projector (mmproj GGUF) for Qwen3-ASR",
+                    metadata.name
+                ))
+            })?;
+        if !Path::new(projector).is_file() {
+            return Err(CoreError::Model(format!(
+                "projector file for `{}` is missing at `{}`; re-register or restore the file",
+                metadata.name, projector
+            )));
+        }
+    }
+
     match metadata.source_kind {
         ModelSourceKind::HfRepo => {
             // Resolved by the runtime (Hugging Face Hub or local cache).
@@ -1888,6 +1912,47 @@ pub fn register_custom_model(db: &Database, spec: &CustomModelSpec) -> Result<Mo
             "vocabulary file not found at `{vocab}`"
         )));
     }
+    let projector_path = spec
+        .projector_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(str::to_string);
+    if spec.backend == ModelBackend::Qwen3Asr {
+        if spec.source_kind != ModelSourceKind::LocalFile {
+            return Err(CoreError::InvalidConfig(
+                "Qwen3-ASR models need a local main GGUF file and a projector GGUF file"
+                    .to_string(),
+            ));
+        }
+        if !model_path.to_ascii_lowercase().ends_with(".gguf") {
+            return Err(CoreError::InvalidConfig(
+                "a Qwen3-ASR model needs a .gguf main file".to_string(),
+            ));
+        }
+        let projector = projector_path.as_deref().ok_or_else(|| {
+            CoreError::InvalidConfig(
+                "Qwen3-ASR models need a projector GGUF file (mmproj)".to_string(),
+            )
+        })?;
+        if !projector.to_ascii_lowercase().ends_with(".gguf") {
+            return Err(CoreError::InvalidConfig(
+                "a Qwen3-ASR projector must be a .gguf file".to_string(),
+            ));
+        }
+        if !Path::new(projector).is_file() {
+            return Err(CoreError::Model(format!(
+                "projector file not found at `{projector}`"
+            )));
+        }
+    } else if let Some(projector) = projector_path.as_deref()
+        && spec.source_kind != ModelSourceKind::HfRepo
+        && !Path::new(projector).is_file()
+    {
+        return Err(CoreError::Model(format!(
+            "projector file not found at `{projector}`"
+        )));
+    }
 
     let extra_args = spec
         .extra_args
@@ -1912,6 +1977,7 @@ pub fn register_custom_model(db: &Database, spec: &CustomModelSpec) -> Result<Mo
         source_kind: spec.source_kind,
         model_path: Some(model_path.to_string()),
         vocab_path,
+        projector_path,
         extra_args,
         description: Some("User-registered local/hub model.".to_string()),
         backend: Some(spec.backend),
@@ -2034,7 +2100,7 @@ fn validate_hf_download_spec(spec: &HfDownloadModelSpec) -> Result<ValidatedHfSe
                 ));
             }
         }
-        ModelBackend::Seamless | ModelBackend::CustomSidecar => {
+        ModelBackend::Seamless | ModelBackend::CustomSidecar | ModelBackend::Qwen3Asr => {
             return Err(CoreError::InvalidConfig(
                 "Hugging Face downloads support the gguf (whisper.cpp) and onnx backends in this version"
                     .to_string(),
@@ -2101,6 +2167,7 @@ pub fn register_hf_download_model(
         source_kind: ModelSourceKind::HfDownload,
         model_path: Some(model_path.to_string_lossy().to_string()),
         vocab_path,
+        projector_path: None,
         extra_args: validated.extra_args,
         description: Some(format!(
             "Hugging Face repository `{}` pinned at revision {}.",
@@ -2946,6 +3013,7 @@ mod tests {
             source_kind: ModelSourceKind::LocalFile,
             model_path: model_file.to_string_lossy().to_string(),
             vocab_path: Some(vocab_file.to_string_lossy().to_string()),
+            projector_path: None,
             extra_args: Some("--beam 5".to_string()),
             language: None,
         };
@@ -2979,6 +3047,7 @@ mod tests {
             source_kind: ModelSourceKind::LocalDir,
             model_path: work.path().to_string_lossy().to_string(),
             vocab_path: None,
+            projector_path: None,
             extra_args: None,
             language: Some("my".to_string()),
         };
@@ -2993,6 +3062,7 @@ mod tests {
             source_kind: ModelSourceKind::HfRepo,
             model_path: "owner/my-model".to_string(),
             vocab_path: None,
+            projector_path: None,
             extra_args: Some("--mode hf".to_string()),
             language: None,
         };
@@ -3010,6 +3080,7 @@ mod tests {
             source_kind: ModelSourceKind::LocalFile,
             model_path: work.path().join("nope.onnx").to_string_lossy().to_string(),
             vocab_path: None,
+            projector_path: None,
             extra_args: None,
             language: None,
         };
@@ -3024,6 +3095,7 @@ mod tests {
             source_kind: ModelSourceKind::HfRepo,
             model_path: "noslash".to_string(),
             vocab_path: None,
+            projector_path: None,
             extra_args: None,
             language: None,
         };
@@ -3038,6 +3110,7 @@ mod tests {
             source_kind: ModelSourceKind::Catalog,
             model_path: "x".to_string(),
             vocab_path: None,
+            projector_path: None,
             extra_args: None,
             language: None,
         };
@@ -3052,6 +3125,7 @@ mod tests {
             source_kind: ModelSourceKind::HfRepo,
             model_path: "owner/model".to_string(),
             vocab_path: None,
+            projector_path: None,
             extra_args: None,
             language: None,
         };
@@ -3066,6 +3140,7 @@ mod tests {
             source_kind: ModelSourceKind::LocalFile,
             model_path: model_file.to_string_lossy().to_string(),
             vocab_path: Some(work.path().join("missing-vocab.json").to_string_lossy().to_string()),
+            projector_path: None,
             extra_args: None,
             language: None,
         };
@@ -3266,6 +3341,7 @@ mod tests {
                 source_kind: ModelSourceKind::LocalFile,
                 model_path: local_file.to_string_lossy().to_string(),
                 vocab_path: None,
+                projector_path: None,
                 extra_args: None,
                 language: None,
             },
@@ -4382,6 +4458,7 @@ mod tests {
                 source_kind: ModelSourceKind::LocalFile,
                 model_path: local_file.to_string_lossy().to_string(),
                 vocab_path: None,
+                projector_path: None,
                 extra_args: None,
                 language: None,
             },
@@ -5178,5 +5255,80 @@ mod tests {
         verify_installed_model(&updated)
             .await
             .expect("re-picked model verifies");
+    }
+
+    #[tokio::test]
+    async fn qwen3_asr_custom_model_requires_projector_and_verifies_both_files() {
+        let db = Database::open_in_memory().expect("open");
+        let work = TempWorkDir::new("athanscribe-qwen3-custom").expect("temp dir");
+        let main = work.path().join("model-Q4_K_M.gguf");
+        let projector = work.path().join("mmproj-f16.gguf");
+        std::fs::write(&main, b"main-weights").expect("main");
+        std::fs::write(&projector, b"projector-weights").expect("projector");
+        let spec = CustomModelSpec {
+            name: "Local Qwen3-ASR".to_string(),
+            backend: ModelBackend::Qwen3Asr,
+            source_kind: ModelSourceKind::LocalFile,
+            model_path: main.to_string_lossy().to_string(),
+            vocab_path: None,
+            projector_path: Some(projector.to_string_lossy().to_string()),
+            extra_args: Some(" -ngl 99 ".to_string()),
+            language: None,
+        };
+        let model = register_custom_model(&db, &spec).expect("register qwen3");
+        assert_eq!(model.backend, Some(ModelBackend::Qwen3Asr));
+        assert_eq!(
+            model.projector_path.as_deref(),
+            Some(projector.to_string_lossy().as_ref())
+        );
+        assert_eq!(model.extra_args.as_deref(), Some("-ngl 99"));
+        assert_eq!(db.get_model(&model.id).expect("roundtrip"), model);
+        verify_installed_model(&model).await.expect("verifies");
+
+        std::fs::remove_file(&projector).expect("remove projector");
+        let err = verify_installed_model(&model)
+            .await
+            .expect_err("missing projector");
+        assert!(
+            matches!(err, CoreError::Model(ref message) if message.contains("projector file") && message.contains("mmproj-f16.gguf")),
+            "got {err:?}"
+        );
+
+        let mut missing_reference = model.clone();
+        missing_reference.projector_path = None;
+        let err = verify_installed_model(&missing_reference)
+            .await
+            .expect_err("no projector recorded");
+        assert!(
+            matches!(err, CoreError::Model(ref message) if message.contains("no projector file recorded")),
+            "got {err:?}"
+        );
+
+        let without_projector = CustomModelSpec {
+            projector_path: None,
+            ..spec.clone()
+        };
+        assert!(matches!(
+            register_custom_model(&db, &without_projector),
+            Err(CoreError::InvalidConfig(message)) if message.contains("projector")
+        ));
+        let wrong_source = CustomModelSpec {
+            source_kind: ModelSourceKind::LocalDir,
+            model_path: work.path().to_string_lossy().to_string(),
+            ..spec.clone()
+        };
+        assert!(matches!(
+            register_custom_model(&db, &wrong_source),
+            Err(CoreError::InvalidConfig(_))
+        ));
+        let wrong_extension = CustomModelSpec {
+            model_path: work.path().join("model.bin").to_string_lossy().to_string(),
+            ..spec.clone()
+        };
+        std::fs::write(work.path().join("model.bin"), b"main").expect("bin");
+        assert!(matches!(
+            register_custom_model(&db, &wrong_extension),
+            Err(CoreError::InvalidConfig(message)) if message.contains(".gguf")
+        ));
     }
 }

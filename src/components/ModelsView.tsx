@@ -45,6 +45,7 @@ interface Props {
 const BACKEND_OPTIONS: { value: ModelBackend; label: string }[] = [
   { value: "onnx", label: "ONNX (sidecar ONNX runtime)" },
   { value: "gguf", label: "GGUF (whisper.cpp)" },
+  { value: "qwen3_asr", label: "Qwen3-ASR GGUF (llama.cpp)" },
   { value: "seamless", label: "Seamless (Python sidecar)" },
   { value: "custom_sidecar", label: "Custom sidecar script" },
 ];
@@ -86,6 +87,7 @@ export default function ModelsView({
   const [repoError, setRepoError] = useState<string | null>(null);
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
   const [vocabPath, setVocabPath] = useState("");
+  const [projectorPath, setProjectorPath] = useState("");
   const [extraArgs, setExtraArgs] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
@@ -116,6 +118,15 @@ export default function ModelsView({
     }
   };
 
+  const chooseProjectorPath = async () => {
+    try {
+      const picked = await api.pickProjectorFile();
+      if (picked) setProjectorPath(picked);
+    } catch (error) {
+      notify("error", `Could not open picker: ${errorMessage(error)}`);
+    }
+  };
+
   const resetForm = () => {
     setName("");
     setSourceKind("local_file");
@@ -126,6 +137,7 @@ export default function ModelsView({
     setRepoError(null);
     setSelectedPaths([]);
     setVocabPath("");
+    setProjectorPath("");
     setExtraArgs("");
     setRepickModelId(null);
   };
@@ -133,6 +145,7 @@ export default function ModelsView({
   const selectSource = (kind: ModelSourceKind) => {
     setSourceKind(kind);
     setModelPath("");
+    setProjectorPath("");
     setRepoId("");
     setInspection(null);
     setRepoError(null);
@@ -164,7 +177,9 @@ export default function ModelsView({
   const canSubmit = !submitting && (
     isHfSource
       ? !checkingRepo && Boolean(inspection) && Boolean(hfBuild?.ok)
-      : name.trim().length > 0 && modelPath.trim().length > 0
+      : name.trim().length > 0 &&
+        modelPath.trim().length > 0 &&
+        (backend !== "qwen3_asr" || projectorPath.trim().length > 0)
   );
 
   const checkRepository = async (
@@ -303,6 +318,7 @@ export default function ModelsView({
         source_kind: sourceKind,
         model_path: modelPath.trim(),
         vocab_path: vocabPath.trim() ? vocabPath.trim() : null,
+        projector_path: projectorPath.trim() ? projectorPath.trim() : null,
         extra_args: extraArgs.trim() ? extraArgs.trim() : null,
         language: "my",
       };
@@ -494,12 +510,18 @@ export default function ModelsView({
 
                 <p className="model-desc">{model.description ?? model.id}</p>
 
-                {(model.installed && model.model_path) || model.vocab_path || model.extra_args ? (
+                {(model.installed && model.model_path) ||
+                model.vocab_path ||
+                model.projector_path ||
+                model.extra_args ? (
                   <div className="model-paths mono">
                     {model.installed && model.model_path && (
                       <span title={model.model_path}>Model: {model.model_path}</span>
                     )}
                     {model.vocab_path && <span title={model.vocab_path}>Vocab: {model.vocab_path}</span>}
+                    {model.projector_path && (
+                      <span title={model.projector_path}>Projector: {model.projector_path}</span>
+                    )}
                     {model.extra_args && <span title={model.extra_args}>Args: {model.extra_args}</span>}
                   </div>
                 ) : null}
@@ -820,6 +842,32 @@ export default function ModelsView({
                 </div>
               )}
             </div>
+
+            {!isHfSource && backend === "qwen3_asr" && (
+              <label className="field">
+                <span className="field-label">Projector file (mmproj GGUF)</span>
+                <div className="input-with-btn">
+                  <input
+                    type="text"
+                    className="mono"
+                    value={projectorPath}
+                    placeholder="/path/to/mmproj.gguf"
+                    onChange={(event) => setProjectorPath(event.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => void chooseProjectorPath()}
+                  >
+                    Browse…
+                  </button>
+                </div>
+                <p className="field-hint">
+                  Required for Qwen3-ASR: llama.cpp loads the main GGUF with its multimodal
+                  projector.
+                </p>
+              </label>
+            )}
 
             <div className="form-two-col">
               {isHfSource ? (

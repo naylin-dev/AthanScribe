@@ -7,6 +7,7 @@
 pub mod mock;
 #[cfg(feature = "onnx")]
 pub mod onnx;
+pub mod qwen3_asr;
 pub mod runners;
 
 use std::path::PathBuf;
@@ -21,6 +22,9 @@ pub use mock::{MOCK_SAMPLE_TEXTS, MockTranscriber};
 #[cfg(feature = "onnx")]
 pub use onnx::{
     OnnxCtcTranscriber, decode_ctc_ids, decode_ctc_logits, load_ctc_vocab,
+};
+pub use qwen3_asr::{
+    DEFAULT_QWEN3_TIMEOUT, LLAMA_SERVER_ENV, QWEN3_TIMEOUT_ENV, Qwen3AsrTranscriber,
 };
 pub use runners::{LocalModelRunner, PythonSidecarTranscriber, SIDECAR_SCRIPT};
 

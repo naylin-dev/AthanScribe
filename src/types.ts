@@ -12,7 +12,12 @@ export type JobStatus =
 
 export type RunStatus = "pending" | "running" | "completed" | "failed" | "cancelled";
 
-export type ModelBackend = "gguf" | "onnx" | "seamless" | "custom_sidecar";
+export type ModelBackend =
+  | "gguf"
+  | "onnx"
+  | "seamless"
+  | "custom_sidecar"
+  | "qwen3_asr";
 
 export type ModelSourceKind =
   | "catalog"
@@ -89,6 +94,7 @@ export interface ModelMetadata {
   source_kind: ModelSourceKind;
   model_path: string | null;
   vocab_path: string | null;
+  projector_path: string | null;
   extra_args: string | null;
   description: string | null;
   backend: ModelBackend | null;
@@ -167,6 +173,7 @@ export interface CustomModelSpec {
   source_kind: ModelSourceKind;
   model_path: string;
   vocab_path?: string | null;
+  projector_path?: string | null;
   extra_args?: string | null;
   language?: string | null;
 }

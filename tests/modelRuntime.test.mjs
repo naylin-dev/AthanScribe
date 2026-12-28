@@ -76,6 +76,14 @@ const hfDownloadGguf = model({
   model_path: "/models/hf-3/model.gguf",
   vocab_path: null,
 });
+const qwen3Asr = model({
+  id: "model-13",
+  backend: "qwen3_asr",
+  source_kind: "local_file",
+  model_path: "/models/model.gguf",
+  projector_path: "/models/mmproj.gguf",
+  vocab_path: null,
+});
 const seamless = model({ id: "model-8", backend: "seamless", vocab_path: null });
 const custom = model({ id: "model-9", backend: "custom_sidecar", vocab_path: null });
 
@@ -92,6 +100,7 @@ const shapes = [
   hfDownloadOnnxWithVocab,
   hfDownloadOnnxNoVocab,
   hfDownloadGguf,
+  qwen3Asr,
 ];
 
 test("routing matches build_transcriber", () => {
@@ -105,6 +114,7 @@ test("routing matches build_transcriber", () => {
   assert.equal(modelRuntime(hfDownloadOnnxWithVocab), "native-onnx-ctc");
   assert.equal(modelRuntime(hfDownloadOnnxNoVocab), "python-sidecar");
   assert.equal(modelRuntime(hfDownloadGguf), "python-sidecar");
+  assert.equal(modelRuntime(qwen3Asr), "llama-cpp");
   assert.equal(modelRuntime(gguf), "python-sidecar");
   assert.equal(modelRuntime(seamless), "python-sidecar");
   assert.equal(modelRuntime(custom), "python-sidecar");
@@ -114,10 +124,14 @@ test("labels never claim native for a model that runs through the sidecar", () =
   for (const shape of shapes) {
     const runtime = modelRuntime(shape);
     const label = modelRuntimeLabel(shape);
-    if (runtime === "native-onnx-ctc") {
-      assert.ok(label.includes("native"), label);
+    if (runtime === "native-onnx-ctc" || runtime === "llama-cpp") {
       assert.ok(label.includes("no Python"), label);
       assert.ok(!label.includes("sidecar"), label);
+      if (runtime === "native-onnx-ctc") {
+        assert.ok(label.includes("native"), label);
+      } else {
+        assert.ok(label.includes("llama.cpp"), label);
+      }
     } else {
       assert.ok(
         label.includes("sidecar") || label.includes("Python"),
@@ -162,6 +176,11 @@ test("engine hint agrees with the runtime for both ONNX shapes", () => {
   assert.ok(hfDownloadHint.includes("Native ONNX CTC"), hfDownloadHint);
   assert.ok(hfDownloadHint.includes("without Python"), hfDownloadHint);
 
+  const qwen3Hint = engineHint("model-13", models);
+  assert.ok(qwen3Hint.includes("llama.cpp"), qwen3Hint);
+  assert.ok(qwen3Hint.includes("llama-server"), qwen3Hint);
+  assert.ok(qwen3Hint.includes("no Python"), qwen3Hint);
+
   assert.ok(engineHint("mock", models).includes("Deterministic offline"));
   assert.equal(engineHint("missing-id", models), "");
 });
@@ -179,6 +198,10 @@ test("source labels distinguish downloaded repository models from legacy hf_repo
   assert.equal(
     modelRuntimeLabel(hfDownloadGguf),
     "GGUF · Python sidecar (whisper.cpp)",
+  );
+  assert.equal(
+    modelRuntimeLabel(qwen3Asr),
+    "Qwen3-ASR GGUF · llama.cpp (no Python)",
   );
 });
 

@@ -7,8 +7,8 @@ use athanscribe_core::{
     ExportMetadata, ExportOptions, HfDownloadModelSpec, HfModelUpdateOutcome, HfModelUpdateState,
     HfRepoInspection, JobStatus, MockTranscriber, ModelBackend, ModelMetadata, ModelSourceKind,
     OnnxCtcTranscriber, PipelineConfig, PipelineStage, ProgressEvent, ProgressSink,
-    PythonSidecarTranscriber, RunStatus, Transcriber, TranscriptSegment, TranscriptionJob,
-    ToolPreflight, TranscriptionRun, check_hf_model_updates as check_hf_model_updates_core,
+    PythonSidecarTranscriber, Qwen3AsrTranscriber, RunStatus, Transcriber, TranscriptSegment,
+    TranscriptionJob, ToolPreflight, TranscriptionRun, check_hf_model_updates as check_hf_model_updates_core,
     cleanup_job_work_dir, convert_text, convert_texts, detect_encoding, directory_size_bytes,
     download_and_install, download_hf_download_model, export_to_file, find_model,
     inspect_hf_repo as inspect_hf_repo_core, model_install_dir, now_ms, parse_extra_args,
@@ -221,6 +221,25 @@ fn model_uses_repo_reference(source_kind: ModelSourceKind) -> bool {
     source_kind == ModelSourceKind::HfRepo
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModelRuntimeKind {
+    NativeOnnxCtc,
+    LlamaCpp,
+    Sidecar,
+}
+
+/// Which local execution path `model` uses; mirrored by `modelRuntime` in
+/// `src/modelRuntime.ts` (see `tests/modelRuntime.test.mjs`).
+fn model_runtime_kind(model: &ModelMetadata) -> ModelRuntimeKind {
+    if model.backend == Some(ModelBackend::Qwen3Asr) {
+        ModelRuntimeKind::LlamaCpp
+    } else if native_onnx_vocab(model).is_some() {
+        ModelRuntimeKind::NativeOnnxCtc
+    } else {
+        ModelRuntimeKind::Sidecar
+    }
+}
+
 /// Pick the transcriber for a job: `None` uses the offline `MockTranscriber`,
 /// an installed catalog model id routes to the Python sidecar adapter with
 /// availability, presence and checksum checks.
@@ -263,14 +282,41 @@ async fn build_transcriber(
         )));
     }
 
-    // Native ONNX CTC runner (no Python): used for local ONNX models that
-    // ship a vocabulary file (for example thura2/freococo-myanmar-asr-onnx).
-    // ONNX models without a vocab, or Hugging Face repo ids, still go through
-    // the Python sidecar path below.
-    if let Some(vocab_path) = native_onnx_vocab(&model) {
-        let transcriber =
-            OnnxCtcTranscriber::new(PathBuf::from(&model_path), PathBuf::from(vocab_path))?;
-        return Ok(Box::new(transcriber));
+    // Native local runtimes (no Python) vs the Python sidecar path.
+    match model_runtime_kind(&model) {
+        ModelRuntimeKind::NativeOnnxCtc => {
+            let vocab_path = native_onnx_vocab(&model).ok_or_else(|| {
+                CoreError::Model(format!(
+                    "model `{}` has no vocabulary file recorded; re-register it from the Models tab",
+                    model.name
+                ))
+            })?;
+            let transcriber =
+                OnnxCtcTranscriber::new(PathBuf::from(&model_path), PathBuf::from(vocab_path))?;
+            return Ok(Box::new(transcriber));
+        }
+        ModelRuntimeKind::LlamaCpp => {
+            let projector = model
+                .projector_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|path| !path.is_empty())
+                .ok_or_else(|| {
+                    CoreError::Model(format!(
+                        "model `{}` has no projector GGUF file recorded; re-register it with a projector for Qwen3-ASR",
+                        model.name
+                    ))
+                })?;
+            let mut transcriber =
+                Qwen3AsrTranscriber::new(PathBuf::from(&model_path), PathBuf::from(projector));
+            if let Some(extra_args) = model.extra_args.as_deref() {
+                for arg in parse_extra_args(extra_args) {
+                    transcriber = transcriber.with_arg(arg);
+                }
+            }
+            return Ok(Box::new(transcriber));
+        }
+        ModelRuntimeKind::Sidecar => {}
     }
 
     let program = std::env::var("ATHANSCRIBE_PYTHON")
@@ -963,6 +1009,108 @@ mod tests {
         assert!(err.contains("model is busy"), "{err}");
         drop(job);
         let _reservation = reserve_update(&ops, "hf-model").expect("free after job");
+    }
+
+    #[test]
+    fn local_runtime_routing_matches_the_frontend_rule() {
+        // Keep in sync with tests/modelRuntime.test.mjs.
+        let mut qwen3 = model(
+            Some(ModelBackend::Qwen3Asr),
+            ModelSourceKind::LocalFile,
+            None,
+        );
+        qwen3.projector_path = Some("/models/mmproj.gguf".to_string());
+        assert_eq!(model_runtime_kind(&qwen3), ModelRuntimeKind::LlamaCpp);
+
+        assert_eq!(
+            model_runtime_kind(&model(
+                Some(ModelBackend::Onnx),
+                ModelSourceKind::HfDownload,
+                Some("/v.json")
+            )),
+            ModelRuntimeKind::NativeOnnxCtc
+        );
+        assert_eq!(
+            model_runtime_kind(&model(
+                Some(ModelBackend::Onnx),
+                ModelSourceKind::LocalFile,
+                Some("/v.json")
+            )),
+            ModelRuntimeKind::NativeOnnxCtc
+        );
+        assert_eq!(
+            model_runtime_kind(&model(
+                Some(ModelBackend::Onnx),
+                ModelSourceKind::HfRepo,
+                Some("/v.json")
+            )),
+            ModelRuntimeKind::Sidecar
+        );
+        assert_eq!(
+            model_runtime_kind(&model(
+                Some(ModelBackend::Gguf),
+                ModelSourceKind::HfDownload,
+                None
+            )),
+            ModelRuntimeKind::Sidecar
+        );
+        assert_eq!(
+            model_runtime_kind(&model(
+                Some(ModelBackend::Seamless),
+                ModelSourceKind::LocalFile,
+                None
+            )),
+            ModelRuntimeKind::Sidecar
+        );
+    }
+
+    #[test]
+    fn qwen3_asr_model_builds_the_llama_cpp_transcriber_without_python() {
+        let work = athanscribe_core::TempWorkDir::new("athanscribe-cmd-qwen3").expect("temp dir");
+        let db = Database::open(work.path().join("athanscribe.db")).expect("db");
+        let main = work.path().join("model-Q4_K_M.gguf");
+        let projector = work.path().join("mmproj-f16.gguf");
+        std::fs::write(&main, b"main").expect("main");
+        std::fs::write(&projector, b"projector").expect("projector");
+        let model = register_custom_model_core(
+            &db,
+            &CustomModelSpec {
+                name: "Qwen3 Local".to_string(),
+                backend: ModelBackend::Qwen3Asr,
+                source_kind: ModelSourceKind::LocalFile,
+                model_path: main.to_string_lossy().to_string(),
+                vocab_path: None,
+                projector_path: Some(projector.to_string_lossy().to_string()),
+                extra_args: Some("--ctx-size 4096".to_string()),
+                language: None,
+            },
+        )
+        .expect("register");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        let transcriber = runtime
+            .block_on(build_transcriber(
+                &db,
+                Some(&model.id),
+                Path::new("/unused/sidecar.py"),
+            ))
+            .expect("build qwen3 transcriber");
+        assert_eq!(transcriber.name(), "qwen3-asr-llama-server");
+
+        std::fs::remove_file(&projector).expect("remove projector");
+        let err = runtime
+            .block_on(build_transcriber(
+                &db,
+                Some(&model.id),
+                Path::new("/unused/sidecar.py"),
+            ))
+            .err()
+            .expect("missing projector fails verification");
+        assert!(
+            matches!(err, CoreError::Model(ref message) if message.contains("projector file")),
+            "got {err:?}"
+        );
     }
 
     #[test]

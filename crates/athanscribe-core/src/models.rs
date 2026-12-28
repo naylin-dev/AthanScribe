@@ -265,6 +265,8 @@ pub enum ModelBackend {
     Seamless,
     /// User-provided sidecar runtime implemented by a custom script.
     CustomSidecar,
+    /// Qwen3-ASR GGUF model with a multimodal projector, run by llama.cpp.
+    Qwen3Asr,
 }
 
 impl ModelBackend {
@@ -275,6 +277,7 @@ impl ModelBackend {
             ModelBackend::Onnx => "onnx",
             ModelBackend::Seamless => "seamless",
             ModelBackend::CustomSidecar => "custom_sidecar",
+            ModelBackend::Qwen3Asr => "qwen3_asr",
         }
     }
 }
@@ -294,6 +297,7 @@ impl FromStr for ModelBackend {
             "onnx" => Ok(ModelBackend::Onnx),
             "seamless" | "python_sidecar" | "python-sidecar" => Ok(ModelBackend::Seamless),
             "custom_sidecar" | "custom-sidecar" => Ok(ModelBackend::CustomSidecar),
+            "qwen3_asr" | "qwen3-asr" => Ok(ModelBackend::Qwen3Asr),
             other => Err(CoreError::InvalidConfig(format!(
                 "unknown model backend `{other}`"
             ))),
@@ -395,6 +399,9 @@ pub struct ModelMetadata {
     pub model_path: Option<String>,
     /// Optional vocabulary/tokenizer file (for example `vocab.json`).
     pub vocab_path: Option<String>,
+    /// Optional multimodal projector file (mmproj GGUF) for Qwen3-ASR models.
+    #[serde(default)]
+    pub projector_path: Option<String>,
     /// Optional extra arguments forwarded to the sidecar runtime.
     pub extra_args: Option<String>,
     pub description: Option<String>,
@@ -431,6 +438,7 @@ impl ModelMetadata {
             source_kind: ModelSourceKind::Catalog,
             model_path: None,
             vocab_path: None,
+            projector_path: None,
             extra_args: None,
             description: None,
             backend: None,

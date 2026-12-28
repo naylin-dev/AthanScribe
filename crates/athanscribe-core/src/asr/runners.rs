@@ -99,6 +99,7 @@ impl Transcriber for LocalModelRunner {
             ModelBackend::Onnx => "local-onnx-runner",
             ModelBackend::Seamless => "local-seamless-runner",
             ModelBackend::CustomSidecar => "local-custom-sidecar-runner",
+            ModelBackend::Qwen3Asr => "local-qwen3-asr-runner",
         }
     }
 

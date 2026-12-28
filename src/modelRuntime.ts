@@ -11,7 +11,7 @@
  */
 import type { ModelMetadata, ModelSourceKind } from "./types";
 
-export type ModelRuntime = "mock" | "native-onnx-ctc" | "python-sidecar";
+export type ModelRuntime = "mock" | "native-onnx-ctc" | "llama-cpp" | "python-sidecar";
 
 type RuntimeModel = Pick<ModelMetadata, "backend" | "source_kind" | "vocab_path">;
 
@@ -23,6 +23,9 @@ function hasVocabFile(model: RuntimeModel): boolean {
 /** How `model` will actually execute at transcription time. */
 export function modelRuntime(model: RuntimeModel | null): ModelRuntime {
   if (!model) return "mock";
+  if (model.backend === "qwen3_asr") {
+    return "llama-cpp";
+  }
   if (model.backend === "onnx" && model.source_kind !== "hf_repo" && hasVocabFile(model)) {
     return "native-onnx-ctc";
   }
@@ -74,6 +77,8 @@ export function modelRuntimeLabel(model: RuntimeModel | null): string {
       return "Seamless · Python sidecar";
     case "custom_sidecar":
       return "Custom sidecar";
+    case "qwen3_asr":
+      return "Qwen3-ASR GGUF · llama.cpp (no Python)";
     default:
       return "Unknown backend";
   }
@@ -86,6 +91,9 @@ export function engineHint(modelChoice: string, models: ReadonlyArray<ModelMetad
   }
   const model = models.find((item) => item.id === modelChoice);
   if (!model) return "";
+  if (modelRuntime(model) === "llama-cpp") {
+    return "Runs locally through llama.cpp `llama-server` with its projector — no Python needed.";
+  }
   if (modelRuntime(model) === "native-onnx-ctc") {
     return "Native ONNX CTC runner with vocab.json — runs locally without Python.";
   }

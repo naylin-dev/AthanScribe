@@ -145,6 +145,18 @@ export const api = {
     });
     return Array.isArray(result) ? (result[0] ?? null) : (result ?? null);
   },
+  pickProjectorFile: async (): Promise<string | null> => {
+    const result = await open({
+      multiple: false,
+      directory: false,
+      title: "Choose a projector file (mmproj GGUF)",
+      filters: [
+        { name: "GGUF projector", extensions: ["gguf"] },
+        { name: "All files", extensions: ["*"] },
+      ],
+    });
+    return Array.isArray(result) ? (result[0] ?? null) : (result ?? null);
+  },
   pickVocabFile: async (): Promise<string | null> => {
     const result = await open({
       multiple: false,

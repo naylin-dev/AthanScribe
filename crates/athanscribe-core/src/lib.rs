@@ -17,9 +17,9 @@ pub mod pipeline;
 #[cfg(feature = "onnx")]
 pub use asr::{OnnxCtcTranscriber, decode_ctc_ids, decode_ctc_logits, load_ctc_vocab};
 pub use asr::{
-    ChunkTranscription, LocalModelRunner, MOCK_SAMPLE_TEXTS, MockTranscriber,
-    PythonSidecarTranscriber, SIDECAR_SCRIPT, TranscribedSegment, Transcriber,
-    TranscriptionRequest,
+    ChunkTranscription, DEFAULT_QWEN3_TIMEOUT, LLAMA_SERVER_ENV, LocalModelRunner,
+    MOCK_SAMPLE_TEXTS, MockTranscriber, PythonSidecarTranscriber, QWEN3_TIMEOUT_ENV,
+    Qwen3AsrTranscriber, SIDECAR_SCRIPT, TranscribedSegment, Transcriber, TranscriptionRequest,
 };
 pub use audio::{
     AudioProbe, CancelToken, ChunkConfig, ChunkWindow, PreparedAudio, PreparedChunk,
