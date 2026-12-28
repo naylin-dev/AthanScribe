@@ -5459,8 +5459,15 @@ mod tests {
             "got {err:?}"
         );
 
+        let uninstalled =
+            uninstall_catalog_model(&db, &registered.id, &models_dir).expect("uninstall pair");
+        assert!(!uninstalled.model.installed);
+        assert_eq!(uninstalled.model.model_path, None);
+        assert_eq!(uninstalled.model.projector_path, None);
+        assert_eq!(uninstalled.model.hf_files.len(), 2);
+        assert!(!model_dir.exists(), "uninstall deletes both pair files");
+
         assert!(remove_hf_download_model(&db, &registered.id, &models_dir).expect("remove"));
-        assert!(!model_dir.exists(), "pair files are deleted together");
         assert!(matches!(
             db.get_model(&registered.id),
             Err(CoreError::NotFound(_))
