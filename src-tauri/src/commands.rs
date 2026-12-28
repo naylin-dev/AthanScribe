@@ -4,21 +4,23 @@ use std::path::{Path, PathBuf};
 
 use athanscribe_core::{
     AudioProbe, CoreError, CustomModelSpec, Database, DownloadProgress, Encoding, ExportFormat,
-    ExportMetadata, ExportOptions, HfDownloadModelSpec, HfRepoInspection, JobStatus,
-    MockTranscriber, ModelBackend, ModelMetadata, ModelSourceKind, OnnxCtcTranscriber,
-    PipelineConfig, PipelineStage, ProgressEvent, ProgressSink, PythonSidecarTranscriber,
-    RunStatus, Transcriber, TranscriptSegment, TranscriptionJob, ToolPreflight, TranscriptionRun,
+    ExportMetadata, ExportOptions, HfDownloadModelSpec, HfModelUpdateOutcome, HfModelUpdateState,
+    HfRepoInspection, JobStatus, MockTranscriber, ModelBackend, ModelMetadata, ModelSourceKind,
+    OnnxCtcTranscriber, PipelineConfig, PipelineStage, ProgressEvent, ProgressSink,
+    PythonSidecarTranscriber, RunStatus, Transcriber, TranscriptSegment, TranscriptionJob,
+    ToolPreflight, TranscriptionRun, check_hf_model_updates as check_hf_model_updates_core,
     cleanup_job_work_dir, convert_text, convert_texts, detect_encoding, directory_size_bytes,
     download_and_install, download_hf_download_model, export_to_file, find_model,
     inspect_hf_repo as inspect_hf_repo_core, model_install_dir, now_ms, parse_extra_args,
     preflight_tools, probe_audio, register_custom_model as register_custom_model_core,
     register_hf_download_model as register_hf_download_model_core,
     remove_custom_model as remove_custom_model_core, remove_hf_download_model, remove_work_dir,
-    run_pipeline, uninstall_catalog_model, verify_installed_model,
+    run_pipeline, uninstall_catalog_model, update_hf_download_model as update_hf_download_model_core,
+    verify_installed_model,
 };
 use serde::Serialize;
 
-use crate::state::AppState;
+use crate::state::{AppState, ModelOps, ModelReservation};
 
 /// Event name for pipeline progress payloads.
 pub const EVENT_JOB_PROGRESS: &str = "job-progress";
@@ -47,6 +49,24 @@ where
             Err(err) => eprintln!("athanscribe: failed to start task runtime: {err}"),
         }
     });
+}
+
+/// Open the database and run an async core task on a current-thread runtime
+/// inside a blocking worker, returning its result to an async Tauri command.
+fn run_db_async<T, F, Fut>(db_path: PathBuf, task: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(Database) -> Fut,
+    Fut: std::future::Future<Output = Result<T, CoreError>>,
+{
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| format!("failed to start task runtime: {err}"))?;
+    runtime.block_on(async move {
+        let db = Database::open(&db_path).map_err(|err| err.to_string())?;
+        task(db).await.map_err(|err| err.to_string())
+    })
 }
 
 /// Basic application identity.
@@ -498,6 +518,45 @@ pub fn register_hf_download_model(
 }
 
 #[tauri::command]
+pub async fn check_model_updates(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<HfModelUpdateState>, String> {
+    let db_path = state.db_path.clone();
+    tokio::task::spawn_blocking(move || {
+        run_db_async(db_path, |db| async move {
+            check_hf_model_updates_core(&db).await
+        })
+    })
+    .await
+    .map_err(|err| format!("update check task failed: {err}"))?
+}
+
+fn reserve_update(
+    model_ops: &std::sync::Arc<ModelOps>,
+    model_id: &str,
+) -> Result<ModelReservation, String> {
+    model_ops.acquire_download(model_id)
+}
+
+#[tauri::command]
+pub async fn update_hf_download_model(
+    state: tauri::State<'_, AppState>,
+    model_id: String,
+) -> Result<HfModelUpdateOutcome, String> {
+    let _reservation = reserve_update(&state.model_ops, &model_id)?;
+    let db_path = state.db_path.clone();
+    let models_dir = state.models_dir.clone();
+    let id = model_id.clone();
+    tokio::task::spawn_blocking(move || {
+        run_db_async(db_path, |db| async move {
+            update_hf_download_model_core(&db, &id, &models_dir, None, None).await
+        })
+    })
+    .await
+    .map_err(|err| format!("model update task failed: {err}"))?
+}
+
+#[tauri::command]
 pub fn register_custom_model(
     state: tauri::State<'_, AppState>,
     spec: CustomModelSpec,
@@ -874,6 +933,16 @@ mod tests {
                 "{kind:?} must pass a local model path to the sidecar"
             );
         }
+    }
+
+    #[test]
+    fn update_respects_the_model_busy_guard() {
+        let ops = std::sync::Arc::new(ModelOps::default());
+        let job = ops.acquire_job("hf-model").expect("job");
+        let err = reserve_update(&ops, "hf-model").expect_err("busy while job uses model");
+        assert!(err.contains("model is busy"), "{err}");
+        drop(job);
+        let _reservation = reserve_update(&ops, "hf-model").expect("free after job");
     }
 
     #[test]

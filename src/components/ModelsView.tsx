@@ -5,14 +5,17 @@ import {
   buildHfDownloadSpec,
   hfRoleLabel,
   selectedHfFiles,
+  selectionForPaths,
   suggestedHfSelection,
   toggleHfFile,
 } from "../hfRepoForm";
 import { modelRuntimeLabel, modelSourceLabel } from "../modelRuntime";
+import { canRunUpdate, shouldReopenRepoBrowser, updateBadge } from "../modelUpdates";
 import type {
   CustomModelSpec,
   DownloadProgress,
   HfDownloadModelSpec,
+  HfModelUpdateState,
   HfRepoInspection,
   ModelActionResult,
   ModelBackend,
@@ -25,6 +28,7 @@ import type { ToastData } from "./Toast";
 
 interface Props {
   models: ModelMetadata[];
+  updates: Record<string, HfModelUpdateState>;
   progress: Record<string, DownloadProgress>;
   downloading: Record<string, boolean>;
   activeModelIds: string[];
@@ -35,7 +39,7 @@ interface Props {
   onRegisterHfDownload: (spec: HfDownloadModelSpec) => Promise<boolean>;
   onRemoveCustom: (modelId: string) => Promise<ModelActionResult>;
   onUninstall: (modelId: string) => Promise<ModelActionResult>;
-  notify: (kind: ToastData["kind"], message: string) => void;
+  notify: (kind: ToastData["kind"], message: string, title?: string) => void;
 }
 
 const BACKEND_OPTIONS: { value: ModelBackend; label: string }[] = [
@@ -58,6 +62,7 @@ interface DialogAction {
 
 export default function ModelsView({
   models,
+  updates,
   progress,
   downloading,
   activeModelIds,
@@ -83,6 +88,7 @@ export default function ModelsView({
   const [vocabPath, setVocabPath] = useState("");
   const [extraArgs, setExtraArgs] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [updatingId, setUpdatingId] = useState<string | null>(null);
 
   const [dialogAction, setDialogAction] = useState<DialogAction | null>(null);
   const [installInfo, setInstallInfo] = useState<ModelInstallInfo | null>(null);
@@ -159,8 +165,10 @@ export default function ModelsView({
       : name.trim().length > 0 && modelPath.trim().length > 0
   );
 
-  const handleCheckRepository = async () => {
-    const id = repoId.trim();
+  const checkRepository = async (
+    id: string,
+    options?: { name?: string; paths?: string[] },
+  ) => {
     if (!id || checkingRepo) return;
     setCheckingRepo(true);
     setRepoError(null);
@@ -169,8 +177,18 @@ export default function ModelsView({
     try {
       const result = await api.inspectHfRepo(id);
       setInspection(result);
-      setSelectedPaths(suggestedHfSelection(result));
-      if (result.suggestions.name) {
+      const kept = options?.paths?.length
+        ? selectionForPaths(result, options.paths)
+        : [];
+      const hasKeptMain = kept.some((path) =>
+        result.files.some(
+          (file) => file.path === path && file.role === "main" && file.enabled,
+        ),
+      );
+      setSelectedPaths(hasKeptMain ? kept : suggestedHfSelection(result));
+      if (options?.name?.trim()) {
+        setName(options.name.trim());
+      } else if (result.suggestions.name) {
         setName(result.suggestions.name);
       }
       if (result.suggestions.backend === "gguf" || result.suggestions.backend === "onnx") {
@@ -182,6 +200,52 @@ export default function ModelsView({
       setRepoError(errorMessage(error));
     } finally {
       setCheckingRepo(false);
+    }
+  };
+
+  const handleCheckRepository = () => void checkRepository(repoId.trim());
+
+  const openRepoBrowser = (repoIdValue: string, model: ModelMetadata) => {
+    setFormOpen(true);
+    setSourceKind("hf_repo");
+    setModelPath("");
+    setInspection(null);
+    setRepoError(null);
+    setSelectedPaths([]);
+    setRepoId(repoIdValue);
+    if (backend !== "gguf" && backend !== "onnx") {
+      setBackend("gguf");
+    }
+    void checkRepository(repoIdValue, {
+      name: model.name,
+      paths: model.hf_files.map((file) => file.path),
+    });
+  };
+
+  const handleUpdate = async (model: ModelMetadata) => {
+    if (updatingId) return;
+    setUpdatingId(model.id);
+    try {
+      const outcome = await api.updateHfDownloadModel(model.id);
+      if (shouldReopenRepoBrowser(outcome)) {
+        notify(
+          "info",
+          `Files changed upstream (${outcome.missing_files.join(", ")}). Choose replacement files from the repository.`,
+          "Re-pick repository files",
+        );
+        openRepoBrowser(outcome.repo_id || model.hf_repo || "", model);
+      } else {
+        notify(
+          "success",
+          `${model.name} updated to ${outcome.latest_sha.slice(0, 12)}.`,
+          "Model updated",
+        );
+        onRefresh();
+      }
+    } catch (error) {
+      notify("error", errorMessage(error), "Model update failed");
+    } finally {
+      setUpdatingId(null);
     }
   };
 
@@ -330,11 +394,17 @@ export default function ModelsView({
             const isCustom = model.source_kind !== "catalog";
             const isHfDownload = model.source_kind === "hf_download";
             const isDownloading = Boolean(downloading[model.id]);
+            const isUpdating = updatingId === model.id;
             const busyReason = isDownloading
               ? "A download is in progress"
-              : activeModelIds.includes(model.id)
-                ? "A transcription job is using this model"
-                : null;
+              : isUpdating
+                ? "An update is in progress"
+                : activeModelIds.includes(model.id)
+                  ? "A transcription job is using this model"
+                  : null;
+            const updateState = updates[model.id] ?? null;
+            const badge = updateBadge(updateState);
+            const updateDecision = canRunUpdate(updateState, busyReason, isUpdating);
             const dl = progress[model.id];
             const percent =
               dl && dl.total_bytes && dl.total_bytes > 0
@@ -374,6 +444,9 @@ export default function ModelsView({
                   </span>
                   <span className="chip mono">{formatBytes(model.size_bytes)}</span>
                   {placeholder && <span className="chip">Placeholder URL/size</span>}
+                  {isHfDownload && badge.visible && (
+                    <span className="chip chip-teal">{badge.label}</span>
+                  )}
                   {isCustom && <span className="chip">Source: {modelSourceLabel(model.source_kind)}</span>}
                 </div>
 
@@ -416,6 +489,18 @@ export default function ModelsView({
                 <div className="model-actions">
                   {isHfDownload ? (
                     <>
+                      {badge.visible && (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={() => void handleUpdate(model)}
+                          disabled={!updateDecision.allowed}
+                          title={updateDecision.reason ?? "Download the latest revision"}
+                        >
+                          <Icon name="refresh" size={14} />
+                          {isUpdating ? "Updating…" : "Update"}
+                        </button>
+                      )}
                       {isDownloading ? (
                         <button
                           type="button"

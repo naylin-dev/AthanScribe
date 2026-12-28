@@ -105,10 +105,12 @@ struct HfLfsInfo {
     size: Option<u64>,
 }
 
-struct RawFile {
-    path: String,
-    size_bytes: u64,
-    sha256: Option<String>,
+/// One file at a specific repository revision, from the public tree API.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HfRevisionFile {
+    pub path: String,
+    pub size_bytes: u64,
+    pub sha256: Option<String>,
 }
 
 /// Validate a Hugging Face repository id (`owner/repo`).
@@ -162,42 +164,58 @@ fn is_gated_flag(value: Option<&serde_json::Value>) -> bool {
     }
 }
 
-async fn inspect_hf_repo_at(
-    repo_id: &str,
-    base_url: &str,
-    token: Option<&str>,
-) -> Result<HfRepoInspection> {
-    let repo_id = repo_id.trim();
-    validate_hf_repo_id(repo_id)?;
-    let client = reqwest::Client::builder()
+fn build_http_client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
         .build()
-        .map_err(|err| CoreError::Network(format!("could not create HTTP client: {err}")))?;
-    let base = base_url.trim_end_matches('/');
-    let encoded_repo = encode_path(repo_id);
+        .map_err(|err| CoreError::Network(format!("could not create HTTP client: {err}")))
+}
 
-    let info_url = format!("{base}/api/models/{encoded_repo}");
-    let info = get_hf_json::<HfModelInfo>(&client, &info_url, repo_id, token).await?;
+async fn fetch_model_info(
+    client: &reqwest::Client,
+    base: &str,
+    repo_id: &str,
+    token: Option<&str>,
+) -> Result<HfModelInfo> {
+    let info_url = format!("{base}/api/models/{}", encode_path(repo_id));
+    get_hf_json::<HfModelInfo>(client, &info_url, repo_id, token).await
+}
+
+fn check_model_access(repo_id: &str, info: &HfModelInfo, token: Option<&str>) -> Result<()> {
     if token.is_none() && (info.private || is_gated_flag(info.gated.as_ref())) {
         return Err(CoreError::Network(format!(
             "Hugging Face repository `{repo_id}` is gated or private; set HF_TOKEN to a Hugging Face access token with access"
         )));
     }
-    let revision_sha = info
-        .sha
-        .map(|sha| sha.trim().to_string())
+    Ok(())
+}
+
+fn revision_sha_from_info(repo_id: &str, info: &HfModelInfo) -> Result<String> {
+    info.sha
+        .as_deref()
+        .map(str::trim)
         .filter(|sha| !sha.is_empty())
+        .map(str::to_string)
         .ok_or_else(|| {
             CoreError::Network(format!(
                 "Hugging Face did not report a revision for `{repo_id}`"
             ))
-        })?;
+        })
+}
 
+async fn fetch_repo_tree_files(
+    client: &reqwest::Client,
+    base: &str,
+    repo_id: &str,
+    revision: &str,
+    token: Option<&str>,
+) -> Result<Vec<HfRevisionFile>> {
     let tree_url = format!(
-        "{base}/api/models/{encoded_repo}/tree/{}?recursive=true",
-        encode_path(&revision_sha)
+        "{base}/api/models/{}/tree/{}?recursive=true",
+        encode_path(repo_id),
+        encode_path(revision)
     );
-    let tree = get_hf_json::<Vec<HfTreeEntry>>(&client, &tree_url, repo_id, token).await?;
-    let mut raw_files: Vec<RawFile> = Vec::new();
+    let tree = get_hf_json::<Vec<HfTreeEntry>>(client, &tree_url, repo_id, token).await?;
+    let mut files: Vec<HfRevisionFile> = Vec::new();
     for entry in tree {
         if let Some(kind) = entry.kind.as_deref()
             && kind != "file"
@@ -216,15 +234,69 @@ async fn inspect_hf_repo_at(
             .and_then(|lfs| lfs.size)
             .or(entry.size)
             .unwrap_or(0);
-        raw_files.push(RawFile {
+        files.push(HfRevisionFile {
             path: entry.path,
             size_bytes,
             sha256,
         });
     }
+    files.sort_by(|left, right| left.path.cmp(&right.path));
+    Ok(files)
+}
+
+/// Fetch the current default-branch HEAD commit sha of a repository.
+pub(crate) async fn fetch_repo_head_sha(
+    base_url: &str,
+    repo_id: &str,
+    token: Option<&str>,
+) -> Result<String> {
+    let repo_id = repo_id.trim();
+    validate_hf_repo_id(repo_id)?;
+    let client = build_http_client()?;
+    let base = base_url.trim_end_matches('/');
+    let info = fetch_model_info(&client, base, repo_id, token).await?;
+    check_model_access(repo_id, &info, token)?;
+    revision_sha_from_info(repo_id, &info)
+}
+
+/// Fetch every file of a repository at an explicit revision.
+pub(crate) async fn fetch_repo_revision_files(
+    base_url: &str,
+    repo_id: &str,
+    revision: &str,
+    token: Option<&str>,
+) -> Result<Vec<HfRevisionFile>> {
+    let repo_id = repo_id.trim();
+    validate_hf_repo_id(repo_id)?;
+    let revision = revision.trim();
+    if revision.is_empty() {
+        return Err(CoreError::InvalidConfig(
+            "Hugging Face revision must not be empty".to_string(),
+        ));
+    }
+    let client = build_http_client()?;
+    let base = base_url.trim_end_matches('/');
+    fetch_repo_tree_files(&client, base, repo_id, revision, token).await
+}
+
+async fn inspect_hf_repo_at(
+    repo_id: &str,
+    base_url: &str,
+    token: Option<&str>,
+) -> Result<HfRepoInspection> {
+    let repo_id = repo_id.trim();
+    validate_hf_repo_id(repo_id)?;
+    let client = build_http_client()?;
+    let base = base_url.trim_end_matches('/');
+
+    let info = fetch_model_info(&client, base, repo_id, token).await?;
+    check_model_access(repo_id, &info, token)?;
+    let revision_sha = revision_sha_from_info(repo_id, &info)?;
+
+    let mut raw_files = fetch_repo_tree_files(&client, base, repo_id, &revision_sha, token).await?;
     for sibling in info.siblings {
         if !raw_files.iter().any(|file| file.path == sibling.rfilename) {
-            raw_files.push(RawFile {
+            raw_files.push(HfRevisionFile {
                 path: sibling.rfilename,
                 size_bytes: 0,
                 sha256: None,

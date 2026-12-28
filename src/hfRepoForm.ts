@@ -39,6 +39,27 @@ export function suggestedHfSelection(inspection: HfRepoInspection): string[] {
 }
 
 /**
+ * Select enabled files matching `paths` (one per role), for re-picking a
+ * repository after an upstream file vanished.
+ */
+export function selectionForPaths(
+  inspection: HfRepoInspection,
+  paths: readonly string[],
+): string[] {
+  const wanted = new Set(paths);
+  const roles = new Set<string>();
+  const selected: string[] = [];
+  for (const file of inspection.files) {
+    if (!file.enabled || file.role === "other" || !wanted.has(file.path) || roles.has(file.role)) {
+      continue;
+    }
+    roles.add(file.role);
+    selected.push(file.path);
+  }
+  return selected;
+}
+
+/**
  * Toggle a repository file in the selection. Disabled files and supporting
  * files cannot be selected; each role (main / projector / vocabulary) keeps at
  * most one selected file so switching quants or vocabularies replaces it.

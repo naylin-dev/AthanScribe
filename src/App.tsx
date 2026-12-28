@@ -11,6 +11,7 @@ import ModelsView from "./components/ModelsView";
 import Toast, { type ToastData } from "./components/Toast";
 import TranscriptEditor from "./components/TranscriptEditor";
 import { resolveStartOutcome } from "./jobStart";
+import { updateStatesById } from "./modelUpdates";
 import { formatToolNotice } from "./toolPreflight";
 import type {
   AppInfo,
@@ -18,6 +19,7 @@ import type {
   CustomModelSpec,
   DownloadProgress,
   HfDownloadModelSpec,
+  HfModelUpdateState,
   JobTranscript,
   ModelActionResult,
   ModelMetadata,
@@ -129,6 +131,7 @@ export default function App() {
   const [jobs, setJobs] = useState<TranscriptionJob[]>([]);
   const [jobsLoading, setJobsLoading] = useState(false);
   const [models, setModels] = useState<ModelMetadata[]>([]);
+  const [modelUpdates, setModelUpdates] = useState<Record<string, HfModelUpdateState>>({});
 
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [transcript, setTranscript] = useState<JobTranscript | null>(null);
@@ -186,6 +189,14 @@ export default function App() {
     }
   }, [notify]);
 
+  const refreshModelUpdates = useCallback(async () => {
+    try {
+      setModelUpdates(updateStatesById(await api.checkModelUpdates()));
+    } catch {
+      // Best-effort and silent when offline or the token is missing/rejected.
+    }
+  }, []);
+
   const openJob = useCallback(
     async (jobId: string) => {
       try {
@@ -230,7 +241,8 @@ export default function App() {
     })();
     void refreshJobs();
     void refreshModels();
-  }, [notify, refreshJobs, refreshModels]);
+    void refreshModelUpdates();
+  }, [notify, refreshJobs, refreshModels, refreshModelUpdates]);
 
   useEffect(() => {
     let active = true;
@@ -407,7 +419,8 @@ export default function App() {
 
   const handleRefreshModels = useCallback(() => {
     void refreshModels();
-  }, [refreshModels]);
+    void refreshModelUpdates();
+  }, [refreshModels, refreshModelUpdates]);
 
   const handleRegisterCustomModel = async (spec: CustomModelSpec): Promise<boolean> => {
     try {
@@ -564,6 +577,7 @@ export default function App() {
             onClick={() => {
               setTab("models");
               void refreshModels();
+              void refreshModelUpdates();
             }}
           >
             <Icon name="cube" size={16} />
@@ -650,6 +664,7 @@ export default function App() {
           <div className="page">
             <ModelsView
               models={models}
+              updates={modelUpdates}
               progress={downloadProgress}
               downloading={downloading}
               activeModelIds={activeModelIds}

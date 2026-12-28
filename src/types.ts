@@ -145,6 +145,22 @@ export interface HfDownloadModelSpec {
   language?: string | null;
 }
 
+export interface HfModelUpdateState {
+  model_id: string;
+  pinned_revision: string;
+  latest_sha: string;
+  update_available: boolean;
+}
+
+export interface HfModelUpdateOutcome {
+  needs_repick: boolean;
+  model_id: string;
+  repo_id: string;
+  latest_sha: string;
+  missing_files: string[];
+  model: ModelMetadata | null;
+}
+
 export interface CustomModelSpec {
   name: string;
   backend: ModelBackend;

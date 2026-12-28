@@ -219,6 +219,29 @@ pub struct HfDownloadModelSpec {
     pub language: Option<String>,
 }
 
+/// Update state of one `hf_download` model compared with its repository HEAD.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HfModelUpdateState {
+    pub model_id: String,
+    pub pinned_revision: String,
+    pub latest_sha: String,
+    pub update_available: bool,
+}
+
+/// Result of updating an `hf_download` model to the latest revision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HfModelUpdateOutcome {
+    /// True when a recorded filename vanished upstream and the user must re-pick files.
+    pub needs_repick: bool,
+    pub model_id: String,
+    pub repo_id: String,
+    pub latest_sha: String,
+    /// Recorded filenames missing from the latest revision (only when `needs_repick`).
+    pub missing_files: Vec<String>,
+    /// Updated model metadata when the update completed.
+    pub model: Option<ModelMetadata>,
+}
+
 static CATALOG: LazyLock<Vec<ModelCatalogEntry>> = LazyLock::new(|| {
     vec![
         ModelCatalogEntry {
@@ -1228,6 +1251,293 @@ pub(crate) async fn download_hf_download_model_at(
     model.installed = true;
     db.save_model(&model)?;
     Ok(model)
+}
+
+/// Compare every `hf_download` model's pinned revision with its repository
+/// HEAD. Best-effort: models whose repository cannot be checked (offline,
+/// gated without token, missing, rate limited) are skipped.
+pub async fn check_hf_model_updates(db: &Database) -> Result<Vec<HfModelUpdateState>> {
+    let token = crate::hf_repo::hf_token_from_env();
+    check_hf_model_updates_at(db, crate::hf_repo::HF_HUB_BASE_URL, token.as_deref()).await
+}
+
+pub(crate) async fn check_hf_model_updates_at(
+    db: &Database,
+    base_url: &str,
+    token: Option<&str>,
+) -> Result<Vec<HfModelUpdateState>> {
+    let mut states = Vec::new();
+    for model in db.list_models()? {
+        if model.source_kind != ModelSourceKind::HfDownload {
+            continue;
+        }
+        let Some(repo_id) = model
+            .hf_repo
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        else {
+            continue;
+        };
+        let Some(pinned) = model
+            .hf_revision
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        else {
+            continue;
+        };
+        let Ok(latest_sha) = crate::hf_repo::fetch_repo_head_sha(base_url, repo_id, token).await
+        else {
+            continue;
+        };
+        states.push(HfModelUpdateState {
+            model_id: model.id.clone(),
+            pinned_revision: pinned.to_string(),
+            update_available: !pinned.eq_ignore_ascii_case(&latest_sha),
+            latest_sha,
+        });
+    }
+    Ok(states)
+}
+
+/// Re-download an `hf_download` model at its repository's latest revision.
+///
+/// The latest revision's file list is checked first; if any recorded filename
+/// is gone, `needs_repick` is returned with `missing_files` and the working
+/// files and pinned record stay untouched. Otherwise the same recorded
+/// filenames are downloaded at the latest revision into a staging folder,
+/// then swapped into place so stale files are removed and any failure leaves
+/// the old files intact. The pinned revision, checksums and paths are updated
+/// on success.
+pub async fn update_hf_download_model(
+    db: &Database,
+    model_id: &str,
+    models_dir: &Path,
+    cancel: Option<&CancelToken>,
+    on_progress: Option<DownloadProgressCallback<'_>>,
+) -> Result<HfModelUpdateOutcome> {
+    let token = crate::hf_repo::hf_token_from_env();
+    update_hf_download_model_at(
+        db,
+        model_id,
+        models_dir,
+        crate::hf_repo::HF_HUB_BASE_URL,
+        token.as_deref(),
+        cancel,
+        on_progress,
+    )
+    .await
+}
+
+pub(crate) async fn update_hf_download_model_at(
+    db: &Database,
+    model_id: &str,
+    models_dir: &Path,
+    base_url: &str,
+    token: Option<&str>,
+    cancel: Option<&CancelToken>,
+    on_progress: Option<DownloadProgressCallback<'_>>,
+) -> Result<HfModelUpdateOutcome> {
+    let mut model = db.get_model(model_id)?;
+    if model.source_kind != ModelSourceKind::HfDownload {
+        return Err(CoreError::Model(format!(
+            "`{model_id}` is not a Hugging Face download model"
+        )));
+    }
+    let repo_id = model
+        .hf_repo
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| {
+            CoreError::Model(format!(
+                "model `{}` has no Hugging Face repository recorded; re-add it from the Models tab",
+                model.name
+            ))
+        })?;
+    crate::hf_repo::validate_hf_repo_id(&repo_id)?;
+    if model
+        .hf_revision
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .is_none()
+    {
+        return Err(CoreError::Model(format!(
+            "model `{}` has no pinned revision recorded; re-add it from the Models tab",
+            model.name
+        )));
+    }
+    if model.hf_files.is_empty() {
+        return Err(CoreError::Model(format!(
+            "model `{}` has no files recorded; re-add it from the Models tab",
+            model.name
+        )));
+    }
+
+    let latest_sha = crate::hf_repo::fetch_repo_head_sha(base_url, &repo_id, token).await?;
+    let latest_files =
+        crate::hf_repo::fetch_repo_revision_files(base_url, &repo_id, &latest_sha, token).await?;
+    let missing_files: Vec<String> = model
+        .hf_files
+        .iter()
+        .filter(|recorded| {
+            !latest_files
+                .iter()
+                .any(|fresh| fresh.path == recorded.path)
+        })
+        .map(|recorded| recorded.path.clone())
+        .collect();
+    if !missing_files.is_empty() {
+        return Ok(HfModelUpdateOutcome {
+            needs_repick: true,
+            model_id: model.id.clone(),
+            repo_id,
+            latest_sha,
+            missing_files,
+            model: None,
+        });
+    }
+
+    let mut expected_files: Vec<HfModelFile> = Vec::with_capacity(model.hf_files.len());
+    let mut pinned: Vec<PinnedFile> = Vec::with_capacity(model.hf_files.len());
+    for recorded in &model.hf_files {
+        let fresh = latest_files
+            .iter()
+            .find(|fresh| fresh.path == recorded.path)
+            .ok_or_else(|| {
+                CoreError::Model(format!(
+                    "file `{}` is missing at revision {latest_sha}",
+                    recorded.path
+                ))
+            })?;
+        expected_files.push(HfModelFile {
+            path: recorded.path.clone(),
+            size_bytes: fresh.size_bytes,
+            sha256: fresh.sha256.clone(),
+            role: recorded.role,
+        });
+        pinned.push(PinnedFile {
+            path: recorded.path.clone(),
+            url: crate::hf_repo::resolve_file_url(
+                base_url, &repo_id, &latest_sha, &recorded.path,
+            ),
+            size_bytes: fresh.size_bytes,
+            sha256: fresh.sha256.clone(),
+        });
+    }
+
+    let (model_dir, _) = checked_app_owned_dir(&model, models_dir, "update")?;
+    let slug = model_dir
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "model".to_string());
+    let staging_dir = models_dir.join(format!(".{slug}-update-{}", new_id()));
+    let downloaded =
+        match download_pinned_files_with_token(&pinned, &staging_dir, token, cancel, on_progress)
+            .await
+        {
+            Ok(files) => files,
+            Err(err) => {
+                let _ = std::fs::remove_dir_all(&staging_dir);
+                return Err(err);
+            }
+        };
+    let new_files = match merge_downloaded_hf_files(&expected_files, &downloaded) {
+        Ok(files) => files,
+        Err(err) => {
+            let _ = std::fs::remove_dir_all(&staging_dir);
+            return Err(err);
+        }
+    };
+    let Some(main_file) = new_files.iter().find(|file| file.role == HfFileRole::Main) else {
+        let _ = std::fs::remove_dir_all(&staging_dir);
+        return Err(CoreError::Model(format!(
+            "model `{}` has no main file recorded",
+            model.name
+        )));
+    };
+    let main_local = model_dir.join(&main_file.path);
+    let primary_sha = main_file.sha256.clone().unwrap_or_default();
+    let total_size: u64 = new_files.iter().map(|file| file.size_bytes).sum();
+    let vocab_path = new_files
+        .iter()
+        .find(|file| file.role == HfFileRole::Vocab)
+        .map(|vocab| model_dir.join(&vocab.path).to_string_lossy().to_string());
+
+    let backup_dir = models_dir.join(format!(".{slug}-old-{}", new_id()));
+    let had_existing = model_dir.exists();
+    if had_existing
+        && let Err(err) = std::fs::rename(&model_dir, &backup_dir)
+    {
+        let _ = std::fs::remove_dir_all(&staging_dir);
+        return Err(CoreError::Model(format!(
+            "failed to replace model folder `{}`: {err}",
+            model_dir.display()
+        )));
+    }
+    if let Err(err) = std::fs::rename(&staging_dir, &model_dir) {
+        if had_existing {
+            let _ = std::fs::rename(&backup_dir, &model_dir);
+        }
+        let _ = std::fs::remove_dir_all(&staging_dir);
+        return Err(CoreError::Model(format!(
+            "failed to install updated model folder `{}`: {err}",
+            model_dir.display()
+        )));
+    }
+
+    model.hf_files = new_files;
+    model.hf_revision = Some(latest_sha.clone());
+    model.model_path = Some(main_local.to_string_lossy().to_string());
+    model.vocab_path = vocab_path;
+    model.size_bytes = Some(total_size);
+    model.sha256 = Some(primary_sha);
+    model.installed = true;
+    model.description = Some(format!(
+        "Hugging Face repository `{repo_id}` pinned at revision {latest_sha}."
+    ));
+    if let Err(err) = db.save_model(&model) {
+        let _ = std::fs::remove_dir_all(&model_dir);
+        if had_existing {
+            let _ = std::fs::rename(&backup_dir, &model_dir);
+        }
+        return Err(err);
+    }
+    if had_existing {
+        let _ = std::fs::remove_dir_all(&backup_dir);
+    }
+
+    Ok(HfModelUpdateOutcome {
+        needs_repick: false,
+        model_id: model.id.clone(),
+        repo_id,
+        latest_sha,
+        missing_files: Vec::new(),
+        model: Some(model),
+    })
+}
+
+fn merge_downloaded_hf_files(
+    recorded: &[HfModelFile],
+    downloaded: &[DownloadedFile],
+) -> Result<Vec<HfModelFile>> {
+    let mut updated = Vec::with_capacity(recorded.len());
+    for file in recorded {
+        let result = downloaded
+            .iter()
+            .find(|candidate| candidate.path == file.path)
+            .ok_or_else(|| {
+                CoreError::Model(format!("download did not return `{}`", file.path))
+            })?;
+        let mut next = file.clone();
+        next.size_bytes = result.size_bytes;
+        next.sha256 = Some(result.sha256.clone());
+        updated.push(next);
+    }
+    Ok(updated)
 }
 
 /// Check every recorded file of an `hf_download` model: existence, size and
@@ -4097,5 +4407,456 @@ mod tests {
             .expect("uninstall no-op after failed download");
         assert_eq!(outcome.freed_bytes, 0);
         assert!(!outcome.model.installed);
+    }
+
+    struct UpdateHfServer {
+        addr: std::net::SocketAddr,
+        handle: tokio::task::JoinHandle<()>,
+    }
+
+    impl UpdateHfServer {
+        fn base_url(&self) -> String {
+            format!("http://127.0.0.1:{}", self.addr.port())
+        }
+    }
+
+    impl Drop for UpdateHfServer {
+        fn drop(&mut self) {
+            self.handle.abort();
+        }
+    }
+
+    async fn start_update_hf_server(
+        repo_id: &str,
+        head_sha: &str,
+        tree: Vec<(&str, u64, Option<&str>)>,
+        files: Vec<(&str, Vec<u8>)>,
+    ) -> UpdateHfServer {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let repo_id = repo_id.to_string();
+        let head_sha = head_sha.to_string();
+        let tree_json = serde_json::Value::Array(
+            tree.into_iter()
+                .map(|(path, size, oid)| {
+                    let mut entry = serde_json::json!({"type": "file", "path": path, "size": size});
+                    if let Some(oid) = oid {
+                        entry["lfs"] = serde_json::json!({"oid": oid, "size": size});
+                    }
+                    entry
+                })
+                .collect(),
+        );
+        let files: std::collections::HashMap<String, Vec<u8>> = files
+            .into_iter()
+            .map(|(path, bytes)| (path.to_string(), bytes))
+            .collect();
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buffer = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    let read = socket.read(&mut chunk).await.unwrap_or(0);
+                    if read == 0 {
+                        break;
+                    }
+                    buffer.extend_from_slice(&chunk[..read]);
+                    if buffer.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let text = String::from_utf8_lossy(&buffer).to_string();
+                let target = text
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/")
+                    .to_string();
+                let path_only = target.split('?').next().unwrap_or("/").to_string();
+                let info_path = format!("/api/models/{repo_id}");
+                let tree_prefix = format!("/api/models/{repo_id}/tree/");
+                let resolve_prefix = format!("/{repo_id}/resolve/{head_sha}/");
+                let (status, content_type, body) = if path_only == info_path {
+                    (
+                        200u16,
+                        "application/json",
+                        serde_json::to_vec(&serde_json::json!({"sha": head_sha})).expect("json"),
+                    )
+                } else if path_only.starts_with(&tree_prefix) {
+                    (
+                        200u16,
+                        "application/json",
+                        serde_json::to_vec(&tree_json).expect("json"),
+                    )
+                } else if let Some(path) = path_only.strip_prefix(&resolve_prefix) {
+                    match files.get(path) {
+                        Some(bytes) => (200u16, "application/octet-stream", bytes.clone()),
+                        None => (404u16, "application/octet-stream", Vec::new()),
+                    }
+                } else {
+                    (404u16, "application/json", Vec::new())
+                };
+                let reason = match status {
+                    200 => "OK",
+                    404 => "Not Found",
+                    _ => "Error",
+                };
+                let header = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let mut response = header.into_bytes();
+                response.extend_from_slice(&body);
+                let _ = socket.write_all(&response).await;
+                let _ = socket.flush().await;
+            }
+        });
+        UpdateHfServer { addr, handle }
+    }
+
+    async fn install_hf_onnx_at_revision(
+        db: &Database,
+        models_dir: &Path,
+        repo_id: &str,
+        revision: &str,
+        main_bytes: &[u8],
+        vocab_bytes: &[u8],
+    ) -> ModelMetadata {
+        let main_oid = sha256_hex(main_bytes);
+        let mut main = hf_file(
+            "onnx/model.onnx",
+            main_bytes.len() as u64,
+            HfFileRole::Main,
+        );
+        main.sha256 = Some(main_oid.clone());
+        let spec = HfDownloadModelSpec {
+            repo_id: repo_id.to_string(),
+            revision: revision.to_string(),
+            name: "Update target".to_string(),
+            backend: ModelBackend::Onnx,
+            files: vec![
+                main,
+                hf_file("vocab.json", vocab_bytes.len() as u64, HfFileRole::Vocab),
+            ],
+            extra_args: None,
+            language: None,
+        };
+        let registered = register_hf_download_model(db, &spec, models_dir).expect("register");
+        let server = start_update_hf_server(
+            repo_id,
+            revision,
+            vec![
+                ("onnx/model.onnx", main_bytes.len() as u64, Some(main_oid.as_str())),
+                ("vocab.json", vocab_bytes.len() as u64, None),
+            ],
+            vec![
+                ("onnx/model.onnx", main_bytes.to_vec()),
+                ("vocab.json", vocab_bytes.to_vec()),
+            ],
+        )
+        .await;
+        let base_url = server.base_url();
+        download_hf_download_model_at(db, &registered.id, models_dir, &base_url, None, None, None)
+            .await
+            .expect("initial download")
+    }
+
+    #[tokio::test]
+    async fn hf_update_check_reports_up_to_date_and_available_revisions_best_effort() {
+        let db = Database::open_in_memory().expect("open");
+        let work = TempWorkDir::new("athanscribe-hf-update-check").expect("temp dir");
+        let models_dir = work.path().join("models");
+        register_catalog(&db).expect("catalog");
+        for (name, revision) in [("Current model", "rev-2"), ("Outdated model", "rev-1")] {
+            let spec = HfDownloadModelSpec {
+                repo_id: "owner/check-model".to_string(),
+                revision: revision.to_string(),
+                name: name.to_string(),
+                backend: ModelBackend::Gguf,
+                files: vec![hf_file("model.gguf", 10, HfFileRole::Main)],
+                extra_args: None,
+                language: None,
+            };
+            register_hf_download_model(&db, &spec, &models_dir).expect("register");
+        }
+        let server = start_update_hf_server("owner/check-model", "rev-2", Vec::new(), Vec::new())
+            .await;
+        let states = check_hf_model_updates_at(&db, &server.base_url(), None)
+            .await
+            .expect("check updates");
+        assert_eq!(states.len(), 2, "only hf_download models are checked");
+        let current = states
+            .iter()
+            .find(|state| state.pinned_revision == "rev-2")
+            .expect("current state");
+        assert!(!current.update_available);
+        assert_eq!(current.latest_sha, "rev-2");
+        let outdated = states
+            .iter()
+            .find(|state| state.pinned_revision == "rev-1")
+            .expect("outdated state");
+        assert!(outdated.update_available);
+        assert_eq!(outdated.latest_sha, "rev-2");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let offline_addr = listener.local_addr().expect("addr");
+        drop(listener);
+        let offline = check_hf_model_updates_at(
+            &db,
+            &format!("http://127.0.0.1:{}", offline_addr.port()),
+            None,
+        )
+        .await
+        .expect("best-effort offline check");
+        assert!(offline.is_empty());
+    }
+
+    #[tokio::test]
+    async fn hf_update_replaces_files_removes_stale_content_and_updates_checksums() {
+        let db = Database::open_in_memory().expect("open");
+        let work = TempWorkDir::new("athanscribe-hf-update-replace").expect("temp dir");
+        let models_dir = work.path().join("models");
+        let old_main = payload(4_000);
+        let old_vocab = b"old vocab".to_vec();
+        let installed = install_hf_onnx_at_revision(
+            &db,
+            &models_dir,
+            "owner/update-model",
+            "rev-1",
+            &old_main,
+            &old_vocab,
+        )
+        .await;
+        let model_dir = model_install_dir(&models_dir, &installed.id);
+        std::fs::write(model_dir.join("stale.bin"), b"stale").expect("stale file");
+
+        let new_main = payload(9_000);
+        let new_vocab = b"new vocab".to_vec();
+        let new_main_sha = sha256_hex(&new_main);
+        let new_vocab_sha = sha256_hex(&new_vocab);
+        let server = start_update_hf_server(
+            "owner/update-model",
+            "rev-2",
+            vec![
+                (
+                    "onnx/model.onnx",
+                    new_main.len() as u64,
+                    Some(new_main_sha.as_str()),
+                ),
+                ("vocab.json", new_vocab.len() as u64, None),
+            ],
+            vec![
+                ("onnx/model.onnx", new_main.clone()),
+                ("vocab.json", new_vocab.clone()),
+            ],
+        )
+        .await;
+        let outcome = update_hf_download_model_at(
+            &db,
+            &installed.id,
+            &models_dir,
+            &server.base_url(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("update");
+        assert!(!outcome.needs_repick);
+        assert!(outcome.missing_files.is_empty());
+        assert_eq!(outcome.latest_sha, "rev-2");
+        assert_eq!(outcome.repo_id, "owner/update-model");
+
+        let updated = db.get_model(&installed.id).expect("stored row");
+        assert_eq!(updated.hf_revision.as_deref(), Some("rev-2"));
+        assert!(updated.installed);
+        assert_eq!(
+            updated.size_bytes,
+            Some((new_main.len() + new_vocab.len()) as u64)
+        );
+        assert_eq!(updated.sha256.as_deref(), Some(new_main_sha.as_str()));
+        assert!(
+            updated
+                .description
+                .as_deref()
+                .unwrap_or("")
+                .contains("rev-2")
+        );
+        let main_record = updated
+            .hf_files
+            .iter()
+            .find(|file| file.role == HfFileRole::Main)
+            .expect("main record");
+        assert_eq!(main_record.size_bytes, new_main.len() as u64);
+        assert_eq!(main_record.sha256.as_deref(), Some(new_main_sha.as_str()));
+        let vocab_record = updated
+            .hf_files
+            .iter()
+            .find(|file| file.role == HfFileRole::Vocab)
+            .expect("vocab record");
+        assert_eq!(vocab_record.size_bytes, new_vocab.len() as u64);
+        assert_eq!(vocab_record.sha256.as_deref(), Some(new_vocab_sha.as_str()));
+
+        assert_eq!(
+            std::fs::read(model_dir.join("onnx").join("model.onnx")).expect("new main"),
+            new_main
+        );
+        assert_eq!(
+            std::fs::read(model_dir.join("vocab.json")).expect("new vocab"),
+            new_vocab
+        );
+        assert!(!model_dir.join("stale.bin").exists(), "stale files are removed");
+        let hidden_leftovers: Vec<String> = std::fs::read_dir(&models_dir)
+            .expect("models dir")
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.starts_with('.'))
+            .collect();
+        assert!(hidden_leftovers.is_empty(), "{hidden_leftovers:?}");
+        verify_installed_model(&updated)
+            .await
+            .expect("updated model verifies");
+    }
+
+    #[tokio::test]
+    async fn hf_update_vanished_file_returns_repick_and_keeps_working_files() {
+        let db = Database::open_in_memory().expect("open");
+        let work = TempWorkDir::new("athanscribe-hf-update-vanished").expect("temp dir");
+        let models_dir = work.path().join("models");
+        let old_main = payload(3_000);
+        let old_vocab = b"old vocab".to_vec();
+        let installed = install_hf_onnx_at_revision(
+            &db,
+            &models_dir,
+            "owner/vanish-model",
+            "rev-1",
+            &old_main,
+            &old_vocab,
+        )
+        .await;
+        let model_dir = model_install_dir(&models_dir, &installed.id);
+        let new_main = payload(5_000);
+        let new_main_sha = sha256_hex(&new_main);
+        let server = start_update_hf_server(
+            "owner/vanish-model",
+            "rev-2",
+            vec![(
+                "onnx/model.onnx",
+                new_main.len() as u64,
+                Some(new_main_sha.as_str()),
+            )],
+            vec![("onnx/model.onnx", new_main)],
+        )
+        .await;
+        let outcome = update_hf_download_model_at(
+            &db,
+            &installed.id,
+            &models_dir,
+            &server.base_url(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("update outcome");
+        assert!(outcome.needs_repick);
+        assert_eq!(outcome.missing_files, vec!["vocab.json".to_string()]);
+        assert_eq!(outcome.latest_sha, "rev-2");
+        assert_eq!(outcome.repo_id, "owner/vanish-model");
+        assert_eq!(outcome.model, None);
+
+        assert_eq!(
+            std::fs::read(model_dir.join("onnx").join("model.onnx")).expect("old main"),
+            old_main
+        );
+        assert_eq!(
+            std::fs::read(model_dir.join("vocab.json")).expect("old vocab"),
+            old_vocab
+        );
+        let stored = db.get_model(&installed.id).expect("row");
+        assert_eq!(stored.hf_revision.as_deref(), Some("rev-1"));
+        assert!(stored.installed);
+        assert_eq!(stored, installed);
+    }
+
+    #[tokio::test]
+    async fn hf_update_failure_keeps_old_files_and_revision_intact() {
+        let db = Database::open_in_memory().expect("open");
+        let work = TempWorkDir::new("athanscribe-hf-update-failure").expect("temp dir");
+        let models_dir = work.path().join("models");
+        let old_main = payload(3_500);
+        let old_vocab = b"old vocab".to_vec();
+        let installed = install_hf_onnx_at_revision(
+            &db,
+            &models_dir,
+            "owner/fail-model",
+            "rev-1",
+            &old_main,
+            &old_vocab,
+        )
+        .await;
+        let model_dir = model_install_dir(&models_dir, &installed.id);
+        let new_main = payload(6_000);
+        let new_vocab = b"new vocab".to_vec();
+        let new_main_sha = sha256_hex(&new_main);
+        // The tree lists both files, but only the main file can be served.
+        let server = start_update_hf_server(
+            "owner/fail-model",
+            "rev-2",
+            vec![
+                (
+                    "onnx/model.onnx",
+                    new_main.len() as u64,
+                    Some(new_main_sha.as_str()),
+                ),
+                ("vocab.json", new_vocab.len() as u64, None),
+            ],
+            vec![("onnx/model.onnx", new_main)],
+        )
+        .await;
+        let err = update_hf_download_model_at(
+            &db,
+            &installed.id,
+            &models_dir,
+            &server.base_url(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect_err("update failure");
+        assert!(err.to_string().contains("404"), "{err}");
+
+        assert_eq!(
+            std::fs::read(model_dir.join("onnx").join("model.onnx")).expect("old main"),
+            old_main
+        );
+        assert_eq!(
+            std::fs::read(model_dir.join("vocab.json")).expect("old vocab"),
+            old_vocab
+        );
+        let stored = db.get_model(&installed.id).expect("row");
+        assert_eq!(stored, installed);
+        assert_eq!(stored.hf_revision.as_deref(), Some("rev-1"));
+        assert!(stored.installed);
+        let hidden_leftovers: Vec<String> = std::fs::read_dir(&models_dir)
+            .expect("models dir")
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.starts_with('.'))
+            .collect();
+        assert!(hidden_leftovers.is_empty(), "{hidden_leftovers:?}");
+        verify_installed_model(&stored)
+            .await
+            .expect("old model still verifies");
     }
 }

@@ -12,6 +12,7 @@ const {
   hfRoleLabel,
   hfSelectionReason,
   selectedHfFiles,
+  selectionForPaths,
   suggestedHfSelection,
   toggleHfFile,
 } = await import(
@@ -140,6 +141,22 @@ test("suggested selection only includes enabled suggested files", () => {
     [],
     "disabled suggestion is not selected",
   );
+});
+
+test("selectionForPaths keeps matching enabled files one per role for re-picks", () => {
+  assert.deepEqual(
+    selectionForPaths(onnxInspection, ["freococo.onnx", "vocab_alt.json", "config.json"]),
+    ["freococo.onnx", "vocab_alt.json"],
+  );
+  assert.deepEqual(
+    selectionForPaths(onnxInspection, ["vocab.json", "vocab_alt.json"]),
+    ["vocab.json"],
+  );
+  assert.deepEqual(
+    selectionForPaths(ggufInspection, ["qwen-Q4_K_M.gguf", "model-q8_0.gguf"]),
+    ["model-q8_0.gguf"],
+  );
+  assert.deepEqual(selectionForPaths(ggufInspection, ["missing.gguf"]), []);
 });
 
 test("toggling keeps one file per role and ignores disabled or supporting files", () => {
