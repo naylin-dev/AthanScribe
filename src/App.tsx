@@ -134,6 +134,7 @@ export default function App() {
   const [jobsLoading, setJobsLoading] = useState(false);
   const [models, setModels] = useState<ModelMetadata[]>([]);
   const [modelUpdates, setModelUpdates] = useState<Record<string, HfModelUpdateState>>({});
+  const updateCheckSeqRef = useRef(0);
 
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [transcript, setTranscript] = useState<JobTranscript | null>(null);
@@ -192,8 +193,12 @@ export default function App() {
   }, [notify]);
 
   const refreshModelUpdates = useCallback(async () => {
+    const requestId = ++updateCheckSeqRef.current;
     try {
-      setModelUpdates(updateStatesById(await api.checkModelUpdates()));
+      const states = updateStatesById(await api.checkModelUpdates());
+      if (updateCheckSeqRef.current === requestId) {
+        setModelUpdates(states);
+      }
     } catch {
       // Best-effort and silent when offline or the token is missing/rejected.
     }

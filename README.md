@@ -261,8 +261,9 @@ app-owned storage without Python or `huggingface_hub`.
 - **Uninstall** deletes the downloaded files (both files of a Qwen3-ASR pair
   together) and keeps the pinned registration and `hf_download` record, so the
   model can be downloaded again later. **Remove** deletes the registration and
-  its app-owned folder. Local files outside the app folder and existing
-  transcripts/job history links are kept.
+  its app-owned folder. Local files outside the app folder are kept, and
+  existing transcripts and job history are kept, but runs no longer reference
+  the removed model — the transcript editor shows `MockTranscriber` for them.
 - Old **legacy `hf_repo` models still work**: they keep resolving through the
   Python sidecar / `huggingface_hub` exactly as before, while models added
   through this browser use `hf_download` with local downloaded paths.

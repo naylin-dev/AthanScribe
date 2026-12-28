@@ -14,8 +14,6 @@ pub mod models;
 pub mod models_manager;
 pub mod myanmar;
 pub mod pipeline;
-#[cfg(test)]
-mod test_support;
 
 #[cfg(feature = "onnx")]
 pub use asr::{OnnxCtcTranscriber, decode_ctc_ids, decode_ctc_logits, load_ctc_vocab};

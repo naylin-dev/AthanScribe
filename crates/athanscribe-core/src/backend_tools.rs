@@ -72,7 +72,6 @@ fn tool_available(override_value: Option<&str>, tool: &str, search_dirs: &[PathB
 mod tests {
     use super::*;
     use crate::audio::TempWorkDir;
-    use crate::test_support::EnvGuard;
 
     fn write_tool(dir: &Path, name: &str, executable: bool) -> PathBuf {
         std::fs::create_dir_all(dir).expect("tool dir");
@@ -164,13 +163,31 @@ mod tests {
 
     #[test]
     fn detect_reads_overrides_from_environment() {
+        const CHILD_ENV: &str = "ATHANSCRIBE_TEST_BACKEND_TOOLS_CHILD";
+        if std::env::var_os(CHILD_ENV).is_some() {
+            let tools = detect_backend_tools();
+            assert!(tools.whisper_cli);
+            assert!(tools.llama_server);
+            return;
+        }
         let work = TempWorkDir::new("athanscribe-backend-tools-runtime").expect("temp dir");
         let whisper = write_tool(work.path(), "custom-whisper", true);
         let llama = write_tool(work.path(), "custom-llama", true);
-        let _whisper_guard = EnvGuard::set(WHISPER_CLI_ENV, &whisper.to_string_lossy());
-        let _llama_guard = EnvGuard::set(LLAMA_SERVER_ENV, &llama.to_string_lossy());
-        let tools = detect_backend_tools();
-        assert!(tools.whisper_cli);
-        assert!(tools.llama_server);
+        let exe = std::env::current_exe().expect("test binary");
+        let output = std::process::Command::new(exe)
+            .arg("--exact")
+            .arg("backend_tools::tests::detect_reads_overrides_from_environment")
+            .arg("--nocapture")
+            .env(CHILD_ENV, "1")
+            .env(WHISPER_CLI_ENV, &whisper)
+            .env(LLAMA_SERVER_ENV, &llama)
+            .output()
+            .expect("run child test");
+        assert!(
+            output.status.success(),
+            "stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }

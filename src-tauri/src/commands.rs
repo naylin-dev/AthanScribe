@@ -601,16 +601,18 @@ pub async fn update_hf_download_model(
     model_id: String,
 ) -> Result<HfModelUpdateOutcome, String> {
     let _reservation = reserve_update(&state.model_ops, &model_id)?;
+    let token = state.register_download_cancel(&model_id);
     let db_path = state.db_path.clone();
     let models_dir = state.models_dir.clone();
     let id = model_id.clone();
-    tokio::task::spawn_blocking(move || {
+    let joined = tokio::task::spawn_blocking(move || {
         run_db_async(db_path, |db| async move {
-            update_hf_download_model_core(&db, &id, &models_dir, None, None).await
+            update_hf_download_model_core(&db, &id, &models_dir, Some(&token), None).await
         })
     })
-    .await
-    .map_err(|err| format!("model update task failed: {err}"))?
+    .await;
+    state.clear_download_cancel(&model_id);
+    joined.map_err(|err| format!("model update task failed: {err}"))?
 }
 
 #[tauri::command]
@@ -620,16 +622,18 @@ pub async fn repick_hf_download_model(
     spec: HfDownloadModelSpec,
 ) -> Result<HfModelUpdateOutcome, String> {
     let _reservation = reserve_update(&state.model_ops, &model_id)?;
+    let token = state.register_download_cancel(&model_id);
     let db_path = state.db_path.clone();
     let models_dir = state.models_dir.clone();
     let id = model_id.clone();
-    tokio::task::spawn_blocking(move || {
+    let joined = tokio::task::spawn_blocking(move || {
         run_db_async(db_path, |db| async move {
-            repick_hf_download_model_core(&db, &id, &spec, &models_dir, None, None).await
+            repick_hf_download_model_core(&db, &id, &spec, &models_dir, Some(&token), None).await
         })
     })
-    .await
-    .map_err(|err| format!("model re-pick task failed: {err}"))?
+    .await;
+    state.clear_download_cancel(&model_id);
+    joined.map_err(|err| format!("model re-pick task failed: {err}"))?
 }
 
 #[tauri::command]
@@ -1146,12 +1150,14 @@ mod tests {
                         size_bytes: main_bytes.len() as u64,
                         sha256: None,
                         role: athanscribe_core::HfFileRole::Main,
+                        backend: None,
                     },
                     athanscribe_core::HfModelFile {
                         path: "mmproj-f16.gguf".to_string(),
                         size_bytes: projector_bytes.len() as u64,
                         sha256: None,
                         role: athanscribe_core::HfFileRole::Mmproj,
+                        backend: None,
                     },
                 ],
                 extra_args: None,
@@ -1271,6 +1277,7 @@ mod tests {
                     size_bytes: 100,
                     sha256: None,
                     role: athanscribe_core::HfFileRole::Main,
+                    backend: None,
                 }],
                 extra_args: None,
                 language: None,

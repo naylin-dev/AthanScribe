@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { api, errorMessage, formatBytes } from "../api";
 import { backendToolHint } from "../backendTools";
@@ -58,6 +58,21 @@ const HF_BACKEND_OPTIONS = BACKEND_OPTIONS.filter(
     option.value === "gguf" || option.value === "onnx" || option.value === "qwen3_asr",
 );
 
+function backendLabel(backend: ModelBackend): string {
+  switch (backend) {
+    case "gguf":
+      return "GGUF (whisper.cpp)";
+    case "qwen3_asr":
+      return "Qwen3-ASR GGUF (llama.cpp)";
+    case "onnx":
+      return "ONNX CTC";
+    case "seamless":
+      return "Seamless (Python sidecar)";
+    case "custom_sidecar":
+      return "Custom sidecar script";
+  }
+}
+
 type DialogKind = "uninstall" | "remove";
 
 interface DialogAction {
@@ -97,6 +112,7 @@ export default function ModelsView({
   const [submitting, setSubmitting] = useState(false);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [repickModelId, setRepickModelId] = useState<string | null>(null);
+  const inspectionSeqRef = useRef(0);
 
   const [dialogAction, setDialogAction] = useState<DialogAction | null>(null);
   const [installInfo, setInstallInfo] = useState<ModelInstallInfo | null>(null);
@@ -133,6 +149,8 @@ export default function ModelsView({
   };
 
   const resetForm = () => {
+    inspectionSeqRef.current += 1;
+    setCheckingRepo(false);
     setName("");
     setSourceKind("local_file");
     setBackend("onnx");
@@ -148,6 +166,8 @@ export default function ModelsView({
   };
 
   const selectSource = (kind: ModelSourceKind) => {
+    inspectionSeqRef.current += 1;
+    setCheckingRepo(false);
     setSourceKind(kind);
     setModelPath("");
     setProjectorPath("");
@@ -213,13 +233,15 @@ export default function ModelsView({
     id: string,
     options?: { name?: string; paths?: string[] },
   ) => {
-    if (!id || checkingRepo) return;
+    if (!id) return;
+    const requestId = ++inspectionSeqRef.current;
     setCheckingRepo(true);
     setRepoError(null);
     setInspection(null);
     setSelectedPaths([]);
     try {
       const result = await api.inspectHfRepo(id);
+      if (inspectionSeqRef.current !== requestId) return;
       setInspection(result);
       const kept = options?.paths?.length
         ? selectionForPaths(result, options.paths)
@@ -245,15 +267,21 @@ export default function ModelsView({
         setBackend("gguf");
       }
     } catch (error) {
-      setRepoError(errorMessage(error));
+      if (inspectionSeqRef.current === requestId) {
+        setRepoError(errorMessage(error));
+      }
     } finally {
-      setCheckingRepo(false);
+      if (inspectionSeqRef.current === requestId) {
+        setCheckingRepo(false);
+      }
     }
   };
 
   const handleCheckRepository = () => void checkRepository(repoId.trim());
 
   const openRepoBrowser = (repoIdValue: string, model: ModelMetadata) => {
+    inspectionSeqRef.current += 1;
+    setCheckingRepo(false);
     setFormOpen(true);
     setSourceKind("hf_repo");
     setModelPath("");
@@ -262,6 +290,7 @@ export default function ModelsView({
     setSelectedPaths([]);
     setRepoId(repoIdValue);
     setRepickModelId(model.id);
+    setExtraArgs(model.extra_args ?? "");
     if (backend !== "gguf" && backend !== "onnx" && backend !== "qwen3_asr") {
       setBackend("gguf");
     }
@@ -296,7 +325,12 @@ export default function ModelsView({
         onRefresh();
       }
     } catch (error) {
-      notify("error", errorMessage(error), "Model update failed");
+      const message = errorMessage(error);
+      if (message.toLowerCase().includes("cancel")) {
+        notify("info", "Model update was cancelled.", "Update cancelled");
+      } else {
+        notify("error", message, "Model update failed");
+      }
     } finally {
       setUpdatingId(null);
     }
@@ -332,7 +366,12 @@ export default function ModelsView({
             setFormOpen(false);
             onRefresh();
           } catch (error) {
-            notify("error", errorMessage(error), "Model update failed");
+            const message = errorMessage(error);
+            if (message.toLowerCase().includes("cancel")) {
+              notify("info", "Model update was cancelled.", "Update cancelled");
+            } else {
+              notify("error", message, "Model update failed");
+            }
           }
           return;
         }
@@ -589,17 +628,28 @@ export default function ModelsView({
                 <div className="model-actions">
                   {isHfDownload ? (
                     <>
-                      {badge.visible && (
+                      {isUpdating ? (
                         <button
                           type="button"
-                          className="btn btn-primary btn-sm"
-                          onClick={() => void handleUpdate(model)}
-                          disabled={!updateDecision.allowed}
-                          title={updateDecision.reason ?? "Download the latest revision"}
+                          className="btn btn-danger btn-sm"
+                          onClick={() => onCancel(model.id)}
                         >
-                          <Icon name="refresh" size={14} />
-                          {isUpdating ? "Updating…" : "Update"}
+                          <Icon name="xCircle" size={14} />
+                          Cancel update
                         </button>
+                      ) : (
+                        badge.visible && (
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            onClick={() => void handleUpdate(model)}
+                            disabled={!updateDecision.allowed}
+                            title={updateDecision.reason ?? "Download the latest revision"}
+                          >
+                            <Icon name="refresh" size={14} />
+                            Update
+                          </button>
+                        )
                       )}
                       {isDownloading ? (
                         <button
@@ -790,6 +840,8 @@ export default function ModelsView({
                       value={repoId}
                       placeholder="owner/repo"
                       onChange={(event) => {
+                        inspectionSeqRef.current += 1;
+                        setCheckingRepo(false);
                         setRepoId(event.target.value);
                         setInspection(null);
                         setRepoError(null);
@@ -843,11 +895,7 @@ export default function ModelsView({
                   <p className="field-hint">
                     Revision <code className="mono">{inspection.revision_sha.slice(0, 12)}</code>
                     {inspection.suggestions.backend
-                      ? ` — suggested backend: ${
-                          inspection.suggestions.backend === "gguf"
-                            ? "GGUF (whisper.cpp)"
-                            : "ONNX CTC"
-                        }`
+                      ? ` — suggested backend: ${backendLabel(inspection.suggestions.backend)}`
                       : ` — ${inspection.suggestions.reason ?? "No usable files for this version yet."}`}
                   </p>
                   <ul className="hf-file-list">
@@ -986,6 +1034,16 @@ export default function ModelsView({
             </div>
 
             <div className="form-actions">
+              {submitting && isHfSource && repickModelId && (
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  onClick={() => onCancel(repickModelId)}
+                >
+                  <Icon name="xCircle" size={14} />
+                  Cancel update
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn-secondary"

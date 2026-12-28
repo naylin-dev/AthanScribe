@@ -8,7 +8,8 @@
 //! sent as a bearer token for API and file requests; it is never logged or
 //! included in errors.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +22,12 @@ pub const HF_HUB_BASE_URL: &str = "https://huggingface.co";
 const GGUF_HEADER_PROBE_BYTES: usize = 64 * 1024;
 /// Inclusive range end for the GGUF architecture probe.
 const GGUF_PROBE_RANGE_END: usize = GGUF_HEADER_PROBE_BYTES - 1;
+/// Connection timeout for Hugging Face metadata requests.
+const HF_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Total request timeout for Hugging Face metadata requests.
+const HF_METADATA_TIMEOUT: Duration = Duration::from_secs(60);
+/// Maximum tree pages followed for one revision.
+const HF_TREE_MAX_PAGES: usize = 100;
 /// Disabled reason for Qwen3-ASR main files when no projector is in the repo.
 const QWEN3_NO_PROJECTOR_REASON: &str =
     "Qwen3-ASR needs an mmproj projector GGUF file in the repository";
@@ -36,6 +43,8 @@ pub struct HfRepoFile {
     pub sha256: Option<String>,
     /// Role guessed for this file.
     pub role: HfFileRole,
+    /// Backend this file is compatible with, when known.
+    pub backend: Option<ModelBackend>,
     /// Whether this version can download and run the file.
     pub enabled: bool,
     /// Short reason the file is disabled; `None` when enabled.
@@ -168,6 +177,8 @@ fn is_gated_flag(value: Option<&serde_json::Value>) -> bool {
 
 fn build_http_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
+        .connect_timeout(HF_CONNECT_TIMEOUT)
+        .timeout(HF_METADATA_TIMEOUT)
         .build()
         .map_err(|err| CoreError::Network(format!("could not create HTTP client: {err}")))
 }
@@ -211,12 +222,35 @@ async fn fetch_repo_tree_files(
     revision: &str,
     token: Option<&str>,
 ) -> Result<Vec<HfRevisionFile>> {
-    let tree_url = format!(
+    let mut url = format!(
         "{base}/api/models/{}/tree/{}?recursive=true",
         encode_path(repo_id),
         encode_path(revision)
     );
-    let tree = get_hf_json::<Vec<HfTreeEntry>>(client, &tree_url, repo_id, token).await?;
+    let mut visited = HashSet::new();
+    let mut tree: Vec<HfTreeEntry> = Vec::new();
+    loop {
+        if visited.len() >= HF_TREE_MAX_PAGES || !visited.insert(url.clone()) {
+            return Err(CoreError::Network(format!(
+                "Hugging Face tree pagination for `{repo_id}` did not end within {HF_TREE_MAX_PAGES} pages"
+            )));
+        }
+        let (page, link) =
+            get_hf_json_with_link::<Vec<HfTreeEntry>>(client, &url, repo_id, token).await?;
+        tree.extend(page);
+        let Some(next) = link.as_deref().and_then(parse_next_link) else {
+            break;
+        };
+        let current = reqwest::Url::parse(&url).map_err(|err| {
+            CoreError::Network(format!("invalid Hugging Face tree URL `{url}`: {err}"))
+        })?;
+        let next_url = current.join(&next).map_err(|err| {
+            CoreError::Network(format!(
+                "invalid Hugging Face tree next-page URL `{next}`: {err}"
+            ))
+        })?;
+        url = next_url.to_string();
+    }
     let mut files: Vec<HfRevisionFile> = Vec::new();
     for entry in tree {
         if let Some(kind) = entry.kind.as_deref()
@@ -244,6 +278,21 @@ async fn fetch_repo_tree_files(
     }
     files.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(files)
+}
+
+/// Extract the `rel="next"` target from a Hugging Face `Link` header.
+fn parse_next_link(header: &str) -> Option<String> {
+    for segment in header.split(',') {
+        let lower = segment.to_ascii_lowercase();
+        if !(lower.contains("rel=\"next\"") || lower.contains("rel=next")) {
+            continue;
+        }
+        let start = segment.find('<')?;
+        let rest = &segment[start + 1..];
+        let end = rest.find('>')?;
+        return Some(rest[..end].trim().to_string());
+    }
+    None
 }
 
 /// Fetch the current default-branch HEAD commit sha of a repository.
@@ -364,10 +413,11 @@ async fn inspect_hf_repo_at(
             },
         );
         files.push(HfRepoFile {
-            path: raw.path,
+            path: raw.path.clone(),
             size_bytes: raw.size_bytes,
             sha256: raw.sha256,
             role,
+            backend: compatible_backend(&raw.path, role, &architectures),
             enabled,
             disabled_reason,
         });
@@ -472,6 +522,17 @@ async fn get_hf_json<T: for<'de> Deserialize<'de>>(
     repo_id: &str,
     token: Option<&str>,
 ) -> Result<T> {
+    get_hf_json_with_link(client, url, repo_id, token)
+        .await
+        .map(|(value, _link)| value)
+}
+
+async fn get_hf_json_with_link<T: for<'de> Deserialize<'de>>(
+    client: &reqwest::Client,
+    url: &str,
+    repo_id: &str,
+    token: Option<&str>,
+) -> Result<(T, Option<String>)> {
     let mut request = client.get(url);
     if let Some(token) = token {
         request = request.bearer_auth(token);
@@ -484,16 +545,22 @@ async fn get_hf_json<T: for<'de> Deserialize<'de>>(
     if !response.status().is_success() {
         return Err(hf_status_error(response.status(), repo_id, token.is_some()));
     }
+    let link = response
+        .headers()
+        .get(reqwest::header::LINK)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
     let bytes = response.bytes().await.map_err(|err| {
         CoreError::Network(format!(
             "could not read the Hugging Face response for `{repo_id}`: {err}"
         ))
     })?;
-    serde_json::from_slice(&bytes).map_err(|err| {
+    let parsed = serde_json::from_slice(&bytes).map_err(|err| {
         CoreError::Network(format!(
             "could not parse the Hugging Face response for `{repo_id}`: {err}"
         ))
-    })
+    })?;
+    Ok((parsed, link))
 }
 
 fn hf_status_error(status: reqwest::StatusCode, repo_id: &str, has_token: bool) -> CoreError {
@@ -656,6 +723,32 @@ fn is_qwen3_architecture(architecture: &str) -> bool {
 
 fn is_whisper_architecture(architecture: &str) -> bool {
     architecture.trim().eq_ignore_ascii_case("whisper")
+}
+
+/// Backend that can run `path` given its role and probed GGUF architecture.
+fn compatible_backend(
+    path: &str,
+    role: HfFileRole,
+    architectures: &HashMap<String, Option<String>>,
+) -> Option<ModelBackend> {
+    match role {
+        HfFileRole::Main if is_gguf(path) => architectures
+            .get(path)
+            .and_then(|architecture| architecture.as_deref())
+            .and_then(|architecture| {
+                if is_whisper_architecture(architecture) {
+                    Some(ModelBackend::Gguf)
+                } else if is_qwen3_architecture(architecture) {
+                    Some(ModelBackend::Qwen3Asr)
+                } else {
+                    None
+                }
+            }),
+        HfFileRole::Main if is_onnx(path) => Some(ModelBackend::Onnx),
+        HfFileRole::Mmproj => Some(ModelBackend::Qwen3Asr),
+        HfFileRole::Vocab => Some(ModelBackend::Onnx),
+        _ => None,
+    }
 }
 
 /// Enabled GGUF main files whose probed architecture matches a backend.
@@ -943,7 +1036,6 @@ fn parse_gguf_architecture(data: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::EnvGuard;
     use serde_json::{Value, json};
     use std::net::SocketAddr;
     use std::sync::{Arc, Mutex};
@@ -984,6 +1076,7 @@ mod tests {
         sha: String,
         model_info: Value,
         tree: Value,
+        tree_next: Option<Value>,
         files: HashMap<String, Vec<u8>>,
         require_token: Option<String>,
         forced_api_status: Option<u16>,
@@ -996,6 +1089,7 @@ mod tests {
                 sha: sha.to_string(),
                 model_info: json!({"sha": sha}),
                 tree: Value::Array(Vec::new()),
+                tree_next: None,
                 files: files
                     .into_iter()
                     .map(|(path, bytes)| (path.to_string(), bytes))
@@ -1083,35 +1177,59 @@ mod tests {
                 let model_info_path = format!("/api/models/{}", config.repo_id);
                 let tree_prefix = format!("/api/models/{}/tree/", config.repo_id);
                 let resolve_prefix = format!("/{}/resolve/{}/", config.repo_id, config.sha);
-                let (status, content_type, body) = if let Some(status) = config.forced_api_status
+                let (status, content_type, body, link) = if let Some(status) =
+                    config.forced_api_status
                     && path_only == model_info_path
                 {
-                    (status, "application/json", b"{}".to_vec())
+                    (status, "application/json", b"{}".to_vec(), None)
                 } else if !authorized {
                     (
                         401,
                         "application/json",
                         b"{\"error\":\"unauthorized\"}".to_vec(),
+                        None,
                     )
                 } else if path_only == model_info_path {
                     (
                         200,
                         "application/json",
                         serde_json::to_vec(&config.model_info).expect("json"),
+                        None,
                     )
                 } else if path_only.starts_with(&tree_prefix) {
+                    let next_page = target.contains("cursor=next");
+                    let tree = if next_page {
+                        config
+                            .tree_next
+                            .as_ref()
+                            .cloned()
+                            .unwrap_or_else(|| Value::Array(Vec::new()))
+                    } else {
+                        config.tree.clone()
+                    };
+                    let link = if !next_page && config.tree_next.is_some() {
+                        Some(format!(
+                            "<http://127.0.0.1:{}/api/models/{}/tree/{}?recursive=true&cursor=next>; rel=\"next\"",
+                            addr.port(),
+                            config.repo_id,
+                            config.sha
+                        ))
+                    } else {
+                        None
+                    };
                     (
                         200,
                         "application/json",
-                        serde_json::to_vec(&config.tree).expect("json"),
+                        serde_json::to_vec(&tree).expect("json"),
+                        link,
                     )
                 } else if let Some(path) = path_only.strip_prefix(&resolve_prefix) {
                     match config.files.get(path) {
-                        Some(bytes) => (206, "application/octet-stream", bytes.clone()),
-                        None => (404, "application/octet-stream", Vec::new()),
+                        Some(bytes) => (206, "application/octet-stream", bytes.clone(), None),
+                        None => (404, "application/octet-stream", Vec::new(), None),
                     }
                 } else {
-                    (404, "application/json", b"{}".to_vec())
+                    (404, "application/json", b"{}".to_vec(), None)
                 };
                 let reason = match status {
                     200 => "OK",
@@ -1122,8 +1240,11 @@ mod tests {
                     429 => "Too Many Requests",
                     _ => "Error",
                 };
+                let link_header = link
+                    .map(|value| format!("Link: {value}\r\n"))
+                    .unwrap_or_default();
                 let header = format!(
-                    "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{link_header}Connection: close\r\n\r\n",
                     body.len()
                 );
                 let mut response = header.into_bytes();
@@ -1160,6 +1281,32 @@ mod tests {
         bytes.extend_from_slice(&8u32.to_le_bytes());
         push_string(&mut bytes, architecture);
         bytes
+    }
+
+    #[tokio::test]
+    async fn fetch_repo_revision_files_follows_tree_pagination() {
+        let mut config = FakeHfConfig::new("owner/paged", "sha-paged", Vec::new()).tree(vec![(
+            "page1.gguf",
+            10,
+            None,
+        )]);
+        config.tree_next = Some(json!([
+            {"type": "file", "path": "page2.gguf", "size": 20}
+        ]));
+        let server = start_fake_hf(config).await;
+
+        let files = fetch_repo_revision_files(&server.base_url(), "owner/paged", "sha-paged", None)
+            .await
+            .expect("fetch pages");
+        let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(paths, vec!["page1.gguf", "page2.gguf"]);
+        let tree_requests: Vec<RecordedRequest> = server
+            .requests()
+            .into_iter()
+            .filter(|request| request.path.contains("/tree/"))
+            .collect();
+        assert_eq!(tree_requests.len(), 2);
+        assert!(tree_requests[1].path.contains("cursor=next"));
     }
 
     #[test]
@@ -1262,6 +1409,7 @@ mod tests {
         let whisper_q4 = file("whisper-q4_k_m.gguf");
         assert!(whisper_q4.enabled);
         assert_eq!(whisper_q4.role, HfFileRole::Main);
+        assert_eq!(whisper_q4.backend, Some(ModelBackend::Gguf));
         assert_eq!(whisper_q4.disabled_reason, None);
         assert_eq!(whisper_q4.size_bytes, 2200);
         assert_eq!(whisper_q4.sha256.as_deref(), Some(lfs_oid.as_str()));
@@ -1270,11 +1418,13 @@ mod tests {
         let qwen = file("qwen-Q4_K_M.gguf");
         assert!(qwen.enabled);
         assert_eq!(qwen.role, HfFileRole::Main);
+        assert_eq!(qwen.backend, Some(ModelBackend::Qwen3Asr));
         assert_eq!(qwen.disabled_reason, None);
 
         let mmproj = file("mmproj-f16.gguf");
         assert!(mmproj.enabled);
         assert_eq!(mmproj.role, HfFileRole::Mmproj);
+        assert_eq!(mmproj.backend, Some(ModelBackend::Qwen3Asr));
         assert_eq!(mmproj.disabled_reason, None);
 
         let split = file("split-00001-of-00002.gguf");
@@ -1373,6 +1523,7 @@ mod tests {
             .find(|file| file.path == "freococo.onnx")
             .expect("onnx");
         assert!(onnx.enabled);
+        assert_eq!(onnx.backend, Some(ModelBackend::Onnx));
         let vocab = inspection
             .files
             .iter()
@@ -1380,6 +1531,7 @@ mod tests {
             .expect("vocab");
         assert!(vocab.enabled);
         assert_eq!(vocab.role, HfFileRole::Vocab);
+        assert_eq!(vocab.backend, Some(ModelBackend::Onnx));
         assert!(
             server
                 .requests()
@@ -1795,15 +1947,33 @@ mod tests {
 
     #[tokio::test]
     async fn inspect_reads_hf_token_from_environment() {
+        const BASE_URL_ENV: &str = "ATHANSCRIBE_TEST_HF_BASE_URL";
+        if let Ok(base_url) = std::env::var(BASE_URL_ENV) {
+            let inspection = inspect_hf_repo_with_base("owner/env-gated", &base_url)
+                .await
+                .expect("inspect with HF_TOKEN");
+            assert_eq!(inspection.repo_id, "owner/env-gated");
+            return;
+        }
         let mut config = FakeHfConfig::new("owner/env-gated", "rev", Vec::new());
         config.require_token = Some("hf_env_token".to_string());
         let server = start_fake_hf(config).await;
-        let _guard = EnvGuard::set("HF_TOKEN", "hf_env_token");
-
-        let inspection = inspect_hf_repo_with_base("owner/env-gated", &server.base_url())
+        let exe = std::env::current_exe().expect("test binary");
+        let output = tokio::process::Command::new(exe)
+            .arg("--exact")
+            .arg("hf_repo::tests::inspect_reads_hf_token_from_environment")
+            .arg("--nocapture")
+            .env(BASE_URL_ENV, server.base_url())
+            .env("HF_TOKEN", "hf_env_token")
+            .output()
             .await
-            .expect("inspect with HF_TOKEN");
-        assert_eq!(inspection.repo_id, "owner/env-gated");
+            .expect("run child test");
+        assert!(
+            output.status.success(),
+            "stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
         let requests = server.requests();
         assert!(!requests.is_empty());
         for request in requests {

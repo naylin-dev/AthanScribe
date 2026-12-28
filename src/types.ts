@@ -118,6 +118,7 @@ export interface HfModelFile {
   size_bytes: number;
   sha256: string | null;
   role: HfFileRole;
+  backend?: ModelBackend | null;
 }
 
 export interface HfRepoFile {
@@ -125,6 +126,7 @@ export interface HfRepoFile {
   size_bytes: number;
   sha256: string | null;
   role: HfFileRole;
+  backend: ModelBackend | null;
   enabled: boolean;
   disabled_reason: string | null;
 }

@@ -264,6 +264,13 @@ impl AppState {
             None => false,
         })
     }
+
+    /// Remove the cancel token registered for a finished download/update.
+    pub fn clear_download_cancel(&self, model_id: &str) {
+        if let Ok(mut map) = self.download_cancels.lock() {
+            map.remove(model_id);
+        }
+    }
 }
 
 #[cfg(test)]

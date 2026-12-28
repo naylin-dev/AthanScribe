@@ -68,6 +68,7 @@ fn llama_server_program() -> String {
 struct LlamaServer {
     child: tokio::process::Child,
     base_url: String,
+    api_key: String,
     stderr: Arc<Mutex<Vec<u8>>>,
     stderr_task: Option<tokio::task::JoinHandle<()>>,
 }
@@ -180,8 +181,10 @@ impl Qwen3AsrTranscriber {
     /// Spawn `llama-server` for this model and wait for `/health` to be ready.
     async fn start_server(&self, cancel: Option<&CancelToken>) -> Result<LlamaServer> {
         let client = reqwest::Client::builder()
+            .no_proxy()
             .build()
             .map_err(|err| CoreError::Network(format!("could not create HTTP client: {err}")))?;
+        let api_key = format!("athanscribe-{}", new_id());
         let port = {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|err| {
                 CoreError::Asr(format!(
@@ -216,6 +219,11 @@ impl Qwen3AsrTranscriber {
             .arg("--port")
             .arg(port.to_string())
             .args(&self.args)
+            // A per-job random API key binds local HTTP requests to the server
+            // started for this job; the key is appended last so user flags do
+            // not replace it.
+            .arg("--api-key")
+            .arg(&api_key)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -295,7 +303,7 @@ impl Qwen3AsrTranscriber {
             let remaining = timeout.saturating_sub(elapsed);
             let attempt_timeout = remaining.min(HEALTH_REQUEST_TIMEOUT);
             let attempt = async {
-                match client.get(&health_url).send().await {
+                match client.get(&health_url).bearer_auth(&api_key).send().await {
                     Ok(response) => response.status().is_success(),
                     Err(_) => false,
                 }
@@ -309,6 +317,7 @@ impl Qwen3AsrTranscriber {
                     return Ok(LlamaServer {
                         child,
                         base_url,
+                        api_key,
                         stderr,
                         stderr_task,
                     });
@@ -451,6 +460,7 @@ impl Transcriber for Qwen3AsrTranscriber {
             .unwrap_or_else(|| "chunk.wav".to_string());
         let body = build_multipart_body(&boundary, &filename, &audio);
         let client = reqwest::Client::builder()
+            .no_proxy()
             .build()
             .map_err(|err| CoreError::Network(format!("could not create HTTP client: {err}")))?;
         let mut server = match self.lock_session().take() {
@@ -466,6 +476,7 @@ impl Transcriber for Qwen3AsrTranscriber {
         let request_future = async {
             let response = client
                 .post(&url)
+                .bearer_auth(&server.api_key)
                 .header(
                     reqwest::header::CONTENT_TYPE,
                     format!("multipart/form-data; boundary={boundary}"),
@@ -609,7 +620,14 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def authorized(self):
+        return self.headers.get("Authorization", "").startswith("Bearer ")
+
     def do_GET(self):
+        if not self.authorized():
+            self.send_response(401)
+            self.end_headers()
+            return
         if self.path != "/health":
             self.send_response(404)
             self.end_headers()
@@ -631,6 +649,10 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(b'{"status":"ok"}')
 
     def do_POST(self):
+        if not self.authorized():
+            self.send_response(401)
+            self.end_headers()
+            return
         if self.path != "/v1/audio/transcriptions":
             self.send_response(404)
             self.end_headers()
@@ -793,6 +815,12 @@ server.serve_forever()
             ngl_pos < mode_pos && no_mmproj_pos < mode_pos,
             "extra args come after CPU defaults so users can override them"
         );
+        let api_key_pos = position("--api-key").expect("--api-key flag");
+        assert!(
+            api_key_pos > mode_pos,
+            "the per-job API key is appended after user args"
+        );
+        assert!(!values[api_key_pos + 1].is_empty());
         assert!(!process_alive(pid));
     }
 

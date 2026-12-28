@@ -6,6 +6,31 @@ import type {
   ModelBackend,
 } from "./types";
 
+/** Human-readable backend label used in selection errors. */
+function backendLabel(backend: ModelBackend): string {
+  switch (backend) {
+    case "gguf":
+      return "whisper.cpp GGUF";
+    case "qwen3_asr":
+      return "Qwen3-ASR";
+    case "onnx":
+      return "ONNX CTC";
+    case "seamless":
+      return "Seamless";
+    case "custom_sidecar":
+      return "Custom sidecar";
+  }
+}
+
+function backendMismatch(
+  file: HfRepoFile,
+  backend: ModelBackend,
+  role: string,
+): string | null {
+  if (!file.backend || file.backend === backend) return null;
+  return `The selected ${role} \`${file.path}\` runs with the ${backendLabel(file.backend)} backend, not ${backendLabel(backend)}.`;
+}
+
 /** Human-readable role label for a repository file row. */
 export function hfRoleLabel(role: HfRepoFile["role"]): string {
   switch (role) {
@@ -118,7 +143,7 @@ export function hfSelectionReason(
     if (vocabs.length > 0 || mmprojs.length > 0) {
       return "whisper.cpp GGUF models use a single .gguf file in this version.";
     }
-    return null;
+    return backendMismatch(mains[0], backend, "main file");
   }
   if (backend === "qwen3_asr") {
     if (mains.length !== 1) {
@@ -136,7 +161,10 @@ export function hfSelectionReason(
     if (vocabs.length > 0) {
       return "Qwen3-ASR models do not use a vocab.json file.";
     }
-    return null;
+    return (
+      backendMismatch(mains[0], backend, "main file") ??
+      backendMismatch(mmprojs[0], backend, "projector")
+    );
   }
   if (backend === "onnx") {
     if (mains.length !== 1) {
@@ -151,7 +179,10 @@ export function hfSelectionReason(
     if (mmprojs.length > 0) {
       return "ONNX models do not use a projector file.";
     }
-    return null;
+    return (
+      backendMismatch(mains[0], backend, "main file") ??
+      backendMismatch(vocabs[0], backend, "vocabulary")
+    );
   }
   return "Hugging Face downloads support the GGUF, ONNX and Qwen3-ASR backends in this version.";
 }
@@ -187,6 +218,7 @@ export function buildHfDownloadSpec(draft: HfDownloadDraft): HfDownloadBuild {
       size_bytes: file.size_bytes,
       sha256: file.sha256,
       role: file.role,
+      backend: file.backend,
     }),
   );
   const extraArgs = (draft.extraArgs ?? "").trim();

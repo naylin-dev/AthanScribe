@@ -384,6 +384,9 @@ pub struct HfModelFile {
     pub sha256: Option<String>,
     /// Role of this file in the model.
     pub role: HfFileRole,
+    /// Backend this file is compatible with, when known from inspection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<ModelBackend>,
 }
 
 /// Metadata describing a local speech-recognition model.

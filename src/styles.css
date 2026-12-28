@@ -2477,9 +2477,9 @@ textarea {
 .hf-inspection {
   margin-top: 12px;
   padding: 12px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--outline-variant);
   border-radius: 10px;
-  background: var(--surface-2);
+  background: var(--surface-container);
 }
 
 .hf-file-list {
@@ -2518,5 +2518,5 @@ textarea {
 .hf-disabled-reason {
   flex-basis: 100%;
   font-size: 12px;
-  color: var(--text-muted);
+  color: var(--on-surface-variant);
 }
