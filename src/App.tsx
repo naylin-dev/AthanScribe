@@ -12,6 +12,14 @@ import Toast, { type ToastData } from "./components/Toast";
 import TranscriptEditor from "./components/TranscriptEditor";
 import { resolveStartOutcome } from "./jobStart";
 import { updateStatesById } from "./modelUpdates";
+import {
+  nextTheme,
+  parseTheme,
+  THEME_STORAGE_KEY,
+  themeToggleLabel,
+  themeToggleText,
+  type Theme,
+} from "./theme";
 import { formatToolNotice } from "./toolPreflight";
 import type {
   AppInfo,
@@ -125,6 +133,16 @@ function WorkspacePlaceholder({
 
 export default function App() {
   const [info, setInfo] = useState<AppInfo | null>(null);
+  const [theme, setTheme] = useState<Theme>(
+    () => parseTheme(document.documentElement.dataset.theme) ?? "dark",
+  );
+  const [hasStoredTheme, setHasStoredTheme] = useState<boolean>(() => {
+    try {
+      return parseTheme(window.localStorage.getItem(THEME_STORAGE_KEY)) !== null;
+    } catch {
+      return false;
+    }
+  });
   const [audioTools, setAudioTools] = useState<ToolPreflight | null>(null);
   const [backendTools, setBackendTools] = useState<BackendTools | null>(null);
   const [tab, setTab] = useState<Tab>("workspace");
@@ -167,6 +185,30 @@ export default function App() {
   useEffect(() => {
     selectedJobIdRef.current = selectedJobId;
   }, [selectedJobId]);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
+
+  useEffect(() => {
+    if (hasStoredTheme) return;
+    const media = window.matchMedia?.("(prefers-color-scheme: light)");
+    if (!media) return;
+    const onChange = (event: MediaQueryListEvent) => setTheme(event.matches ? "light" : "dark");
+    media.addEventListener?.("change", onChange);
+    return () => media.removeEventListener?.("change", onChange);
+  }, [hasStoredTheme]);
+
+  const toggleTheme = () => {
+    const next = nextTheme(theme);
+    setTheme(next);
+    setHasStoredTheme(true);
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, next);
+    } catch {
+      // Storage can be unavailable; the active theme still applies this run.
+    }
+  };
 
   useEffect(() => {
     if (!toast) return;
@@ -600,9 +642,21 @@ export default function App() {
           </button>
         </nav>
 
-        <div className="header-status">
-          <Icon name="lock" size={14} className="header-status-icon" />
-          <span>Offline · Local SQLite</span>
+        <div className="header-actions">
+          <button
+            type="button"
+            className="theme-toggle"
+            onClick={toggleTheme}
+            aria-label={themeToggleLabel(theme)}
+            title={themeToggleLabel(theme)}
+          >
+            <Icon name={theme === "dark" ? "sun" : "moon"} size={14} />
+            <span>{themeToggleText(theme)}</span>
+          </button>
+          <div className="header-status">
+            <Icon name="lock" size={14} className="header-status-icon" />
+            <span>Offline · Local SQLite</span>
+          </div>
         </div>
       </header>
 

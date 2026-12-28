@@ -39,6 +39,16 @@ Burmese speech-to-text desktop app (Tauri v2 + Rust workspace).
   listed below. This includes legacy Hugging Face repo (`hf_repo`) models
   (including ONNX ones with a vocabulary). `MockTranscriber` needs nothing.
 
+## Appearance
+
+AthanScribe ships two themes: the default dark **Inkwell Studio** palette and
+the light **Warm Ivory** palette (warm archival paper surfaces with deep navy
+ink, based on the warm-ivory design tokens). Use the **Light / Dark** button in
+the header to switch. The explicit choice is saved locally under the
+`athanscribe.theme` `localStorage` key; until you choose, the app follows the
+operating system's `prefers-color-scheme` setting and updates live when it
+changes.
+
 ## Development
 
 ```sh

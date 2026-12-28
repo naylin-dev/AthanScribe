@@ -30,7 +30,9 @@ export type IconName =
   | "clock"
   | "upload"
   | "chevronDown"
-  | "check";
+  | "check"
+  | "sun"
+  | "moon";
 
 interface IconProps extends Omit<SVGProps<SVGSVGElement>, "name"> {
   name: IconName;
@@ -253,6 +255,22 @@ export default function Icon({ name, size = 16, className, ...rest }: IconProps)
         return <path d="M6 9l6 6 6-6" />;
       case "check":
         return <path d="M5 12l5 5 9-9" />;
+      case "sun":
+        return (
+          <>
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2" />
+            <path d="M12 20v2" />
+            <path d="M4.9 4.9l1.4 1.4" />
+            <path d="M17.7 17.7l1.4 1.4" />
+            <path d="M2 12h2" />
+            <path d="M20 12h2" />
+            <path d="M4.9 19.1l1.4-1.4" />
+            <path d="M17.7 6.3l1.4-1.4" />
+          </>
+        );
+      case "moon":
+        return <path d="M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a7 7 0 0 0 11 11z" />;
       default:
         return null;
     }
