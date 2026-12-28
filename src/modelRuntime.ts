@@ -45,6 +45,15 @@ export function modelSourceLabel(kind: ModelSourceKind): string {
   }
 }
 
+/**
+ * Models offered by the Transcribe engine selector: installed models plus
+ * added Hugging Face downloads, which stay selectable while Not installed so
+ * starting a job reports the existing "not installed yet" message.
+ */
+export function selectableEngineModels(models: ReadonlyArray<ModelMetadata>): ModelMetadata[] {
+  return models.filter((model) => model.installed || model.source_kind === "hf_download");
+}
+
 /** Short runtime chip shown on model cards in the Models tab. */
 export function modelRuntimeLabel(model: RuntimeModel | null): string {
   if (!model) return "Mock transcriber";

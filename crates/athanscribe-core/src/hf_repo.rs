@@ -74,6 +74,10 @@ pub struct HfRepoInspection {
 struct HfModelInfo {
     sha: Option<String>,
     #[serde(default)]
+    private: bool,
+    #[serde(default)]
+    gated: Option<serde_json::Value>,
+    #[serde(default)]
     siblings: Vec<HfSibling>,
 }
 
@@ -138,8 +142,24 @@ fn hf_token_from_env() -> Option<String> {
 ///
 /// `HF_TOKEN` is sent as a bearer token when set.
 pub async fn inspect_hf_repo(repo_id: &str) -> Result<HfRepoInspection> {
+    inspect_hf_repo_with_base(repo_id, HF_HUB_BASE_URL).await
+}
+
+async fn inspect_hf_repo_with_base(repo_id: &str, base_url: &str) -> Result<HfRepoInspection> {
     let token = hf_token_from_env();
-    inspect_hf_repo_at(repo_id, HF_HUB_BASE_URL, token.as_deref()).await
+    inspect_hf_repo_at(repo_id, base_url, token.as_deref()).await
+}
+
+fn is_gated_flag(value: Option<&serde_json::Value>) -> bool {
+    match value {
+        Some(serde_json::Value::Bool(flag)) => *flag,
+        Some(serde_json::Value::String(text)) => {
+            let text = text.trim();
+            !text.is_empty() && !text.eq_ignore_ascii_case("false")
+        }
+        Some(serde_json::Value::Null) | None => false,
+        Some(_) => true,
+    }
 }
 
 async fn inspect_hf_repo_at(
@@ -157,6 +177,11 @@ async fn inspect_hf_repo_at(
 
     let info_url = format!("{base}/api/models/{encoded_repo}");
     let info = get_hf_json::<HfModelInfo>(&client, &info_url, repo_id, token).await?;
+    if token.is_none() && (info.private || is_gated_flag(info.gated.as_ref())) {
+        return Err(CoreError::Network(format!(
+            "Hugging Face repository `{repo_id}` is gated or private; set HF_TOKEN to a Hugging Face access token with access"
+        )));
+    }
     let revision_sha = info
         .sha
         .map(|sha| sha.trim().to_string())
@@ -482,9 +507,13 @@ fn is_mmproj(path: &str) -> bool {
 
 fn is_whisper_onnx_export_file(path: &str) -> bool {
     let base = basename(path).to_ascii_lowercase();
+    if !base.ends_with(".onnx") {
+        return false;
+    }
+    let stem = &base[..base.len() - ".onnx".len()];
     matches!(
-        base.as_str(),
-        "encoder_model.onnx" | "decoder_model.onnx" | "decoder_with_past_model.onnx"
+        stem,
+        "encoder_model" | "decoder_model" | "decoder_with_past_model" | "encoder" | "decoder"
     )
 }
 
@@ -1259,6 +1288,8 @@ mod tests {
         let config = FakeHfConfig::new("owner/whisper-onnx", "rev", Vec::new()).tree(vec![
             ("onnx/encoder_model.onnx", 10_000, None),
             ("onnx/decoder_model.onnx", 20_000, None),
+            ("onnx/encoder.onnx", 10_000, None),
+            ("onnx/decoder.onnx", 20_000, None),
             ("vocab.json", 100, None),
         ]);
         let server = start_fake_hf(config).await;
@@ -1266,7 +1297,12 @@ mod tests {
             .await
             .expect("inspect");
         assert_eq!(inspection.suggestions.backend, None);
-        for path in ["onnx/encoder_model.onnx", "onnx/decoder_model.onnx"] {
+        for path in [
+            "onnx/encoder_model.onnx",
+            "onnx/decoder_model.onnx",
+            "onnx/encoder.onnx",
+            "onnx/decoder.onnx",
+        ] {
             let file = inspection
                 .files
                 .iter()
@@ -1380,6 +1416,83 @@ mod tests {
                 .contains("Standalone mmproj")
         );
         assert_eq!(inspection.suggestions.mmproj_file, None);
+    }
+
+    #[tokio::test]
+    async fn inspect_requires_token_for_gated_and_private_metadata() {
+        let mut config = FakeHfConfig::new("owner/gated-meta", "rev", Vec::new());
+        config.model_info["gated"] = json!("manual");
+        let server = start_fake_hf(config).await;
+        let err = inspect_hf_repo_at("owner/gated-meta", &server.base_url(), None)
+            .await
+            .expect_err("gated without token");
+        let message = err.to_string();
+        assert!(message.contains("gated or private"), "{message}");
+        assert!(message.contains("HF_TOKEN"), "{message}");
+        let inspection =
+            inspect_hf_repo_at("owner/gated-meta", &server.base_url(), Some("hf_token"))
+                .await
+                .expect("gated with token");
+        assert_eq!(inspection.repo_id, "owner/gated-meta");
+
+        let mut config = FakeHfConfig::new("owner/private-meta", "rev", Vec::new());
+        config.model_info["private"] = json!(true);
+        let server = start_fake_hf(config).await;
+        let err = inspect_hf_repo_at("owner/private-meta", &server.base_url(), None)
+            .await
+            .expect_err("private without token");
+        assert!(err.to_string().contains("HF_TOKEN"), "{err}");
+    }
+
+    struct EnvGuard {
+        key: &'static str,
+        previous: Option<String>,
+    }
+
+    impl EnvGuard {
+        fn set(key: &'static str, value: &str) -> Self {
+            let previous = std::env::var(key).ok();
+            // SAFETY: only this test mutates HF_TOKEN; it restores the value on drop.
+            unsafe {
+                std::env::set_var(key, value);
+            }
+            Self { key, previous }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            // SAFETY: restores the value saved in `set`.
+            unsafe {
+                match &self.previous {
+                    Some(value) => std::env::set_var(self.key, value),
+                    None => std::env::remove_var(self.key),
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn inspect_reads_hf_token_from_environment() {
+        let mut config = FakeHfConfig::new("owner/env-gated", "rev", Vec::new());
+        config.require_token = Some("hf_env_token".to_string());
+        let server = start_fake_hf(config).await;
+        let _guard = EnvGuard::set("HF_TOKEN", "hf_env_token");
+
+        let inspection = inspect_hf_repo_with_base("owner/env-gated", &server.base_url())
+            .await
+            .expect("inspect with HF_TOKEN");
+        assert_eq!(inspection.repo_id, "owner/env-gated");
+        let requests = server.requests();
+        assert!(!requests.is_empty());
+        for request in requests {
+            assert_eq!(
+                request.authorization.as_deref(),
+                Some("Bearer hf_env_token"),
+                "{}",
+                request.path
+            );
+        }
     }
 
     #[tokio::test]

@@ -1,5 +1,5 @@
 import { basename, formatTimestamp } from "../api";
-import { engineHint } from "../modelRuntime";
+import { engineHint, selectableEngineModels } from "../modelRuntime";
 import type { AudioProbe, ModelMetadata } from "../types";
 import Icon from "./Icon";
 
@@ -52,6 +52,7 @@ export default function AudioDropzone({
   onStart,
 }: Props) {
   const installedModels = models.filter((model) => model.installed);
+  const selectableModels = selectableEngineModels(models);
 
   return (
     <>
@@ -136,10 +137,11 @@ export default function AudioDropzone({
               disabled={locked || starting}
             >
               <option value="mock">MockTranscriber (offline test output)</option>
-              {installedModels.map((model) => (
+              {selectableModels.map((model) => (
                 <option key={model.id} value={model.id}>
                   {model.name}
                   {model.source_kind !== "catalog" ? " (custom)" : ""}
+                  {!model.installed ? " — not installed" : ""}
                 </option>
               ))}
             </select>

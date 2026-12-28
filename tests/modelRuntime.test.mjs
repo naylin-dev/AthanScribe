@@ -7,7 +7,13 @@ const source = await readFile(new URL("../src/modelRuntime.ts", import.meta.url)
 const { outputText } = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 },
 });
-const { engineHint, modelRuntime, modelRuntimeLabel, modelSourceLabel } = await import(
+const {
+  engineHint,
+  modelRuntime,
+  modelRuntimeLabel,
+  modelSourceLabel,
+  selectableEngineModels,
+} = await import(
   `data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`
 );
 
@@ -174,4 +180,26 @@ test("source labels distinguish downloaded repository models from legacy hf_repo
     modelRuntimeLabel(hfDownloadGguf),
     "GGUF · Python sidecar (whisper.cpp)",
   );
+});
+
+test("engine selector includes not-installed repo downloads but hides other uninstalled models", () => {
+  const uninstalledCatalog = model({
+    id: "catalog-uninstalled",
+    installed: false,
+    source_kind: "catalog",
+  });
+  const uninstalledDownload = model({
+    id: "hf-download-uninstalled",
+    installed: false,
+    source_kind: "hf_download",
+    backend: "gguf",
+    vocab_path: null,
+  });
+  const installedLocal = model({ id: "local-installed", installed: true });
+  const ids = selectableEngineModels([
+    uninstalledCatalog,
+    uninstalledDownload,
+    installedLocal,
+  ]).map((item) => item.id);
+  assert.deepEqual(ids, ["hf-download-uninstalled", "local-installed"]);
 });

@@ -1248,6 +1248,9 @@ pub fn register_custom_model(db: &Database, spec: &CustomModelSpec) -> Result<Mo
 /// file's expected local path is recorded in `model_path` and (for ONNX) the
 /// vocabulary file's path in `vocab_path`. No download happens here; removing
 /// the registration does not touch any files.
+///
+/// The Add custom model form mirrors these selection rules in
+/// `src/hfRepoForm.ts` (`hfSelectionReason`); keep both in sync.
 pub fn register_hf_download_model(
     db: &Database,
     spec: &HfDownloadModelSpec,
