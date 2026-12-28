@@ -456,21 +456,17 @@ fn validate_relative_path(path: &str) -> Result<()> {
     Ok(())
 }
 
-/// Recursively collect `.part` temp files under `dir`.
-fn collect_part_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        if file_type.is_dir() {
-            collect_part_files(&path, out);
-        } else if file_type.is_file() && path.extension().is_some_and(|ext| ext == "part") {
-            out.push(path);
+/// Remove empty parent directories of `path` below `root`, deepest first.
+async fn remove_empty_parents(path: &Path, root: &Path) {
+    let mut current = path.parent();
+    while let Some(dir) = current {
+        if dir == root || !dir.starts_with(root) {
+            break;
         }
+        if tokio::fs::remove_dir(dir).await.is_err() {
+            break;
+        }
+        current = dir.parent();
     }
 }
 
@@ -734,17 +730,23 @@ where
 /// segments, empty segments or backslashes) are rejected before any request
 /// is made. Every file streams to a sibling `.part` file, is checksum-verified
 /// when `sha256` is set, and is renamed into place atomically. On cancellation
-/// or failure the files already installed by this call and all `.part` files
-/// under `target_dir` are removed, leaving no half-installed files.
+/// or failure the files already installed by this call, the `.part` files it
+/// created and the empty parent directories under `target_dir` are removed,
+/// leaving no half-installed files.
 pub async fn download_pinned_files(
     files: &[PinnedFile],
     target_dir: &Path,
     cancel: Option<&CancelToken>,
     on_progress: Option<DownloadProgressCallback<'_>>,
 ) -> Result<Vec<DownloadedFile>> {
+    check_cancelled(cancel)?;
+    for file in files {
+        validate_relative_path(&file.path)?;
+    }
     download_pinned_files_labelled(files, target_dir, None, cancel, on_progress).await
 }
 
+/// Shared implementation for pinned downloads; callers validate file paths.
 async fn download_pinned_files_labelled(
     files: &[PinnedFile],
     target_dir: &Path,
@@ -755,9 +757,6 @@ async fn download_pinned_files_labelled(
     check_cancelled(cancel)?;
     if files.is_empty() {
         return Ok(Vec::new());
-    }
-    for file in files {
-        validate_relative_path(&file.path)?;
     }
 
     let client = reqwest::Client::builder()
@@ -774,16 +773,25 @@ async fn download_pinned_files_labelled(
     tracker.emit(on_progress, true);
 
     let mut installed_paths: Vec<PathBuf> = Vec::new();
+    let mut attempted_paths: Vec<PathBuf> = Vec::new();
     let mut downloaded_files: Vec<DownloadedFile> = Vec::new();
 
     for file in files {
         let final_path = target_dir.join(&file.path);
+        attempted_paths.push(final_path.clone());
 
         let download_result: Result<(PathBuf, String, u64)> = async {
             check_cancelled(cancel)?;
-            let mut response = client.get(&file.url).send().await.map_err(|err| {
-                download_error(label, &file.path, format!("failed: {err}"))
-            })?;
+            let send = client.get(&file.url).send();
+            let send_result = match cancel {
+                Some(token) => tokio::select! {
+                    result = send => result,
+                    _ = token.cancelled() => return Err(CoreError::Cancelled),
+                },
+                None => send.await,
+            };
+            let mut response = send_result
+                .map_err(|err| download_error(label, &file.path, format!("failed: {err}")))?;
             if !response.status().is_success() {
                 let status = response.status();
                 return Err(download_error(
@@ -816,11 +824,7 @@ async fn download_pinned_files_labelled(
                     Ok(None) => break,
                     Err(err) => {
                         writer.abort().await;
-                        return Err(download_error(
-                            label,
-                            &file.path,
-                            format!("failed: {err}"),
-                        ));
+                        return Err(download_error(label, &file.path, format!("failed: {err}")));
                     }
                 };
                 if let Err(err) = writer.write_chunk(&chunk).await {
@@ -848,10 +852,11 @@ async fn download_pinned_files_labelled(
                 for path in &installed_paths {
                     let _ = tokio::fs::remove_file(path).await;
                 }
-                let mut parts = Vec::new();
-                collect_part_files(target_dir, &mut parts);
-                for part in parts {
-                    let _ = tokio::fs::remove_file(part).await;
+                for path in &attempted_paths {
+                    let _ = tokio::fs::remove_file(part_path_for(path)).await;
+                }
+                for path in attempted_paths.iter().chain(installed_paths.iter()) {
+                    remove_empty_parents(path, target_dir).await;
                 }
                 return Err(err);
             }
@@ -866,7 +871,8 @@ async fn download_pinned_files_labelled(
 /// file, verifying per-file checksums and renaming atomically.
 ///
 /// Files are installed under `<dest_dir>/<model>/`. On any failure the files
-/// already installed for this entry and all `.part` temp files are removed.
+/// already installed for this entry and the `.part` temp files created during
+/// the download are removed.
 pub async fn download_model(
     entry: &ModelCatalogEntry,
     dest_dir: &Path,
@@ -1537,7 +1543,11 @@ mod tests {
     async fn serve_files(files: Vec<(String, Vec<u8>)>) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
         let (addr, handle) = serve_files_logged(files).await;
         let handle = tokio::spawn(async move {
-            let _ = handle.await;
+            if let Err(err) = handle.await
+                && err.is_panic()
+            {
+                std::panic::resume_unwind(err.into_panic());
+            }
         });
         (addr, handle)
     }
@@ -2588,6 +2598,50 @@ mod tests {
             "no installed or partial files may remain: {:?}",
             collect_files(&target)
         );
+        assert!(!target.join("nested").exists(), "empty subdirectories are cleaned up");
+    }
+
+    #[tokio::test]
+    async fn pinned_files_cancel_while_waiting_for_response_headers() {
+        let work = TempWorkDir::new("athanscribe-pinned-cancel-headers").expect("temp dir");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            if let Ok((_socket, _)) = listener.accept().await {
+                let _ = accepted_tx.send(());
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            }
+        });
+        let files = vec![PinnedFile {
+            path: "nested/slow.bin".to_string(),
+            url: format!("http://127.0.0.1:{}/slow.bin", addr.port()),
+            size_bytes: 10,
+            sha256: None,
+        }];
+        let target = work.path().join("model-dir");
+        let cancel = CancelToken::new();
+        let cancel_handle = cancel.clone();
+        let cancel_task = tokio::spawn(async move {
+            let _ = accepted_rx.await;
+            cancel_handle.cancel();
+        });
+
+        let err = tokio::time::timeout(
+            Duration::from_secs(5),
+            download_pinned_files(&files, &target, Some(&cancel), None),
+        )
+        .await
+        .expect("timeout")
+        .expect_err("cancelled");
+        cancel_task.await.expect("cancel task");
+        server.abort();
+
+        assert!(matches!(err, CoreError::Cancelled), "got {err:?}");
+        assert!(collect_files(&target).is_empty());
+        assert!(!target.join("nested").exists());
     }
 
     #[tokio::test]
@@ -2607,6 +2661,9 @@ mod tests {
             pinned("nested/second.bin", &base_url, &second, Some(wrong_sha.clone())),
         ];
         let target = work.path().join("model-dir");
+        std::fs::create_dir_all(&target).expect("target dir");
+        let unrelated_part = target.join("unrelated.part");
+        std::fs::write(&unrelated_part, b"keep me").expect("unrelated part");
 
         let err = tokio::time::timeout(
             Duration::from_secs(15),
@@ -2624,11 +2681,31 @@ mod tests {
             }
             other => panic!("unexpected error: {other:?}"),
         }
-        assert!(
-            collect_files(&target).is_empty(),
-            "installed and partial files must be cleaned up: {:?}",
-            collect_files(&target)
+        assert_eq!(
+            collect_files(&target),
+            vec![unrelated_part],
+            "only the unrelated pre-existing .part file may remain"
         );
+        assert!(!target.join("weights").exists(), "empty subdirectories are cleaned up");
+        assert!(!target.join("nested").exists(), "empty subdirectories are cleaned up");
+    }
+
+    #[tokio::test]
+    async fn catalog_download_keeps_unsafe_filename_validation_message() {
+        let work = TempWorkDir::new("athanscribe-catalog-unsafe-name").expect("temp dir");
+        let bytes = payload(100);
+        let mut entry = test_entry(&bytes, None, "http://127.0.0.1:1/unused");
+        entry.filename = "../escape.bin".to_string();
+        entry.files[0].filename = "../escape.bin".to_string();
+
+        let err = download_model(&entry, work.path(), None, None)
+            .await
+            .expect_err("unsafe catalog filename rejected");
+        assert!(
+            matches!(err, CoreError::InvalidConfig(ref message) if message.contains("unsafe catalog file name")),
+            "got {err:?}"
+        );
+        assert!(!work.path().join("escape.bin").exists());
     }
 
     #[tokio::test]
