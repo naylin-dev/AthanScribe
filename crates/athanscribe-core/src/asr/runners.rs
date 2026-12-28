@@ -970,6 +970,8 @@ mod tests {
         assert!(SIDECAR_SCRIPT.contains("--worker"));
         assert!(SIDECAR_SCRIPT.contains("\"ready\""));
         assert!(SIDECAR_SCRIPT.contains("sys.stdin.reconfigure"));
+        assert!(SIDECAR_SCRIPT.contains("looks_like_hf_repo"));
+        assert!(SIDECAR_SCRIPT.contains("hf_hub_download"));
         assert!(SIDECAR_SCRIPT.contains("seamless"));
         assert!(SIDECAR_SCRIPT.contains("gguf"));
     }
@@ -1596,6 +1598,81 @@ for raw in sys.stdin:
             assert!(!process_alive(pid), "worker process {pid} still running");
         }
         transcriber.end_job().await;
+    }
+
+    #[tokio::test]
+    async fn bundled_sidecar_resolves_hf_repo_references_or_reports_missing_paths() {
+        if !has_python() {
+            eprintln!("skipping: python3 not installed");
+            return;
+        }
+        let work = TempWorkDir::new("athanscribe-sidecar-hf").expect("temp dir");
+        let script = work.path().join("sidecar.py");
+        fs::write(&script, SIDECAR_SCRIPT).expect("script");
+
+        // The hub-reference heuristic must not swallow local path shapes.
+        let helper_check = std::process::Command::new("python3")
+            .arg("-c")
+            .arg(
+                "import importlib.util, sys\n\
+                 spec = importlib.util.spec_from_file_location('s', sys.argv[1])\n\
+                 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n\
+                 assert m.looks_like_hf_repo('mradermacher/Raj-0.6B-v2-GGUF')\n\
+                 assert m.looks_like_hf_repo('owner/repo/model.gguf')\n\
+                 assert not m.looks_like_hf_repo('/tmp/model.gguf')\n\
+                 assert not m.looks_like_hf_repo('missing.gguf')\n\
+                 assert not m.looks_like_hf_repo('C:\\\\models\\\\x.gguf')\n\
+                 assert m.hub_repo_and_file('owner/repo/x/y.gguf') == ('owner/repo', 'x/y.gguf')\n\
+                 assert m.hub_repo_and_file('owner/repo') == ('owner/repo', None)\n\
+                 print('ok')",
+            )
+            .arg(&script)
+            .output()
+            .expect("run python helper check");
+        assert!(
+            helper_check.status.success(),
+            "helper check failed: {}",
+            String::from_utf8_lossy(&helper_check.stderr)
+        );
+
+        // A missing local path still reports the path error clearly.
+        let missing = std::process::Command::new("python3")
+            .arg(&script)
+            .args([
+                "--worker",
+                "--backend",
+                "gguf",
+                "--model",
+                "/no/such/model.gguf",
+            ])
+            .output()
+            .expect("run sidecar");
+        assert!(!missing.status.success());
+        let stderr = String::from_utf8_lossy(&missing.stderr);
+        assert!(stderr.contains("Model path not found: /no/such/model.gguf"), "{stderr}");
+
+        // A Hugging Face repo id gets past the path check and fails with hub
+        // guidance (either install huggingface_hub or a download failure).
+        let hub = std::process::Command::new("python3")
+            .arg(&script)
+            .args([
+                "--worker",
+                "--backend",
+                "gguf",
+                "--model",
+                "mradermacher/Raj-0.6B-v2-GGUF",
+            ])
+            .env("ATHANSCRIBE_WHISPER_CLI", "whisper-cli-stub")
+            .env("HF_HUB_OFFLINE", "1")
+            .output()
+            .expect("run sidecar");
+        assert!(!hub.status.success());
+        let stderr = String::from_utf8_lossy(&hub.stderr);
+        assert!(
+            !stderr.contains("Model path not found"),
+            "repo id must not be treated as a missing path: {stderr}"
+        );
+        assert!(stderr.contains("Hugging Face"), "{stderr}");
     }
 
     #[tokio::test]

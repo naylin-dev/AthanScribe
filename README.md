@@ -135,6 +135,13 @@ The **Models** tab can register any local or Hugging Face ASR model:
 - **Local model folder** — point at a directory of weights/config files.
 - **Hugging Face repo** — an `owner/repo` id resolved by the backend runtime at
   transcription time (needs network/Hub access and the right Python packages).
+  Seamless and Whisper-ONNX pass the id straight to `from_pretrained`; ONNX-CTC
+  and GGUF download the model file at startup via `huggingface_hub` (use
+  `owner/repo/<file>` when the repo holds several files, e.g. GGUF quants; else
+  the only `.onnx`/`.gguf` file or the single `Q4_K_M` quant is used). The GGUF
+  backend still runs whisper.cpp's `whisper-cli`, so its `.gguf` must be a
+  whisper.cpp-compatible Whisper model — GGUF conversions of other
+  architectures (for example Qwen3-ASR) cannot be transcribed by it.
 - Optional **vocabulary file** (`vocab.json`) and **extra sidecar arguments**
   (parsed with quote support, e.g. `--beam 5 --hotwords 'my words'`).
 - Backend: `onnx`, `gguf`, `seamless`, or `custom_sidecar`.

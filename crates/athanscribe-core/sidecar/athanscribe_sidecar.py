@@ -10,6 +10,13 @@ Worker mode (preferred; one process per job, model loaded once):
         --backend seamless|onnx|gguf|custom_sidecar \
         --model /path/to/model [--vocab /path/to/vocab.json] [extra args...]
 
+`--model` may also be a Hugging Face reference: `owner/repo` (or
+`owner/repo/<file>` to choose one file). Seamless and Whisper-ONNX pass the
+id to `from_pretrained`; ONNX-CTC and GGUF download the model file at startup
+through `huggingface_hub` (strictly a local path is required when
+`huggingface_hub` is not installed). GGUF still requires whisper.cpp's
+`whisper-cli` and a whisper.cpp-compatible `.gguf` model.
+
 stdout protocol, one JSON object per line (UTF-8, canonical Myanmar Unicode):
 
     startup: {"ready": true}
@@ -87,6 +94,80 @@ def emit_line(payload):
 def fail(message, code=2):
     sys.stderr.write(message.strip() + "\n")
     sys.exit(code)
+
+
+def looks_like_hf_repo(reference):
+    """True for a Hugging Face reference such as `owner/repo[/file]`.
+
+    Existing local paths, absolute paths, Windows paths and bare filenames are
+    never treated as hub references.
+    """
+    if not reference or os.path.exists(reference):
+        return False
+    if reference.startswith(("/", "./", "../", "~")) or "\\" in reference:
+        return False
+    parts = reference.split("/")
+    if len(parts) < 2 or any(not part for part in parts):
+        return False
+    return all(":" not in part for part in parts[:2])
+
+
+def hub_repo_and_file(reference):
+    """Split `owner/repo[/path/to/file]` into (repo_id, explicit_file|None)."""
+    parts = reference.split("/")
+    if len(parts) == 2:
+        return reference, None
+    return "/".join(parts[:2]), "/".join(parts[2:])
+
+
+def resolve_hub_model_file(reference, suffixes, preference, kind):
+    """Download the model file of a Hugging Face repo reference.
+
+    `owner/repo` picks the only matching file, or the one matching `preference`
+    when the repo holds several; `owner/repo/<file>` chooses explicitly.
+    """
+    repo_id, filename = hub_repo_and_file(reference)
+    try:
+        from huggingface_hub import hf_hub_download, list_repo_files
+    except ImportError:
+        fail(
+            f"The {kind} backend needs a local model file: `{reference}` is a Hugging Face "
+            "repo reference. Install `huggingface_hub` (pip install huggingface_hub) so the "
+            "sidecar can download it at startup, or register a downloaded local file instead."
+        )
+    try:
+        if filename is None:
+            candidates = [
+                name
+                for name in list_repo_files(repo_id)
+                if name.lower().endswith(suffixes)
+                and "mmproj" not in os.path.basename(name).lower()
+            ]
+            if not candidates:
+                fail(
+                    f"No {'/'.join(suffixes)} file found in Hugging Face repo `{repo_id}`. "
+                    "If this is meant to be a local path, check that it exists."
+                )
+            if len(candidates) == 1:
+                filename = candidates[0]
+            else:
+                preferred = [name for name in candidates if preference.lower() in name.lower()]
+                if len(preferred) == 1:
+                    filename = preferred[0]
+                else:
+                    shown = ", ".join(sorted(candidates)[:8])
+                    fail(
+                        f"Hugging Face repo `{repo_id}` has several model files ({shown}). "
+                        f"Set the model path to `{repo_id}/<file>` to choose one."
+                    )
+        return hf_hub_download(repo_id=repo_id, filename=filename)
+    except SystemExit:
+        raise
+    except Exception as exc:  # noqa: BLE001 - surfaced to the UI
+        fail(
+            f"Could not download `{filename or reference}` from Hugging Face: {exc}. "
+            "If this is meant to be a local path, check that it exists."
+        )
 
 
 def parse_args():
@@ -189,8 +270,16 @@ def load_onnx_ctc(args):
         )
 
     tokens = load_ctc_vocab(args.vocab)
+    model_path = args.model
+    if not os.path.exists(model_path):
+        model_path = resolve_hub_model_file(
+            args.model,
+            suffixes=(".onnx",),
+            preference="model.onnx",
+            kind="ONNX CTC",
+        )
     try:
-        session = ort.InferenceSession(args.model, providers=["CPUExecutionProvider"])
+        session = ort.InferenceSession(model_path, providers=["CPUExecutionProvider"])
         input_name = session.get_inputs()[0].name
     except Exception as exc:  # noqa: BLE001 - surfaced to the UI
         fail(f"ONNX CTC inference failed with `{args.model}`: {exc}")
@@ -303,6 +392,14 @@ def load_gguf(args):
             "GGUF backend needs `whisper-cli` from whisper.cpp on PATH "
             "(or set ATHANSCRIBE_WHISPER_CLI to its full path)."
         )
+    model_path = args.model
+    if not os.path.exists(model_path):
+        model_path = resolve_hub_model_file(
+            args.model,
+            suffixes=(".gguf",),
+            preference="Q4_K_M",
+            kind="GGUF (whisper.cpp)",
+        )
 
     def transcribe(chunk):
         with tempfile.TemporaryDirectory(prefix="athanscribe-gguf-") as tmp:
@@ -310,7 +407,7 @@ def load_gguf(args):
             command = [
                 binary,
                 "-m",
-                args.model,
+                model_path,
                 "-f",
                 chunk["audio"],
                 "-l",
@@ -398,7 +495,7 @@ def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     args = parse_args()
-    if not os.path.exists(args.model):
+    if not os.path.exists(args.model) and not looks_like_hf_repo(args.model):
         fail(f"Model path not found: {args.model}")
 
     if args.worker:
