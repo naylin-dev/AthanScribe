@@ -11,6 +11,7 @@ import ModelsView from "./components/ModelsView";
 import Toast, { type ToastData } from "./components/Toast";
 import TranscriptEditor from "./components/TranscriptEditor";
 import { resolveStartOutcome } from "./jobStart";
+import { formatToolNotice } from "./toolPreflight";
 import type {
   AppInfo,
   AudioProbe,
@@ -21,6 +22,7 @@ import type {
   ModelMetadata,
   PipelineStage,
   ProgressEvent,
+  ToolPreflight,
   TranscriptSegment,
   TranscriptionJob,
 } from "./types";
@@ -119,6 +121,7 @@ function WorkspacePlaceholder({
 
 export default function App() {
   const [info, setInfo] = useState<AppInfo | null>(null);
+  const [audioTools, setAudioTools] = useState<ToolPreflight | null>(null);
   const [tab, setTab] = useState<Tab>("workspace");
   const [toast, setToast] = useState<ToastData | null>(null);
 
@@ -215,6 +218,13 @@ export default function App() {
         setInfo(await api.appInfo());
       } catch (error) {
         notify("error", errorMessage(error), "Backend unavailable");
+      }
+    })();
+    void (async () => {
+      try {
+        setAudioTools(await api.checkAudioTools());
+      } catch {
+        // Preflight is a non-blocking notice; a failed check stays silent.
       }
     })();
     void refreshJobs();
@@ -484,6 +494,7 @@ export default function App() {
       ? (jobProgress[selectedJobId] ?? null)
       : null;
 
+  const toolNotice = audioTools ? formatToolNotice(audioTools) : null;
   const installedModels = models.filter((model) => model.installed).length;
   const activeModelIds = Object.values(activeModelJobs);
   const running = Boolean(activeJobId);
@@ -545,6 +556,15 @@ export default function App() {
       </header>
 
       <main className="app-main">
+        {toolNotice && (
+          <div className="tool-notice" role="status">
+            <Icon name="alertTriangle" size={16} />
+            <div className="tool-notice-body">
+              <strong>{toolNotice.title}</strong>
+              <p>{toolNotice.detail}</p>
+            </div>
+          </div>
+        )}
         {tab === "workspace" && (
           <div className="workspace-grid">
             <aside className="rail">

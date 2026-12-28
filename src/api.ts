@@ -15,6 +15,7 @@ import type {
   ModelDownloadProgressPayload,
   ModelInstallInfo,
   ModelMetadata,
+  ToolPreflight,
   TranscriptSegment,
   TranscriptionJob,
   UninstallResult,
@@ -22,6 +23,7 @@ import type {
 
 export const api = {
   appInfo: () => invoke<AppInfo>("app_info"),
+  checkAudioTools: () => invoke<ToolPreflight>("check_audio_tools"),
 
   // Jobs & pipeline
   listJobs: () => invoke<TranscriptionJob[]>("list_jobs"),

@@ -7,8 +7,8 @@ use athanscribe_core::{
     ExportMetadata, ExportOptions, JobStatus, MockTranscriber, ModelBackend, ModelMetadata,
     ModelSourceKind, OnnxCtcTranscriber, PipelineConfig, PipelineStage, ProgressEvent, ProgressSink,
     PythonSidecarTranscriber, RunStatus, Transcriber, TranscriptSegment, TranscriptionJob,
-    TranscriptionRun, cleanup_job_work_dir, convert_text, convert_texts, detect_encoding,
-    directory_size_bytes, download_and_install,
+    ToolPreflight, TranscriptionRun, cleanup_job_work_dir, convert_text, convert_texts,
+    detect_encoding, directory_size_bytes, download_and_install, preflight_tools,
     export_to_file, find_model, model_install_dir, now_ms, parse_extra_args, probe_audio,
     register_custom_model as register_custom_model_core,
     remove_custom_model as remove_custom_model_core, remove_work_dir, run_pipeline,
@@ -438,6 +438,18 @@ pub fn convert_myanmar_texts(texts: Vec<String>, encoding: String) -> Result<Vec
 #[tauri::command]
 pub fn detect_myanmar_encoding(text: String) -> String {
     detect_encoding(&text).as_str().to_string()
+}
+
+// ----------------------------------------------------------------------
+// Startup preflight
+// ----------------------------------------------------------------------
+
+/// Check for the external tools every job needs (`ffprobe`, `ffmpeg`) and
+/// report the exact missing executable with platform-specific install
+/// guidance. Never blocks Jobs/Models and never executes the binaries.
+#[tauri::command]
+pub fn check_audio_tools() -> ToolPreflight {
+    preflight_tools()
 }
 
 // ----------------------------------------------------------------------

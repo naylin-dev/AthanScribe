@@ -34,6 +34,12 @@ export interface AppInfo {
   version: string;
 }
 
+export interface ToolPreflight {
+  missing: string[];
+  message: string | null;
+  guidance: string;
+}
+
 export interface TranscriptionJob {
   id: string;
   source_path: string;

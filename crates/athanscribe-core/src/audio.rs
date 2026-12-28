@@ -327,6 +327,118 @@ async fn run_tool(
     Ok(output.stdout)
 }
 
+/// External tools every transcription job needs on `PATH`.
+pub const REQUIRED_TOOLS: [&str; 2] = ["ffprobe", "ffmpeg"];
+
+/// Result of the startup preflight check for the external audio tools.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolPreflight {
+    /// Required tools that were not found on `PATH` (empty when all present).
+    pub missing: Vec<String>,
+    /// Actionable message naming each missing tool, built from
+    /// [`CoreError::ToolMissing`]; `None` when every tool is present.
+    pub message: Option<String>,
+    /// Platform-specific install guidance for the current OS.
+    pub guidance: String,
+}
+
+impl ToolPreflight {
+    /// Whether every required tool was found.
+    pub fn is_ready(&self) -> bool {
+        self.missing.is_empty()
+    }
+}
+
+/// Platform-specific install guidance for `ffmpeg`/`ffprobe`.
+pub fn install_guidance(os: &str) -> String {
+    match os {
+        "macos" => "Install both tools with Homebrew: brew install ffmpeg \
+                    (ffmpeg and ffprobe ship together), then restart AthanScribe."
+            .to_string(),
+        "linux" => "Install both tools with your package manager, for example \
+                    `sudo apt install ffmpeg` (Debian/Ubuntu), `sudo dnf install ffmpeg` \
+                    (Fedora) or `sudo pacman -S ffmpeg` (Arch), then restart AthanScribe."
+            .to_string(),
+        "windows" => "Download a build from https://ffmpeg.org/download.html, extract it, \
+                      and add the folder containing ffmpeg.exe and ffprobe.exe to PATH, \
+                      then restart AthanScribe."
+            .to_string(),
+        _ => "Install ffmpeg and ffprobe with your platform's package manager \
+              (or from https://ffmpeg.org/download.html), then restart AthanScribe."
+            .to_string(),
+    }
+}
+
+/// Whether `path` is an executable file.
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Look for `tool` in `dirs` without executing anything.
+fn find_tool_in(tool: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    let mut names = vec![tool.to_string()];
+    if cfg!(windows) {
+        names.insert(0, format!("{tool}.exe"));
+    }
+    for dir in dirs {
+        for name in &names {
+            let candidate = dir.join(name);
+            if is_executable_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Preflight check for [`REQUIRED_TOOLS`] against an explicit search path and
+/// OS name. Never executes the tools; the runtime check reads `PATH`.
+pub fn preflight_tools_in(search_dirs: &[PathBuf], os: &str) -> ToolPreflight {
+    let mut missing = Vec::new();
+    let mut messages = Vec::new();
+    for tool in REQUIRED_TOOLS {
+        if find_tool_in(tool, search_dirs).is_none() {
+            missing.push(tool.to_string());
+            messages.push(CoreError::ToolMissing(tool.to_string()).to_string());
+        }
+    }
+    let message = if missing.is_empty() {
+        None
+    } else {
+        Some(messages.join("; "))
+    };
+    ToolPreflight {
+        missing,
+        message,
+        guidance: install_guidance(os),
+    }
+}
+
+/// Preflight check for the external tools jobs need (`ffprobe`, `ffmpeg`).
+///
+/// Reports the exact missing executable and platform-specific install
+/// guidance without blocking any part of the app or running the binaries.
+pub fn preflight_tools() -> ToolPreflight {
+    let dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default();
+    preflight_tools_in(&dirs, std::env::consts::OS)
+}
+
 /// Probe duration and basic metadata of `input` using `ffprobe`.
 ///
 /// Returns [`CoreError::ToolMissing`] when `ffprobe` is not on `PATH`.
@@ -963,6 +1075,88 @@ mod tests {
         assert_eq!(prepared.chunks[0].start_ms, 0);
         assert_eq!(prepared.chunks[0].end_ms, prepared.probe.duration_ms);
         assert!(prepared.chunks[0].path.exists());
+    }
+
+    #[cfg(unix)]
+    fn write_executable(dir: &Path, name: &str, executable: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, b"#!/bin/sh\nexit 0\n").expect("write tool stub");
+        let mode = if executable { 0o755 } else { 0o644 };
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))
+            .expect("chmod tool stub");
+    }
+
+    #[test]
+    fn preflight_reports_missing_tools_with_platform_guidance() {
+        let work = TempWorkDir::new("athanscribe-preflight").expect("temp dir");
+
+        // Nothing in an empty PATH: both tools are reported by name.
+        let empty = preflight_tools_in(&[work.path().join("empty")], "macos");
+        assert!(!empty.is_ready());
+        assert_eq!(empty.missing, vec!["ffprobe", "ffmpeg"]);
+        let message = empty.message.as_deref().unwrap_or_default();
+        assert!(message.contains("required tool `ffprobe` was not found on PATH"), "{message}");
+        assert!(message.contains("required tool `ffmpeg` was not found on PATH"), "{message}");
+        assert!(empty.guidance.contains("brew install ffmpeg"), "{}", empty.guidance);
+
+        // Platform-specific guidance.
+        let linux = preflight_tools_in(&[], "linux");
+        assert!(linux.guidance.contains("apt install ffmpeg"), "{}", linux.guidance);
+        assert!(linux.guidance.contains("dnf install ffmpeg"), "{}", linux.guidance);
+        let windows = preflight_tools_in(&[], "windows");
+        assert!(windows.guidance.contains("ffmpeg.org"), "{}", windows.guidance);
+        assert!(windows.guidance.contains("ffmpeg.exe"), "{}", windows.guidance);
+        let other = preflight_tools_in(&[], "plan9");
+        assert!(other.guidance.contains("ffmpeg.org"), "{}", other.guidance);
+
+        // Only the missing executable is named when the other one is present.
+        #[cfg(unix)]
+        {
+            let bin = work.path().join("bin");
+            std::fs::create_dir_all(&bin).expect("bin dir");
+            write_executable(&bin, "ffmpeg", true);
+            let only_probe = preflight_tools_in(std::slice::from_ref(&bin), "macos");
+            assert_eq!(only_probe.missing, vec!["ffprobe"]);
+            let message = only_probe.message.as_deref().unwrap_or_default();
+            assert!(message.contains("`ffprobe`"), "{message}");
+            assert!(!message.contains("`ffmpeg`"), "{message}");
+
+            // A non-executable file does not count as installed.
+            write_executable(&bin, "ffprobe", false);
+            let not_exec = preflight_tools_in(std::slice::from_ref(&bin), "macos");
+            assert_eq!(not_exec.missing, vec!["ffprobe"]);
+        }
+    }
+
+    #[test]
+    fn preflight_is_ready_when_both_tools_exist() {
+        let work = TempWorkDir::new("athanscribe-preflight-ok").expect("temp dir");
+        #[cfg(unix)]
+        {
+            write_executable(work.path(), "ffprobe", true);
+            write_executable(work.path(), "ffmpeg", true);
+            let ready = preflight_tools_in(&[work.path().to_path_buf()], "linux");
+            assert!(ready.is_ready());
+            assert!(ready.missing.is_empty());
+            assert!(ready.message.is_none());
+            assert!(ready.guidance.contains("ffmpeg"));
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(work.path().join("ffprobe.exe"), b"stub").expect("stub");
+            std::fs::write(work.path().join("ffmpeg.exe"), b"stub").expect("stub");
+            let ready = preflight_tools_in(&[work.path().to_path_buf()], "windows");
+            assert!(ready.is_ready());
+            assert!(ready.message.is_none());
+        }
+    }
+
+    #[test]
+    fn runtime_preflight_never_panics_and_reports_an_os_guidance() {
+        let preflight = preflight_tools();
+        assert!(!preflight.guidance.is_empty());
+        assert_eq!(preflight.missing.is_empty(), preflight.message.is_none());
     }
 
     #[tokio::test]

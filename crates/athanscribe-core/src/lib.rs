@@ -21,8 +21,9 @@ pub use asr::{
     TranscriptionRequest,
 };
 pub use audio::{
-    AudioProbe, CancelToken, ChunkConfig, ChunkWindow, PreparedAudio, PreparedChunk, TempWorkDir,
-    chunk_windows, preprocess_audio, probe_audio, read_normalized_wav_samples,
+    AudioProbe, CancelToken, ChunkConfig, ChunkWindow, PreparedAudio, PreparedChunk,
+    REQUIRED_TOOLS, TempWorkDir, ToolPreflight, chunk_windows, install_guidance, preflight_tools,
+    preflight_tools_in, preprocess_audio, probe_audio, read_normalized_wav_samples,
     split_wav_into_chunks, transcode_to_normalized_wav,
 };
 pub use db::{BUSY_TIMEOUT, ChunkSpan, Database, INTERRUPTED_JOB_MESSAGE, NewSegment};

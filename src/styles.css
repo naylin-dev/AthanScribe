@@ -2282,6 +2282,50 @@ textarea {
   padding-top: 4px;
 }
 
+/* ---------- Startup tool notice ---------- */
+
+.tool-notice {
+  flex-shrink: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 12px 24px 0;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--warning);
+  background: var(--surface-container);
+  color: var(--on-surface);
+}
+
+.tool-notice > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--warning);
+}
+
+.tool-notice-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.tool-notice-body strong {
+  font-family: var(--font-headline);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  color: var(--warning);
+}
+
+.tool-notice-body p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--on-surface-variant);
+  word-break: break-word;
+}
+
 /* ---------- Toasts ---------- */
 
 .toast {
