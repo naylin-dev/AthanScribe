@@ -1,0 +1,132 @@
+# Models
+
+AthanScribe's curated model catalog, how Hugging Face repositories are
+inspected and downloaded, and the licenses that apply. For how each backend
+runs, see [Local inference](inference.md). For the model catalog rules
+contributors follow, see [CONTRIBUTING](../CONTRIBUTING.md#model-catalog-rules).
+
+## Hugging Face repository models
+
+The **Models** tab can browse a public (or `HF_TOKEN`-accessible) Hugging Face
+repository, pick the files that this version can run, and download them into
+app-owned storage without Python or `huggingface_hub`.
+
+### Browse, add and download
+
+1. Open **Models → Add custom model**, choose **Hugging Face** as the source,
+   enter `owner/repo` and select **Check repository**. (`HF_TOKEN` is sent as a
+   bearer token for gated/private repositories when set; it is never logged.)
+2. The inspection pins the repository's current default-branch revision and
+   lists every file with its role (**Main weights**, **Projector**,
+   **Vocabulary**, **Other**), size and enabled/disabled reason. GGUF headers
+   are range-probed to read `general.architecture`; nothing is downloaded yet.
+3. Suggested files are pre-selected (the preferred main quant plus paired
+   vocabulary or projector). Checkboxes stay editable, with exactly one main
+   file and the paired vocabulary or projector the backend needs; the backend
+   runtime, display name and optional extra arguments are editable.
+4. **Add model** stores the registration as **Not installed** pinned to that
+   revision — no files are downloaded until you press **Download**. The card
+   shows **Downloading** progress and supports cancel.
+5. Downloading fetches every pinned file into the model's app-owned folder,
+   records actual sizes and SHA-256 digests, and marks the model **Installed**.
+   Before each job, installed files are re-verified (existence, size and
+   recorded checksum) and the model runs through the runtime for its backend.
+
+### Supported repository shapes in v1
+
+- **whisper.cpp GGUF single file** (`gguf` backend) — one `.gguf` whose
+  architecture is `whisper`. It runs through the Python sidecar and needs
+  `whisper-cli` (`brew install whisper.cpp`, or `ATHANSCRIBE_WHISPER_CLI`).
+- **Qwen3-ASR GGUF** (`qwen3_asr` backend) — GGUF files whose architecture is
+  `qwen3vl` or `qwen3-asr` (for example Raj-Burmese GGUFs). Select **one main
+  quant** plus **exactly one `mmproj*.gguf` projector** (for example
+  `mmproj-f16.gguf` or `Model.mmproj-f16.gguf`). Defaults prefer
+  `Q4_K_M` → `Q8_0` → `Q5_K_M` for the main file and `mmproj-f16` →
+  `mmproj-Q8_0` for the projector; both remain editable. The downloaded pair
+  runs locally through llama.cpp's `llama-server` with no Python (see
+  [Local inference](inference.md#engines)); install it with
+  `brew install llama.cpp` or set `ATHANSCRIBE_LLAMA_SERVER`. Repositories
+  without a projector explain that Qwen3-ASR needs one.
+- **ONNX CTC pair** (`onnx` backend) — one `.onnx` file plus its
+  `vocab.json` (or single `vocab*.json`) pair. Both are downloaded and the
+  model runs through the native ONNX CTC runner with no Python.
+- **Unsupported in v1 with an explained disabled reason** — split GGUF shards
+  (repositories with only split shards say so), Whisper-ONNX folder exports,
+  multiple ONNX files, ONNX without a vocabulary, GGUF architectures other
+  than `whisper`/Qwen3-ASR, standalone `mmproj` files without a Qwen3-ASR main
+  model, and supporting files (`config.json`, `.safetensors`, `.bin`/`.pt`,
+  etc.). A repository that cannot run yet shows a short reason.
+
+### Update, re-pick, uninstall and remove
+
+- Update checks compare each `hf_download` model's pinned revision with its
+  repository's current HEAD; they run best-effort and silently on startup, tab
+  switches and **Refresh**, and show an **Update available** chip plus an
+  **Update** action on the card.
+- **Update** verifies the latest revision still has every recorded filename,
+  downloads them into a staging folder, swaps the app-owned folder so stale
+  files are removed (including a stale projector on a Qwen3-ASR pair), and
+  updates the pinned revision, sizes, checksums and paths. Failures or
+  cancellations leave the old files and record intact.
+- If an upstream file vanished, **Update** opens the repository browser
+  prefilled with the model name and still-available files; **Replace model
+  files** updates the same model in place after downloading the new selection.
+- **Uninstall** deletes the downloaded files (both files of a Qwen3-ASR pair
+  together) and keeps the pinned registration and `hf_download` record, so the
+  model can be downloaded again later. **Remove** deletes the registration and
+  its app-owned folder. Local files outside the app folder are kept, and
+  existing transcripts and job history are kept, but runs no longer reference
+  the removed model — the transcript editor shows `MockTranscriber` for them.
+- Old **legacy `hf_repo` models still work**: they keep resolving through the
+  Python sidecar / `huggingface_hub` exactly as before, while models added
+  through this browser use `hf_download` with local downloaded paths.
+
+Licenses for user-added Hugging Face models are stored as
+`User-provided (check upstream license)` and shown on the card; check upstream
+terms before commercial use.
+
+### Database compatibility and downgrading
+
+Schema changes are additive. On startup the app also reconciles interrupted
+model replacements: stale `.hf-…-update-*` staging folders are removed and a
+`.hf-…-old-*` backup is restored when the active folder no longer matches the
+database record. This version's model list skips rows with unsupported future
+`source_kind`/`backend` values with a warning instead of failing the whole
+list. Older builds that predate `hf_download` and `qwen3_asr` cannot decode
+those enum values and fail to load their entire model list, so before
+downgrading to such a build either restore a pre-upgrade database snapshot or
+remove every incompatible registration in the newer app — all downloaded
+Hugging Face models and any local `qwen3_asr` models. Uninstalling model files
+or merely backing up the current database does not make it readable by the
+older build; a backup of the current database is only a recovery precaution.
+
+## Model catalog & licenses
+
+The catalog in `crates/athanscribe-core/src/models_manager.rs` lists five
+curated entries. Two are **verified** against upstream releases (exact file
+sizes and SHA-256); the other three are **placeholders** — their URLs, sizes and
+file names should be verified against upstream before relying on them (pull
+requests welcome). Checksums are `None` where upstream publishes none, but
+every install computes and stores the actual SHA-256.
+
+| Model id | Tier / notes | Backend | License |
+| --- | --- | --- | --- |
+| `thura2/freococo-myanmar-asr-onnx` | Verified: `freococo.onnx` (78,115,082 B, sha256 `07f445eb…a3c`) + `vocab.json` (60,989 B, sha256 `5154e188…e8e`); greedy CTC syllable output; clips < 0.5 s return empty | ONNX + `--vocab` | Apache-2.0 |
+| `freococo/myanmar_asr` | Verified multi-file PyTorch reference (weights, configs, vocab, `transcribe.py`/`model.py`); no upstream single-file sha256 | custom sidecar | Apache-2.0 |
+| `omniasr-burmese-gguf` | Fast (placeholder URL/size) | GGUF (whisper.cpp) | CC BY-NC 4.0 (non-commercial) |
+| `whisper-small-myanmar-onnx` | Balanced (placeholder URL/size) | ONNX | Apache-2.0 |
+| `seamless-m4t-v2-large` | High accuracy research (placeholder URL/size) | Seamless sidecar | CC BY-NC 4.0 (non-commercial) |
+
+`freococo/myanmar_asr` ships no single-file checksum upstream, so its file
+`sha256` values are `None` (not fabricated); the installer still hashes what
+it downloads and re-verifies installed files before a run. The ONNX export is
+the runnable CPU path today and runs natively in-process (no Python needed);
+the PyTorch reference needs a custom sidecar wrapper (`ATHANSCRIBE_SIDECAR_SCRIPT`).
+
+ONNX Runtime (via the `ort` crate, MIT OR Apache-2.0) is the only native ML
+dependency; it is compiled into the binary on macOS. Release packaging for
+Windows/Linux should verify that any ONNX Runtime shared library produced by
+`ort`'s `copy-dylibs` feature is included in the bundle.
+
+Non-commercial license notes are shown in the Models tab and on each model
+card. Re-check upstream licenses before redistribution or commercial use.
