@@ -428,7 +428,7 @@ export default function App() {
       const model = await api.registerHfDownloadModel(spec);
       notify(
         "success",
-        `${model.name} was added as Not installed — download it from its model card.`,
+        `${model.name} was added as Not installed.`,
         "Hugging Face model added",
       );
       await refreshModels();

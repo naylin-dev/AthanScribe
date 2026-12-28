@@ -211,15 +211,9 @@ async fn inspect_hf_repo_at(
     let mut architectures: HashMap<String, Option<String>> = HashMap::new();
     for file in &raw_files {
         if is_gguf(&file.path) && !is_mmproj(&file.path) && !is_split_gguf_shard(&file.path) {
-            let architecture = probe_gguf_architecture(
-                &client,
-                base,
-                repo_id,
-                &revision_sha,
-                &file.path,
-                token,
-            )
-            .await?;
+            let architecture =
+                probe_gguf_architecture(&client, base, repo_id, &revision_sha, &file.path, token)
+                    .await?;
             architectures.insert(file.path.clone(), architecture);
         }
     }
@@ -409,12 +403,10 @@ async fn probe_gguf_architecture(
     token: Option<&str>,
 ) -> Result<Option<String>> {
     let url = resolve_url(base_url, revision, path);
-    let mut request = client
-        .get(&url)
-        .header(
-            reqwest::header::RANGE,
-            format!("bytes=0-{GGUF_PROBE_RANGE_END}"),
-        );
+    let mut request = client.get(&url).header(
+        reqwest::header::RANGE,
+        format!("bytes=0-{GGUF_PROBE_RANGE_END}"),
+    );
     if let Some(token) = token {
         request = request.bearer_auth(token);
     }
@@ -632,11 +624,10 @@ fn classify_file(
 
 fn preferred_gguf(files: &[&HfRepoFile]) -> Option<String> {
     for marker in ["q4_k_m", "q8_0", "q5_k_m"] {
-        if let Some(found) = files.iter().find(|file| {
-            basename(&file.path)
-                .to_ascii_lowercase()
-                .contains(marker)
-        }) {
+        if let Some(found) = files
+            .iter()
+            .find(|file| basename(&file.path).to_ascii_lowercase().contains(marker))
+        {
             return Some(found.path.clone());
         }
     }
@@ -645,10 +636,11 @@ fn preferred_gguf(files: &[&HfRepoFile]) -> Option<String> {
 
 fn preferred_mmproj(files: &[&HfRepoFile]) -> Option<String> {
     for preferred in ["mmproj-f16", "mmproj-q8_0"] {
-        if let Some(found) = files
-            .iter()
-            .find(|file| basename(&file.path).to_ascii_lowercase().starts_with(preferred))
-        {
+        if let Some(found) = files.iter().find(|file| {
+            basename(&file.path)
+                .to_ascii_lowercase()
+                .starts_with(preferred)
+        }) {
             return Some(found.path.clone());
         }
     }
@@ -898,7 +890,9 @@ mod tests {
                     });
                 let path_only = target.split('?').next().unwrap_or("/").to_string();
                 let authorized = match config.require_token.as_deref() {
-                    Some(token) => authorization.as_deref() == Some(format!("Bearer {token}").as_str()),
+                    Some(token) => {
+                        authorization.as_deref() == Some(format!("Bearer {token}").as_str())
+                    }
                     None => true,
                 };
                 let model_info_path = format!("/api/models/{}", config.repo_id);
@@ -909,7 +903,11 @@ mod tests {
                 {
                     (status, "application/json", b"{}".to_vec())
                 } else if !authorized {
-                    (401, "application/json", b"{\"error\":\"unauthorized\"}".to_vec())
+                    (
+                        401,
+                        "application/json",
+                        b"{\"error\":\"unauthorized\"}".to_vec(),
+                    )
                 } else if path_only == model_info_path {
                     (
                         200,
@@ -999,7 +997,10 @@ mod tests {
     #[test]
     fn clean_token_trims_and_ignores_blank_values() {
         assert_eq!(clean_token("  ".to_string()), None);
-        assert_eq!(clean_token("  token ".to_string()), Some("token".to_string()));
+        assert_eq!(
+            clean_token("  token ".to_string()),
+            Some("token".to_string())
+        );
     }
 
     #[test]
@@ -1024,10 +1025,7 @@ mod tests {
                 ("whisper-q4_k_m.gguf", gguf_header("whisper")),
                 ("whisper-q8_0.gguf", gguf_header("whisper")),
                 ("qwen-Q4_K_M.gguf", gguf_header("qwen3vl")),
-                (
-                    "split-00001-of-00002.gguf",
-                    gguf_header("whisper"),
-                ),
+                ("split-00001-of-00002.gguf", gguf_header("whisper")),
             ],
         );
         config.tree = Value::Array(vec![
@@ -1042,13 +1040,9 @@ mod tests {
         ]);
         let server = start_fake_hf(config).await;
 
-        let inspection = inspect_hf_repo_at(
-            " owner/whisper-model ",
-            &server.base_url(),
-            None,
-        )
-        .await
-        .expect("inspect");
+        let inspection = inspect_hf_repo_at(" owner/whisper-model ", &server.base_url(), None)
+            .await
+            .expect("inspect");
 
         assert_eq!(inspection.repo_id, "owner/whisper-model");
         assert_eq!(inspection.revision_sha, sha);
@@ -1127,7 +1121,11 @@ mod tests {
         assert!(info_request.authorization.is_none());
         let tree_request = requests
             .iter()
-            .find(|request| request.path.starts_with("/api/models/owner/whisper-model/tree/"))
+            .find(|request| {
+                request
+                    .path
+                    .starts_with("/api/models/owner/whisper-model/tree/")
+            })
             .expect("tree request");
         assert!(tree_request.path.contains("recursive=true"));
         let range_requests: Vec<&RecordedRequest> = requests
@@ -1161,12 +1159,7 @@ mod tests {
     async fn inspect_onnx_repo_pairs_single_vocab_and_disables_missing_or_extra_vocab() {
         let sha = "rev-1";
 
-        let config = FakeHfConfig::new(
-            "owner/onnx-model",
-            sha,
-            Vec::new(),
-        )
-        .tree(vec![
+        let config = FakeHfConfig::new("owner/onnx-model", sha, Vec::new()).tree(vec![
             ("freococo.onnx", 78_000, Some("b".repeat(64).as_str())),
             ("vocab.json", 60_000, None),
             ("config.json", 100, None),
@@ -1244,7 +1237,10 @@ mod tests {
             .await
             .expect("inspect");
         assert_eq!(inspection.suggestions.backend, Some(ModelBackend::Onnx));
-        assert_eq!(inspection.suggestions.main_file.as_deref(), Some("model.onnx"));
+        assert_eq!(
+            inspection.suggestions.main_file.as_deref(),
+            Some("model.onnx")
+        );
         assert_eq!(
             inspection.suggestions.vocab_file, None,
             "multiple vocab files stay editable without auto-pairing"
@@ -1260,12 +1256,11 @@ mod tests {
 
     #[tokio::test]
     async fn inspect_disables_whisper_onnx_folders_with_reason() {
-        let config = FakeHfConfig::new("owner/whisper-onnx", "rev", Vec::new())
-            .tree(vec![
-                ("onnx/encoder_model.onnx", 10_000, None),
-                ("onnx/decoder_model.onnx", 20_000, None),
-                ("vocab.json", 100, None),
-            ]);
+        let config = FakeHfConfig::new("owner/whisper-onnx", "rev", Vec::new()).tree(vec![
+            ("onnx/encoder_model.onnx", 10_000, None),
+            ("onnx/decoder_model.onnx", 20_000, None),
+            ("vocab.json", 100, None),
+        ]);
         let server = start_fake_hf(config).await;
         let inspection = inspect_hf_repo_at("owner/whisper-onnx", &server.base_url(), None)
             .await
@@ -1354,7 +1349,10 @@ mod tests {
             .await
             .expect("inspect");
         assert_eq!(inspection.suggestions.backend, Some(ModelBackend::Gguf));
-        assert_eq!(inspection.suggestions.main_file.as_deref(), Some("whisper.gguf"));
+        assert_eq!(
+            inspection.suggestions.main_file.as_deref(),
+            Some("whisper.gguf")
+        );
         let file = |path: &str| {
             inspection
                 .files
@@ -1454,11 +1452,18 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
         drop(listener);
-        let err = inspect_hf_repo_at("owner/offline", &format!("http://127.0.0.1:{}", addr.port()), None)
-            .await
-            .expect_err("network failure");
+        let err = inspect_hf_repo_at(
+            "owner/offline",
+            &format!("http://127.0.0.1:{}", addr.port()),
+            None,
+        )
+        .await
+        .expect_err("network failure");
         let message = err.to_string();
-        assert!(message.contains("could not reach Hugging Face"), "{message}");
+        assert!(
+            message.contains("could not reach Hugging Face"),
+            "{message}"
+        );
         assert!(message.contains("owner/offline"), "{message}");
 
         let err = inspect_hf_repo_at("not-a-repo", HF_HUB_BASE_URL, None)
