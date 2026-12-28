@@ -96,6 +96,9 @@ export default function JobProgressBar({ progress, canCancel, onCancel }: Props)
         >
           <div
             className={`progress-fill ${progress.stage === "preprocessing" ? "is-indeterminate" : ""}`}
+            // Dynamic width is the only inline style the UI needs; the CSP in
+            // src-tauri/tauri.conf.json allows style-src 'unsafe-inline' for it
+            // (script-src stays 'self' with no unsafe-inline or unsafe-eval).
             style={{ width: `${progress.stage === "preprocessing" ? 35 : percent}%` }}
           />
         </div>
