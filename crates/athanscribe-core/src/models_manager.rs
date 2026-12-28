@@ -210,7 +210,7 @@ pub struct HfDownloadModelSpec {
     pub revision: String,
     /// Display name shown in the engine picker.
     pub name: String,
-    /// Execution backend (`gguf` or `onnx` in this version).
+    /// Execution backend (`gguf`, `onnx` or `qwen3_asr` in this version).
     pub backend: ModelBackend,
     /// Selected files with their repository paths, sizes, checksums and roles.
     pub files: Vec<HfModelFile>,
@@ -1092,8 +1092,9 @@ pub async fn download_and_install(
 /// Files are fetched from the stored repository at the pinned revision (with
 /// `HF_TOKEN` as a bearer token when set), verified against any recorded
 /// LFS checksums, and their actual sizes and SHA-256 digests are recorded in
-/// `hf_files`. The main file and vocabulary paths are stored in `model_path`
-/// and `vocab_path`, and the total downloaded size in `size_bytes`.
+/// `hf_files`. The main file, vocabulary and projector paths are stored in
+/// `model_path`, `vocab_path` and `projector_path`, and the total downloaded
+/// size in `size_bytes`.
 pub async fn download_hf_download_model(
     db: &Database,
     model_id: &str,
@@ -1190,11 +1191,13 @@ pub(crate) async fn download_hf_download_model_at(
                 let changed = model.installed
                     || model.model_path.is_some()
                     || model.vocab_path.is_some()
+                    || model.projector_path.is_some()
                     || model.sha256.is_some();
                 if changed {
                     model.installed = false;
                     model.model_path = None;
                     model.vocab_path = None;
+                    model.projector_path = None;
                     model.sha256 = None;
                     let _ = db.save_model(&model);
                 }
@@ -1245,11 +1248,22 @@ pub(crate) async fn download_hf_download_model_at(
                 .find(|file| file.path == vocab.path)
                 .map(|file| file.local_path.to_string_lossy().to_string())
         });
+    let projector_path = model
+        .hf_files
+        .iter()
+        .find(|file| file.role == HfFileRole::Mmproj)
+        .and_then(|projector| {
+            downloaded
+                .iter()
+                .find(|file| file.path == projector.path)
+                .map(|file| file.local_path.to_string_lossy().to_string())
+        });
     let total_size: u64 = updated_files.iter().map(|file| file.size_bytes).sum();
 
     model.hf_files = updated_files;
     model.model_path = Some(model_path);
     model.vocab_path = vocab_path;
+    model.projector_path = projector_path;
     model.size_bytes = Some(total_size);
     model.sha256 = Some(primary_sha);
     model.installed = true;
@@ -1396,12 +1410,17 @@ pub(crate) async fn repick_hf_download_model_at(
         .vocab_path
         .as_ref()
         .map(|path| model_dir.join(path).to_string_lossy().to_string());
+    let projector_path = validated
+        .projector_path
+        .as_ref()
+        .map(|path| model_dir.join(path).to_string_lossy().to_string());
     let mut candidate = existing;
     candidate.name = validated.name;
     candidate.language = validated.language;
     candidate.backend = Some(spec.backend);
     candidate.model_path = Some(model_path.to_string_lossy().to_string());
     candidate.vocab_path = vocab_path;
+    candidate.projector_path = projector_path;
     candidate.extra_args = validated.extra_args;
     candidate.description = Some(format!(
         "Hugging Face repository `{}` pinned at revision {}.",
@@ -1575,6 +1594,10 @@ async fn update_hf_model_with_selection(
         .iter()
         .find(|file| file.role == HfFileRole::Vocab)
         .map(|vocab| model_dir.join(&vocab.path).to_string_lossy().to_string());
+    let projector_path = new_files
+        .iter()
+        .find(|file| file.role == HfFileRole::Mmproj)
+        .map(|projector| model_dir.join(&projector.path).to_string_lossy().to_string());
 
     let backup_dir = models_dir.join(format!(".{slug}-old-{}", new_id()));
     let had_existing = model_dir.exists();
@@ -1602,6 +1625,7 @@ async fn update_hf_model_with_selection(
     model.hf_revision = Some(latest_sha.clone());
     model.model_path = Some(main_local.to_string_lossy().to_string());
     model.vocab_path = vocab_path;
+    model.projector_path = projector_path;
     model.size_bytes = Some(total_size);
     model.sha256 = Some(primary_sha);
     model.installed = true;
@@ -2006,6 +2030,7 @@ struct ValidatedHfSelection {
     main_path: String,
     main_sha: Option<String>,
     vocab_path: Option<String>,
+    projector_path: Option<String>,
     total_size: u64,
 }
 
@@ -2100,9 +2125,32 @@ fn validate_hf_download_spec(spec: &HfDownloadModelSpec) -> Result<ValidatedHfSe
                 ));
             }
         }
-        ModelBackend::Seamless | ModelBackend::CustomSidecar | ModelBackend::Qwen3Asr => {
+        ModelBackend::Qwen3Asr => {
+            if !main.path.to_ascii_lowercase().ends_with(".gguf") {
+                return Err(CoreError::InvalidConfig(
+                    "a Qwen3-ASR model needs a .gguf main file".to_string(),
+                ));
+            }
+            if mmproj_files.len() != 1 {
+                return Err(CoreError::InvalidConfig(
+                    "a Qwen3-ASR model needs exactly one projector (mmproj) .gguf file"
+                        .to_string(),
+                ));
+            }
+            if !mmproj_files[0].path.to_ascii_lowercase().ends_with(".gguf") {
+                return Err(CoreError::InvalidConfig(
+                    "a Qwen3-ASR projector must be a .gguf file".to_string(),
+                ));
+            }
+            if !vocab_files.is_empty() {
+                return Err(CoreError::InvalidConfig(
+                    "a Qwen3-ASR model does not use a vocab.json file".to_string(),
+                ));
+            }
+        }
+        ModelBackend::Seamless | ModelBackend::CustomSidecar => {
             return Err(CoreError::InvalidConfig(
-                "Hugging Face downloads support the gguf (whisper.cpp) and onnx backends in this version"
+                "Hugging Face downloads support the gguf, onnx and qwen3_asr backends in this version"
                     .to_string(),
             ));
         }
@@ -2132,6 +2180,7 @@ fn validate_hf_download_spec(spec: &HfDownloadModelSpec) -> Result<ValidatedHfSe
         main_path: main.path.clone(),
         main_sha: main.sha256.clone(),
         vocab_path: vocab_files.first().map(|file| file.path.clone()),
+        projector_path: mmproj_files.first().map(|file| file.path.clone()),
         total_size,
     })
 }
@@ -2139,9 +2188,10 @@ fn validate_hf_download_spec(spec: &HfDownloadModelSpec) -> Result<ValidatedHfSe
 /// Register a model added from a Hugging Face repository as not installed.
 ///
 /// The selected files are pinned to `spec.revision` in `hf_files`, the main
-/// file's expected local path is recorded in `model_path` and (for ONNX) the
-/// vocabulary file's path in `vocab_path`. No download happens here; removing
-/// the registration does not touch any files.
+/// file's expected local path is recorded in `model_path`, the vocabulary
+/// file's path (ONNX) in `vocab_path` and the projector file's path
+/// (Qwen3-ASR) in `projector_path`. No download happens here; removing the
+/// registration does not touch any files.
 ///
 /// The Add custom model form mirrors these selection rules in
 /// `src/hfRepoForm.ts` (`hfSelectionReason`); keep both in sync.
@@ -2158,6 +2208,10 @@ pub fn register_hf_download_model(
         .vocab_path
         .as_ref()
         .map(|path| model_dir.join(path).to_string_lossy().to_string());
+    let projector_path = validated
+        .projector_path
+        .as_ref()
+        .map(|path| model_dir.join(path).to_string_lossy().to_string());
 
     let metadata = ModelMetadata {
         id,
@@ -2167,7 +2221,7 @@ pub fn register_hf_download_model(
         source_kind: ModelSourceKind::HfDownload,
         model_path: Some(model_path.to_string_lossy().to_string()),
         vocab_path,
-        projector_path: None,
+        projector_path,
         extra_args: validated.extra_args,
         description: Some(format!(
             "Hugging Face repository `{}` pinned at revision {}.",
@@ -2408,6 +2462,7 @@ pub fn uninstall_catalog_model(
     model.installed = false;
     model.model_path = None;
     model.vocab_path = None;
+    model.projector_path = None;
     model.sha256 = None;
     db.save_model(&model)?;
 
@@ -3984,6 +4039,37 @@ mod tests {
                 ..base.clone()
             },
             HfDownloadModelSpec {
+                backend: ModelBackend::Qwen3Asr,
+                files: vec![hf_file("model.gguf", 10, HfFileRole::Main)],
+                ..base.clone()
+            },
+            HfDownloadModelSpec {
+                backend: ModelBackend::Qwen3Asr,
+                files: vec![
+                    hf_file("model.gguf", 10, HfFileRole::Main),
+                    hf_file("mmproj-f16.gguf", 5, HfFileRole::Mmproj),
+                    hf_file("mmproj-Q8_0.gguf", 5, HfFileRole::Mmproj),
+                ],
+                ..base.clone()
+            },
+            HfDownloadModelSpec {
+                backend: ModelBackend::Qwen3Asr,
+                files: vec![
+                    hf_file("model.gguf", 10, HfFileRole::Main),
+                    hf_file("mmproj-f16.gguf", 5, HfFileRole::Mmproj),
+                    hf_file("vocab.json", 5, HfFileRole::Vocab),
+                ],
+                ..base.clone()
+            },
+            HfDownloadModelSpec {
+                backend: ModelBackend::Qwen3Asr,
+                files: vec![
+                    hf_file("model.onnx", 10, HfFileRole::Main),
+                    hf_file("mmproj-f16.gguf", 5, HfFileRole::Mmproj),
+                ],
+                ..base.clone()
+            },
+            HfDownloadModelSpec {
                 files: vec![hf_file("../escape.gguf", 10, HfFileRole::Main)],
                 ..base.clone()
             },
@@ -5255,6 +5341,321 @@ mod tests {
         verify_installed_model(&updated)
             .await
             .expect("re-picked model verifies");
+    }
+
+    #[tokio::test]
+    async fn hf_download_qwen3_pair_registers_downloads_verifies_and_removes() {
+        let db = Database::open_in_memory().expect("open");
+        let work = TempWorkDir::new("athanscribe-hf-qwen3-pair").expect("temp dir");
+        let models_dir = work.path().join("models");
+        let main_bytes = payload(60_000);
+        let projector_bytes = payload(9_000);
+        let main_sha = sha256_hex(&main_bytes);
+        let projector_sha = sha256_hex(&projector_bytes);
+        let mut main = hf_file(
+            "qwen3-asr-Q4_K_M.gguf",
+            main_bytes.len() as u64,
+            HfFileRole::Main,
+        );
+        main.sha256 = Some(main_sha.clone());
+        let spec = HfDownloadModelSpec {
+            repo_id: "owner/qwen3-asr-gguf".to_string(),
+            revision: "rev-qwen".to_string(),
+            name: "Repo Qwen3-ASR".to_string(),
+            backend: ModelBackend::Qwen3Asr,
+            files: vec![
+                main,
+                hf_file(
+                    "mmproj-f16.gguf",
+                    projector_bytes.len() as u64,
+                    HfFileRole::Mmproj,
+                ),
+            ],
+            extra_args: None,
+            language: None,
+        };
+        let registered = register_hf_download_model(&db, &spec, &models_dir).expect("register");
+        let model_dir = model_install_dir(&models_dir, &registered.id);
+        assert_eq!(registered.backend, Some(ModelBackend::Qwen3Asr));
+        assert_eq!(registered.vocab_path, None);
+        assert_eq!(
+            registered.projector_path.as_deref(),
+            Some(model_dir.join("mmproj-f16.gguf").to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            registered.model_path.as_deref(),
+            Some(model_dir.join("qwen3-asr-Q4_K_M.gguf").to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            registered.size_bytes,
+            Some((main_bytes.len() + projector_bytes.len()) as u64)
+        );
+
+        let (addr, server) = serve_files_logged(vec![
+            (
+                "owner/qwen3-asr-gguf/resolve/rev-qwen/qwen3-asr-Q4_K_M.gguf".to_string(),
+                main_bytes.clone(),
+            ),
+            (
+                "owner/qwen3-asr-gguf/resolve/rev-qwen/mmproj-f16.gguf".to_string(),
+                projector_bytes.clone(),
+            ),
+        ])
+        .await;
+        let base_url = format!("http://127.0.0.1:{}", addr.port());
+        let stored = download_hf_download_model_at(
+            &db,
+            &registered.id,
+            &models_dir,
+            &base_url,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("download pair");
+        let requests = server.await.expect("server");
+        assert_eq!(
+            requests,
+            vec![
+                "/owner/qwen3-asr-gguf/resolve/rev-qwen/qwen3-asr-Q4_K_M.gguf".to_string(),
+                "/owner/qwen3-asr-gguf/resolve/rev-qwen/mmproj-f16.gguf".to_string(),
+            ]
+        );
+        let main_path = model_dir.join("qwen3-asr-Q4_K_M.gguf");
+        let projector_path = model_dir.join("mmproj-f16.gguf");
+        assert_eq!(std::fs::read(&main_path).expect("main"), main_bytes);
+        assert_eq!(
+            std::fs::read(&projector_path).expect("projector"),
+            projector_bytes
+        );
+        assert!(stored.installed);
+        assert_eq!(
+            stored.model_path.as_deref(),
+            Some(main_path.to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            stored.projector_path.as_deref(),
+            Some(projector_path.to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            stored
+                .hf_files
+                .iter()
+                .find(|file| file.role == HfFileRole::Mmproj)
+                .and_then(|file| file.sha256.as_deref()),
+            Some(projector_sha.as_str())
+        );
+        verify_installed_model(&stored)
+            .await
+            .expect("downloaded qwen3 pair verifies");
+
+        std::fs::remove_file(&projector_path).expect("remove projector");
+        let err = verify_installed_model(&stored)
+            .await
+            .expect_err("missing projector file");
+        assert!(
+            matches!(err, CoreError::Model(ref message) if message.contains("projector file")),
+            "got {err:?}"
+        );
+
+        assert!(remove_hf_download_model(&db, &registered.id, &models_dir).expect("remove"));
+        assert!(!model_dir.exists(), "pair files are deleted together");
+        assert!(matches!(
+            db.get_model(&registered.id),
+            Err(CoreError::NotFound(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn hf_update_and_repick_replace_qwen3_pair_and_remove_stale_projector() {
+        let db = Database::open_in_memory().expect("open");
+        let work = TempWorkDir::new("athanscribe-hf-qwen3-update").expect("temp dir");
+        let models_dir = work.path().join("models");
+        let old_main = payload(5_000);
+        let old_projector = payload(1_500);
+        let main_sha = sha256_hex(&old_main);
+        let mut main = hf_file(
+            "qwen3-asr-Q4_K_M.gguf",
+            old_main.len() as u64,
+            HfFileRole::Main,
+        );
+        main.sha256 = Some(main_sha.clone());
+        let spec = HfDownloadModelSpec {
+            repo_id: "owner/qwen3-update".to_string(),
+            revision: "rev-1".to_string(),
+            name: "Qwen3 Update".to_string(),
+            backend: ModelBackend::Qwen3Asr,
+            files: vec![
+                main,
+                hf_file(
+                    "mmproj-f16.gguf",
+                    old_projector.len() as u64,
+                    HfFileRole::Mmproj,
+                ),
+            ],
+            extra_args: None,
+            language: None,
+        };
+        let registered = register_hf_download_model(&db, &spec, &models_dir).expect("register");
+        let server = start_update_hf_server(
+            "owner/qwen3-update",
+            "rev-1",
+            vec![
+                ("qwen3-asr-Q4_K_M.gguf", old_main.len() as u64, Some(main_sha.as_str())),
+                ("mmproj-f16.gguf", old_projector.len() as u64, None),
+            ],
+            vec![
+                ("qwen3-asr-Q4_K_M.gguf", old_main.clone()),
+                ("mmproj-f16.gguf", old_projector.clone()),
+            ],
+        )
+        .await;
+        let installed = download_hf_download_model_at(
+            &db,
+            &registered.id,
+            &models_dir,
+            &server.base_url(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("initial pair download");
+        let model_dir = model_install_dir(&models_dir, &registered.id);
+        std::fs::write(model_dir.join("mmproj-stale.gguf"), b"stale").expect("stale projector");
+
+        let new_main = payload(7_000);
+        let new_projector = payload(2_000);
+        let new_main_sha = sha256_hex(&new_main);
+        let new_projector_sha = sha256_hex(&new_projector);
+        let server = start_update_hf_server(
+            "owner/qwen3-update",
+            "rev-2",
+            vec![
+                (
+                    "qwen3-asr-Q4_K_M.gguf",
+                    new_main.len() as u64,
+                    Some(new_main_sha.as_str()),
+                ),
+                ("mmproj-f16.gguf", new_projector.len() as u64, None),
+            ],
+            vec![
+                ("qwen3-asr-Q4_K_M.gguf", new_main.clone()),
+                ("mmproj-f16.gguf", new_projector.clone()),
+            ],
+        )
+        .await;
+        let outcome = update_hf_download_model_at(
+            &db,
+            &installed.id,
+            &models_dir,
+            &server.base_url(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("pair update");
+        assert!(!outcome.needs_repick);
+        let updated = db.get_model(&installed.id).expect("updated row");
+        assert_eq!(updated.hf_revision.as_deref(), Some("rev-2"));
+        assert_eq!(
+            updated.projector_path.as_deref(),
+            Some(model_dir.join("mmproj-f16.gguf").to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            std::fs::read(model_dir.join("qwen3-asr-Q4_K_M.gguf")).expect("new main"),
+            new_main
+        );
+        assert_eq!(
+            std::fs::read(model_dir.join("mmproj-f16.gguf")).expect("new projector"),
+            new_projector
+        );
+        assert!(
+            !model_dir.join("mmproj-stale.gguf").exists(),
+            "stale projector files are removed on update"
+        );
+        assert_eq!(
+            updated
+                .hf_files
+                .iter()
+                .find(|file| file.role == HfFileRole::Mmproj)
+                .and_then(|file| file.sha256.as_deref()),
+            Some(new_projector_sha.as_str())
+        );
+        verify_installed_model(&updated)
+            .await
+            .expect("updated pair verifies");
+
+        // Re-picking a different projector filename replaces the pair in place
+        // and drops the old projector file.
+        let repick_main = payload(6_500);
+        let repick_projector = payload(1_800);
+        let repick_main_sha = sha256_hex(&repick_main);
+        let server = start_update_hf_server(
+            "owner/qwen3-update",
+            "rev-3",
+            vec![
+                (
+                    "qwen3-asr-Q5_K_M.gguf",
+                    repick_main.len() as u64,
+                    Some(repick_main_sha.as_str()),
+                ),
+                ("mmproj-Q8_0.gguf", repick_projector.len() as u64, None),
+            ],
+            vec![
+                ("qwen3-asr-Q5_K_M.gguf", repick_main.clone()),
+                ("mmproj-Q8_0.gguf", repick_projector.clone()),
+            ],
+        )
+        .await;
+        let repick_spec = HfDownloadModelSpec {
+            repo_id: "owner/qwen3-update".to_string(),
+            revision: "rev-3".to_string(),
+            name: "Qwen3 Update".to_string(),
+            backend: ModelBackend::Qwen3Asr,
+            files: vec![
+                hf_file(
+                    "qwen3-asr-Q5_K_M.gguf",
+                    repick_main.len() as u64,
+                    HfFileRole::Main,
+                ),
+                hf_file(
+                    "mmproj-Q8_0.gguf",
+                    repick_projector.len() as u64,
+                    HfFileRole::Mmproj,
+                ),
+            ],
+            extra_args: None,
+            language: None,
+        };
+        let repicked = repick_hf_download_model_at(
+            &db,
+            &installed.id,
+            &repick_spec,
+            &models_dir,
+            &server.base_url(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("pair repick");
+        assert!(!repicked.needs_repick);
+        let final_model = db.get_model(&installed.id).expect("repicked row");
+        assert_eq!(final_model.id, installed.id);
+        assert_eq!(final_model.hf_revision.as_deref(), Some("rev-3"));
+        assert_eq!(
+            final_model.projector_path.as_deref(),
+            Some(model_dir.join("mmproj-Q8_0.gguf").to_string_lossy().as_ref())
+        );
+        assert!(model_dir.join("mmproj-Q8_0.gguf").is_file());
+        assert!(!model_dir.join("mmproj-f16.gguf").exists());
+        assert!(!model_dir.join("qwen3-asr-Q4_K_M.gguf").exists());
+        verify_installed_model(&final_model)
+            .await
+            .expect("repicked pair verifies");
     }
 
     #[tokio::test]

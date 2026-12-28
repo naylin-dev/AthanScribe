@@ -1116,6 +1116,72 @@ mod tests {
     }
 
     #[test]
+    fn downloaded_qwen3_pair_routes_to_the_llama_cpp_backend_with_local_paths() {
+        let work =
+            athanscribe_core::TempWorkDir::new("athanscribe-cmd-hf-qwen3").expect("temp dir");
+        let db = Database::open(work.path().join("athanscribe.db")).expect("db");
+        let models_dir = work.path().join("models");
+        let main_bytes = b"downloaded qwen3 weights";
+        let projector_bytes = b"downloaded mmproj";
+        let model = athanscribe_core::register_hf_download_model(
+            &db,
+            &athanscribe_core::HfDownloadModelSpec {
+                repo_id: "owner/qwen3-asr-gguf".to_string(),
+                revision: "rev-qwen".to_string(),
+                name: "Repo Qwen3".to_string(),
+                backend: ModelBackend::Qwen3Asr,
+                files: vec![
+                    athanscribe_core::HfModelFile {
+                        path: "qwen3-Q4_K_M.gguf".to_string(),
+                        size_bytes: main_bytes.len() as u64,
+                        sha256: None,
+                        role: athanscribe_core::HfFileRole::Main,
+                    },
+                    athanscribe_core::HfModelFile {
+                        path: "mmproj-f16.gguf".to_string(),
+                        size_bytes: projector_bytes.len() as u64,
+                        sha256: None,
+                        role: athanscribe_core::HfFileRole::Mmproj,
+                    },
+                ],
+                extra_args: None,
+                language: None,
+            },
+            &models_dir,
+        )
+        .expect("register");
+        let model_dir = athanscribe_core::model_install_dir(&models_dir, &model.id);
+        std::fs::create_dir_all(&model_dir).expect("model dir");
+        std::fs::write(model_dir.join("qwen3-Q4_K_M.gguf"), main_bytes).expect("main");
+        std::fs::write(model_dir.join("mmproj-f16.gguf"), projector_bytes).expect("projector");
+        let mut installed = model.clone();
+        installed.installed = true;
+        db.save_model(&installed).expect("save installed");
+
+        assert_eq!(model_runtime_kind(&installed), ModelRuntimeKind::LlamaCpp);
+        assert_eq!(
+            installed.model_path.as_deref(),
+            Some(model_dir.join("qwen3-Q4_K_M.gguf").to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            installed.projector_path.as_deref(),
+            Some(model_dir.join("mmproj-f16.gguf").to_string_lossy().as_ref())
+        );
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        let transcriber = runtime
+            .block_on(build_transcriber(
+                &db,
+                Some(&installed.id),
+                Path::new("/unused/sidecar.py"),
+            ))
+            .expect("build downloaded qwen3 transcriber");
+        assert_eq!(transcriber.name(), "qwen3-asr-llama-server");
+    }
+
+    #[test]
     fn not_installed_hf_download_model_fails_with_not_installed_yet() {
         let work = athanscribe_core::TempWorkDir::new("athanscribe-cmd-hf-not-installed")
             .expect("temp dir");

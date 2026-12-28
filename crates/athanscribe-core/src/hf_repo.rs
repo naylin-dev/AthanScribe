@@ -3,9 +3,10 @@
 //! Reads the public Hugging Face API to list a repository's files at its
 //! current default-branch revision, probes GGUF headers for
 //! `general.architecture` and classifies every file into what this version can
-//! run (whisper.cpp GGUF single files and ONNX + vocab pairs) or a clear
-//! disabled reason. `HF_TOKEN`, when set, is sent as a bearer token for API
-//! and file requests; it is never logged or included in errors.
+//! run (whisper.cpp GGUF single files, Qwen3-ASR GGUF plus mmproj pairs, and
+//! ONNX plus vocab pairs) or a clear disabled reason. `HF_TOKEN`, when set, is
+//! sent as a bearer token for API and file requests; it is never logged or
+//! included in errors.
 
 use std::collections::HashMap;
 
@@ -20,8 +21,9 @@ pub const HF_HUB_BASE_URL: &str = "https://huggingface.co";
 const GGUF_HEADER_PROBE_BYTES: usize = 64 * 1024;
 /// Inclusive range end for the GGUF architecture probe.
 const GGUF_PROBE_RANGE_END: usize = GGUF_HEADER_PROBE_BYTES - 1;
-/// Disabled reason for Qwen3-ASR files in this version.
-pub const QWEN3_ASR_DISABLED_REASON: &str = "Qwen3-ASR runtime not available yet";
+/// Disabled reason for Qwen3-ASR main files when no projector is in the repo.
+const QWEN3_NO_PROJECTOR_REASON: &str =
+    "Qwen3-ASR needs an mmproj projector GGUF file in the repository";
 
 /// One file in an inspected Hugging Face repository.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -319,6 +321,12 @@ async fn inspect_hf_repo_at(
         .values()
         .flatten()
         .any(|architecture| is_qwen3_architecture(architecture));
+    let has_mmproj = raw_files
+        .iter()
+        .any(|file| is_mmproj(&file.path) && !is_split_gguf_shard(&file.path));
+    let has_split_shards = raw_files
+        .iter()
+        .any(|file| is_split_gguf_shard(&file.path));
 
     let onnx_paths: Vec<&str> = raw_files
         .iter()
@@ -342,11 +350,14 @@ async fn inspect_hf_repo_at(
         let (role, enabled, disabled_reason) = classify_file(
             &raw.path,
             &architectures,
-            has_qwen3_main,
-            onnx_count,
-            whisper_onnx_folder,
-            single_onnx_candidate,
-            vocab_count,
+            &ClassifyRules {
+                has_qwen3_main,
+                has_mmproj,
+                onnx_count,
+                whisper_onnx_folder,
+                single_onnx_candidate,
+                vocab_count,
+            },
         );
         files.push(HfRepoFile {
             path: raw.path,
@@ -362,6 +373,26 @@ async fn inspect_hf_repo_at(
         .iter()
         .filter(|file| file.enabled && file.role == HfFileRole::Main && is_gguf(&file.path))
         .collect();
+    let enabled_qwen_ggufs: Vec<&HfRepoFile> = enabled_ggufs
+        .iter()
+        .copied()
+        .filter(|file| {
+            architectures
+                .get(&file.path)
+                .and_then(|architecture| architecture.as_deref())
+                .is_some_and(is_qwen3_architecture)
+        })
+        .collect();
+    let enabled_whisper_ggufs: Vec<&HfRepoFile> = enabled_ggufs
+        .iter()
+        .copied()
+        .filter(|file| {
+            architectures
+                .get(&file.path)
+                .and_then(|architecture| architecture.as_deref())
+                .is_some_and(is_whisper_architecture)
+        })
+        .collect();
     let enabled_onnx: Vec<&HfRepoFile> = files
         .iter()
         .filter(|file| file.enabled && file.role == HfFileRole::Main && is_onnx(&file.path))
@@ -370,9 +401,9 @@ async fn inspect_hf_repo_at(
         .iter()
         .filter(|file| file.enabled && file.role == HfFileRole::Vocab)
         .collect();
-    let mmproj_files: Vec<&HfRepoFile> = files
+    let enabled_mmprojs: Vec<&HfRepoFile> = files
         .iter()
-        .filter(|file| file.role == HfFileRole::Mmproj)
+        .filter(|file| file.enabled && file.role == HfFileRole::Mmproj)
         .collect();
 
     let name = repo_id
@@ -380,10 +411,17 @@ async fn inspect_hf_repo_at(
         .map(|(_, name)| name)
         .unwrap_or(repo_id)
         .to_string();
-    let (backend, main_file, vocab_file, reason) = if !enabled_ggufs.is_empty() {
+    let (backend, main_file, vocab_file, reason) = if !enabled_qwen_ggufs.is_empty() {
+        (
+            Some(ModelBackend::Qwen3Asr),
+            preferred_gguf(&enabled_qwen_ggufs),
+            None,
+            Some("Qwen3-ASR GGUF model with projector (llama.cpp)".to_string()),
+        )
+    } else if !enabled_whisper_ggufs.is_empty() {
         (
             Some(ModelBackend::Gguf),
-            preferred_gguf(&enabled_ggufs),
+            preferred_gguf(&enabled_whisper_ggufs),
             None,
             Some("whisper.cpp GGUF model".to_string()),
         )
@@ -404,7 +442,17 @@ async fn inspect_hf_repo_at(
             None,
             None,
             None,
-            Some(QWEN3_ASR_DISABLED_REASON.to_string()),
+            Some(QWEN3_NO_PROJECTOR_REASON.to_string()),
+        )
+    } else if has_split_shards {
+        (
+            None,
+            None,
+            None,
+            Some(
+                "Split GGUF shards are not supported yet; this repository only has split shards"
+                    .to_string(),
+            )
         )
     } else {
         (
@@ -414,8 +462,8 @@ async fn inspect_hf_repo_at(
             Some("No files in this repository can run with this version yet".to_string()),
         )
     };
-    let mmproj_file = if has_qwen3_main {
-        preferred_mmproj(&mmproj_files)
+    let mmproj_file = if !enabled_qwen_ggufs.is_empty() {
+        preferred_mmproj(&enabled_mmprojs)
     } else {
         None
     };
@@ -628,24 +676,39 @@ fn is_whisper_architecture(architecture: &str) -> bool {
     architecture.trim().eq_ignore_ascii_case("whisper")
 }
 
-fn classify_file(
-    path: &str,
-    architectures: &HashMap<String, Option<String>>,
+/// Repository-wide facts that decide whether a file can be run.
+struct ClassifyRules {
     has_qwen3_main: bool,
+    has_mmproj: bool,
     onnx_count: usize,
     whisper_onnx_folder: bool,
     single_onnx_candidate: bool,
     vocab_count: usize,
+}
+
+fn classify_file(
+    path: &str,
+    architectures: &HashMap<String, Option<String>>,
+    rules: &ClassifyRules,
 ) -> (HfFileRole, bool, Option<String>) {
     let lower = path.to_ascii_lowercase();
     if is_gguf(path) {
         if is_mmproj(path) {
-            let reason = if has_qwen3_main {
-                QWEN3_ASR_DISABLED_REASON.to_string()
-            } else {
-                "Standalone mmproj files are not supported for whisper.cpp yet".to_string()
-            };
-            return (HfFileRole::Mmproj, false, Some(reason));
+            if is_split_gguf_shard(path) {
+                return (
+                    HfFileRole::Mmproj,
+                    false,
+                    Some("Split GGUF shards are not supported yet".to_string()),
+                );
+            }
+            if rules.has_qwen3_main {
+                return (HfFileRole::Mmproj, true, None);
+            }
+            return (
+                HfFileRole::Mmproj,
+                false,
+                Some("Standalone mmproj files are not supported for whisper.cpp yet".to_string()),
+            );
         }
         if is_split_gguf_shard(path) {
             return (
@@ -658,11 +721,17 @@ fn classify_file(
             Some(architecture) if is_whisper_architecture(architecture) => {
                 (HfFileRole::Main, true, None)
             }
-            Some(architecture) if is_qwen3_architecture(architecture) => (
-                HfFileRole::Main,
-                false,
-                Some(QWEN3_ASR_DISABLED_REASON.to_string()),
-            ),
+            Some(architecture) if is_qwen3_architecture(architecture) => {
+                if rules.has_mmproj {
+                    (HfFileRole::Main, true, None)
+                } else {
+                    (
+                        HfFileRole::Main,
+                        false,
+                        Some(QWEN3_NO_PROJECTOR_REASON.to_string()),
+                    )
+                }
+            }
             Some(architecture) => (
                 HfFileRole::Main,
                 false,
@@ -676,21 +745,21 @@ fn classify_file(
         };
     }
     if is_onnx(path) {
-        if whisper_onnx_folder {
+        if rules.whisper_onnx_folder {
             return (
                 HfFileRole::Main,
                 false,
                 Some("Whisper-ONNX folder exports are not supported yet".to_string()),
             );
         }
-        if onnx_count > 1 {
+        if rules.onnx_count > 1 {
             return (
                 HfFileRole::Main,
                 false,
                 Some("Multiple ONNX files are not supported yet".to_string()),
             );
         }
-        if vocab_count == 0 {
+        if rules.vocab_count == 0 {
             return (
                 HfFileRole::Main,
                 false,
@@ -700,7 +769,7 @@ fn classify_file(
         return (HfFileRole::Main, true, None);
     }
     if is_vocab_file(path) {
-        if single_onnx_candidate {
+        if rules.single_onnx_candidate {
             return (HfFileRole::Vocab, true, None);
         }
         return (
@@ -1156,16 +1225,26 @@ mod tests {
         assert_eq!(inspection.revision_sha, sha);
         assert_eq!(inspection.suggestions.name, "whisper-model");
         assert_eq!(inspection.suggestions.language, "my");
-        assert_eq!(inspection.suggestions.backend, Some(ModelBackend::Gguf));
+        assert_eq!(
+            inspection.suggestions.backend,
+            Some(ModelBackend::Qwen3Asr)
+        );
         assert_eq!(
             inspection.suggestions.main_file.as_deref(),
-            Some("whisper-q4_k_m.gguf")
+            Some("qwen-Q4_K_M.gguf")
         );
         assert_eq!(
             inspection.suggestions.mmproj_file.as_deref(),
             Some("mmproj-f16.gguf")
         );
-        assert!(inspection.suggestions.reason.is_some());
+        assert!(
+            inspection
+                .suggestions
+                .reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("Qwen3-ASR")
+        );
         assert!(!inspection.files.iter().any(|file| file.path == "subdir"));
 
         let file = |path: &str| {
@@ -1184,20 +1263,14 @@ mod tests {
         assert!(file("whisper-q8_0.gguf").enabled);
 
         let qwen = file("qwen-Q4_K_M.gguf");
-        assert!(!qwen.enabled);
+        assert!(qwen.enabled);
         assert_eq!(qwen.role, HfFileRole::Main);
-        assert_eq!(
-            qwen.disabled_reason.as_deref(),
-            Some(QWEN3_ASR_DISABLED_REASON)
-        );
+        assert_eq!(qwen.disabled_reason, None);
 
         let mmproj = file("mmproj-f16.gguf");
-        assert!(!mmproj.enabled);
+        assert!(mmproj.enabled);
         assert_eq!(mmproj.role, HfFileRole::Mmproj);
-        assert_eq!(
-            mmproj.disabled_reason.as_deref(),
-            Some(QWEN3_ASR_DISABLED_REASON)
-        );
+        assert_eq!(mmproj.disabled_reason, None);
 
         let split = file("split-00001-of-00002.gguf");
         assert!(!split.enabled);
@@ -1408,17 +1481,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn inspect_qwen3_repo_lists_disabled_pair_and_prefers_projector() {
+    async fn inspect_qwen3_repo_enables_pair_and_prefers_defaults() {
         let config = FakeHfConfig::new(
             "owner/Raj-0.6B-v2-GGUF",
             "rev-qwen",
             vec![
                 ("Raj-0.6B-v2-Q4_K_M.gguf", gguf_header("qwen3vl")),
                 ("Raj-0.6B-v2-Q8_0.gguf", gguf_header("qwen3vl")),
+                ("Raj-0.6B-v2-Q5_K_M.gguf", gguf_header("qwen3-asr")),
             ],
         )
         .tree(vec![
             ("Raj-0.6B-v2-Q4_K_M.gguf", 3000, None),
+            ("Raj-0.6B-v2-Q5_K_M.gguf", 3500, None),
             ("Raj-0.6B-v2-Q8_0.gguf", 4000, None),
             ("mmproj-f16.gguf", 500, None),
             ("mmproj-Q8_0.gguf", 400, None),
@@ -1427,25 +1502,150 @@ mod tests {
         let inspection = inspect_hf_repo_at("owner/Raj-0.6B-v2-GGUF", &server.base_url(), None)
             .await
             .expect("inspect");
-        assert_eq!(inspection.suggestions.backend, None);
-        assert_eq!(inspection.suggestions.main_file, None);
+        assert_eq!(
+            inspection.suggestions.backend,
+            Some(ModelBackend::Qwen3Asr)
+        );
+        assert_eq!(
+            inspection.suggestions.main_file.as_deref(),
+            Some("Raj-0.6B-v2-Q4_K_M.gguf")
+        );
         assert_eq!(
             inspection.suggestions.mmproj_file.as_deref(),
             Some("mmproj-f16.gguf")
         );
-        assert_eq!(
-            inspection.suggestions.reason.as_deref(),
-            Some(QWEN3_ASR_DISABLED_REASON)
+        assert_eq!(inspection.suggestions.vocab_file, None);
+        assert!(
+            inspection
+                .suggestions
+                .reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("Qwen3-ASR")
         );
         for file in &inspection.files {
-            assert!(!file.enabled, "{} must be disabled", file.path);
-            assert_eq!(
-                file.disabled_reason.as_deref(),
-                Some(QWEN3_ASR_DISABLED_REASON),
-                "{}",
-                file.path
-            );
+            assert!(file.enabled, "{} must be enabled", file.path);
+            assert_eq!(file.disabled_reason, None, "{}", file.path);
         }
+        let mmproj_q8 = inspection
+            .files
+            .iter()
+            .find(|file| file.path == "mmproj-Q8_0.gguf")
+            .expect("mmproj q8");
+        assert_eq!(mmproj_q8.role, HfFileRole::Mmproj);
+
+        // Without Q4_K_M and mmproj-f16, fall back to Q8_0/Q5_K_M and
+        // mmproj-Q8_0 respectively; `qwen3-asr` maps to the same backend.
+        let config = FakeHfConfig::new(
+            "owner/fallback-qwen",
+            "rev-fallback",
+            vec![
+                ("model-Q5_K_M.gguf", gguf_header("qwen3-asr")),
+                ("model-Q8_0.gguf", gguf_header("qwen3vl")),
+            ],
+        )
+        .tree(vec![
+            ("model-Q5_K_M.gguf", 3000, None),
+            ("model-Q8_0.gguf", 4000, None),
+            ("mmproj-Q8_0.gguf", 400, None),
+            ("mmproj-Q4_K_M.gguf", 300, None),
+        ]);
+        let server = start_fake_hf(config).await;
+        let inspection = inspect_hf_repo_at("owner/fallback-qwen", &server.base_url(), None)
+            .await
+            .expect("inspect fallback");
+        assert_eq!(
+            inspection.suggestions.backend,
+            Some(ModelBackend::Qwen3Asr)
+        );
+        assert_eq!(
+            inspection.suggestions.main_file.as_deref(),
+            Some("model-Q8_0.gguf")
+        );
+        assert_eq!(
+            inspection.suggestions.mmproj_file.as_deref(),
+            Some("mmproj-Q8_0.gguf")
+        );
+    }
+
+    #[tokio::test]
+    async fn inspect_qwen3_repo_without_projector_explains_why_it_cannot_run() {
+        let config = FakeHfConfig::new(
+            "owner/no-projector-qwen",
+            "rev-no-mmproj",
+            vec![("model-Q4_K_M.gguf", gguf_header("qwen3vl"))],
+        )
+        .tree(vec![("model-Q4_K_M.gguf", 3000, None)]);
+        let server = start_fake_hf(config).await;
+        let inspection = inspect_hf_repo_at("owner/no-projector-qwen", &server.base_url(), None)
+            .await
+            .expect("inspect");
+        assert_eq!(inspection.suggestions.backend, None);
+        assert_eq!(inspection.suggestions.main_file, None);
+        assert_eq!(inspection.suggestions.mmproj_file, None);
+        assert!(
+            inspection
+                .suggestions
+                .reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("mmproj")
+        );
+        let main = inspection
+            .files
+            .iter()
+            .find(|file| file.path == "model-Q4_K_M.gguf")
+            .expect("main");
+        assert_eq!(main.role, HfFileRole::Main);
+        assert!(!main.enabled);
+        assert!(
+            main.disabled_reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("mmproj")
+        );
+    }
+
+    #[tokio::test]
+    async fn inspect_split_only_repo_explains_split_shards_are_unsupported() {
+        let config = FakeHfConfig::new(
+            "owner/split-only",
+            "rev-split",
+            vec![("model-Q4_K_M-00001-of-00002.gguf", gguf_header("qwen3vl"))],
+        )
+        .tree(vec![
+            ("model-Q4_K_M-00001-of-00002.gguf", 3000, None),
+            ("model-Q4_K_M-00002-of-00002.gguf", 3000, None),
+            ("mmproj-f16.gguf", 500, None),
+        ]);
+        let server = start_fake_hf(config).await;
+        let inspection = inspect_hf_repo_at("owner/split-only", &server.base_url(), None)
+            .await
+            .expect("inspect");
+        assert_eq!(inspection.suggestions.backend, None);
+        assert_eq!(inspection.suggestions.main_file, None);
+        assert_eq!(inspection.suggestions.mmproj_file, None);
+        assert!(
+            inspection
+                .suggestions
+                .reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("Split GGUF")
+        );
+        let split = inspection
+            .files
+            .iter()
+            .find(|file| file.path == "model-Q4_K_M-00001-of-00002.gguf")
+            .expect("split");
+        assert!(!split.enabled);
+        assert!(
+            split
+                .disabled_reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("Split GGUF")
+        );
     }
 
     #[tokio::test]

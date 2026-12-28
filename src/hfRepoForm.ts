@@ -120,6 +120,24 @@ export function hfSelectionReason(
     }
     return null;
   }
+  if (backend === "qwen3_asr") {
+    if (mains.length !== 1) {
+      return "Select one GGUF main file.";
+    }
+    if (!mains[0].path.toLowerCase().endsWith(".gguf")) {
+      return "The main file must be a .gguf file for Qwen3-ASR.";
+    }
+    if (mmprojs.length !== 1) {
+      return "Qwen3-ASR models need exactly one mmproj projector .gguf file.";
+    }
+    if (!mmprojs[0].path.toLowerCase().endsWith(".gguf")) {
+      return "The projector file must be a .gguf file.";
+    }
+    if (vocabs.length > 0) {
+      return "Qwen3-ASR models do not use a vocab.json file.";
+    }
+    return null;
+  }
   if (backend === "onnx") {
     if (mains.length !== 1) {
       return "Select one ONNX main file.";
@@ -135,7 +153,7 @@ export function hfSelectionReason(
     }
     return null;
   }
-  return "Hugging Face downloads support the GGUF and ONNX backends in this version.";
+  return "Hugging Face downloads support the GGUF, ONNX and Qwen3-ASR backends in this version.";
 }
 
 export interface HfDownloadDraft {

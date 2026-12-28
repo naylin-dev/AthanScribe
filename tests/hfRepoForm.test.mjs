@@ -222,8 +222,138 @@ test("role labels and selection rules explain missing or wrong choices", () => {
   );
   assert.match(
     hfSelectionReason(ggufInspection, "seamless", ["model-q4_k_m.gguf"]) ?? "",
-    /GGUF and ONNX/,
+    /GGUF, ONNX/,
   );
+});
+
+const qwenInspection = {
+  repo_id: "owner/Raj-0.6B-v2-GGUF",
+  revision_sha: "rev-qwen",
+  files: [
+    {
+      path: "Raj-0.6B-v2-Q4_K_M.gguf",
+      size_bytes: 3000,
+      sha256: null,
+      role: "main",
+      enabled: true,
+      disabled_reason: null,
+    },
+    {
+      path: "Raj-0.6B-v2-Q8_0.gguf",
+      size_bytes: 4000,
+      sha256: null,
+      role: "main",
+      enabled: true,
+      disabled_reason: null,
+    },
+    {
+      path: "mmproj-f16.gguf",
+      size_bytes: 500,
+      sha256: null,
+      role: "mmproj",
+      enabled: true,
+      disabled_reason: null,
+    },
+    {
+      path: "mmproj-Q8_0.gguf",
+      size_bytes: 400,
+      sha256: null,
+      role: "mmproj",
+      enabled: true,
+      disabled_reason: null,
+    },
+    {
+      path: "config.json",
+      size_bytes: 10,
+      sha256: null,
+      role: "other",
+      enabled: false,
+      disabled_reason: "Supporting file (not used by this version)",
+    },
+  ],
+  suggestions: {
+    name: "Raj-0.6B-v2-GGUF",
+    language: "my",
+    backend: "qwen3_asr",
+    main_file: "Raj-0.6B-v2-Q4_K_M.gguf",
+    mmproj_file: "mmproj-f16.gguf",
+    vocab_file: null,
+    reason: "Qwen3-ASR GGUF model with projector (llama.cpp)",
+  },
+};
+
+test("Qwen3-ASR suggestions select one main and one projector and stay editable", () => {
+  assert.deepEqual(suggestedHfSelection(qwenInspection), [
+    "Raj-0.6B-v2-Q4_K_M.gguf",
+    "mmproj-f16.gguf",
+  ]);
+
+  let selection = suggestedHfSelection(qwenInspection);
+  selection = toggleHfFile(selection, qwenInspection.files[1], qwenInspection.files);
+  assert.deepEqual(selection, ["mmproj-f16.gguf", "Raj-0.6B-v2-Q8_0.gguf"]);
+  selection = toggleHfFile(selection, qwenInspection.files[3], qwenInspection.files);
+  assert.deepEqual(selection, ["Raj-0.6B-v2-Q8_0.gguf", "mmproj-Q8_0.gguf"]);
+
+  assert.equal(
+    hfSelectionReason(qwenInspection, "qwen3_asr", [
+      "Raj-0.6B-v2-Q4_K_M.gguf",
+      "mmproj-f16.gguf",
+    ]),
+    null,
+  );
+  assert.match(
+    hfSelectionReason(qwenInspection, "qwen3_asr", ["Raj-0.6B-v2-Q4_K_M.gguf"]) ?? "",
+    /projector/,
+  );
+  assert.match(
+    hfSelectionReason(qwenInspection, "qwen3_asr", [
+      "Raj-0.6B-v2-Q4_K_M.gguf",
+      "mmproj-f16.gguf",
+      "mmproj-Q8_0.gguf",
+    ]) ?? "",
+    /exactly one/,
+  );
+  assert.match(
+    hfSelectionReason(qwenInspection, "qwen3_asr", ["mmproj-f16.gguf"]) ?? "",
+    /Select one GGUF/,
+  );
+  assert.equal(
+    hfSelectionReason(qwenInspection, "gguf", ["Raj-0.6B-v2-Q4_K_M.gguf"]),
+    null,
+    "switching to whisper.cpp stays valid with just the main file",
+  );
+  assert.match(
+    hfSelectionReason(qwenInspection, "gguf", [
+      "Raj-0.6B-v2-Q4_K_M.gguf",
+      "mmproj-f16.gguf",
+    ]) ?? "",
+    /single \.gguf/,
+  );
+
+  const build = buildHfDownloadSpec({
+    inspection: qwenInspection,
+    selection: ["Raj-0.6B-v2-Q4_K_M.gguf", "mmproj-f16.gguf"],
+    name: "Raj Burmese Qwen3",
+    backend: "qwen3_asr",
+  });
+  assert.equal(build.ok, true);
+  assert.equal(build.spec.backend, "qwen3_asr");
+  assert.deepEqual(
+    build.spec.files.map((file) => [file.path, file.role]),
+    [
+      ["Raj-0.6B-v2-Q4_K_M.gguf", "main"],
+      ["mmproj-f16.gguf", "mmproj"],
+    ],
+  );
+
+  const missingProjector = buildHfDownloadSpec({
+    inspection: qwenInspection,
+    selection: ["Raj-0.6B-v2-Q4_K_M.gguf"],
+    name: "Raj Burmese Qwen3",
+    backend: "qwen3_asr",
+  });
+  assert.equal(missingProjector.ok, false);
+  assert.match(missingProjector.reason ?? "", /projector/);
 });
 
 test("buildHfDownloadSpec pins repo revision and selected files", () => {

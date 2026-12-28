@@ -51,7 +51,8 @@ const BACKEND_OPTIONS: { value: ModelBackend; label: string }[] = [
 ];
 
 const HF_BACKEND_OPTIONS = BACKEND_OPTIONS.filter(
-  (option) => option.value === "gguf" || option.value === "onnx",
+  (option) =>
+    option.value === "gguf" || option.value === "onnx" || option.value === "qwen3_asr",
 );
 
 type DialogKind = "uninstall" | "remove";
@@ -225,7 +226,11 @@ export default function ModelsView({
       } else if (result.suggestions.name) {
         setName(result.suggestions.name);
       }
-      if (result.suggestions.backend === "gguf" || result.suggestions.backend === "onnx") {
+      if (
+        result.suggestions.backend === "gguf" ||
+        result.suggestions.backend === "onnx" ||
+        result.suggestions.backend === "qwen3_asr"
+      ) {
         setBackend(result.suggestions.backend);
       } else {
         setBackend("gguf");
@@ -248,7 +253,7 @@ export default function ModelsView({
     setSelectedPaths([]);
     setRepoId(repoIdValue);
     setRepickModelId(model.id);
-    if (backend !== "gguf" && backend !== "onnx") {
+    if (backend !== "gguf" && backend !== "onnx" && backend !== "qwen3_asr") {
       setBackend("gguf");
     }
     void checkRepository(repoIdValue, {
@@ -794,7 +799,9 @@ export default function ModelsView({
                       placeholder={
                         sourceKind === "local_dir"
                           ? "/path/to/model-folder"
-                          : "/path/to/model.onnx"
+                          : backend === "qwen3_asr"
+                            ? "/path/to/model.gguf"
+                            : "/path/to/model.onnx"
                       }
                       onChange={(event) => setModelPath(event.target.value)}
                     />
