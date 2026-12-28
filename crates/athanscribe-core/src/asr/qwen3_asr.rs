@@ -83,7 +83,8 @@ pub struct Qwen3AsrTranscriber {
     pub mmproj_path: PathBuf,
     /// `llama-server` executable (from `ATHANSCRIBE_LLAMA_SERVER` or PATH).
     pub program: String,
-    /// Extra arguments forwarded to `llama-server` (for example `-ngl 99`).
+    /// Extra arguments forwarded to `llama-server` after the CPU defaults
+    /// (for example `-ngl 99 --mmproj-offload` to opt into GPU offload).
     pub args: Vec<String>,
     /// Per-chunk timeout; defaults to [`DEFAULT_QWEN3_TIMEOUT`] (or
     /// `ATHANSCRIBE_QWEN3_TIMEOUT_SECS` when set).
@@ -203,6 +204,13 @@ impl Qwen3AsrTranscriber {
             .arg(&self.main_path)
             .arg("--mmproj")
             .arg(&self.mmproj_path)
+            // CPU defaults: llama.cpp otherwise offloads every layer and the
+            // projector to Metal/GPU, which can run out of memory on smaller
+            // Macs. Model extra args follow, so `-ngl 99 --mmproj-offload`
+            // opts back into GPU offload.
+            .arg("-ngl")
+            .arg("0")
+            .arg("--no-mmproj-offload")
             .arg("--host")
             .arg("127.0.0.1")
             .arg("--port")
@@ -777,8 +785,14 @@ server.serve_forever()
         assert_eq!(values[host_pos + 1], "127.0.0.1");
         let port_pos = position("--port").expect("--port flag");
         assert!(values[port_pos + 1].parse::<u16>().is_ok());
-        assert!(position("--mode").is_some(), "extra args are forwarded");
-        assert!(!values.contains(&"-ngl"), "CPU defaults add no GPU flags");
+        let mode_pos = position("--mode").expect("--mode flag");
+        let ngl_pos = position("-ngl").expect("-ngl flag");
+        assert_eq!(values[ngl_pos + 1], "0", "CPU defaults disable GPU layers");
+        let no_mmproj_pos = position("--no-mmproj-offload").expect("--no-mmproj-offload flag");
+        assert!(
+            ngl_pos < mode_pos && no_mmproj_pos < mode_pos,
+            "extra args come after CPU defaults so users can override them"
+        );
         assert!(!process_alive(pid));
     }
 

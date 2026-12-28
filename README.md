@@ -71,8 +71,9 @@ cargo run -p athanscribe-cli
   local Qwen3-ASR custom models (main GGUF + projector GGUF on disk) and
   downloaded Qwen3-ASR repository pairs. `begin_job` starts
   `llama-server -m <main.gguf> --mmproj <mmproj.gguf> --host 127.0.0.1 --port <ephemeral>`
-  once per job (CPU defaults; the model's `extra_args` are appended, so flags
-  such as `-ngl 99` enable GPU offload), waits for its `/health` endpoint, and
+  once per job (CPU defaults: `-ngl 0 --no-mmproj-offload`; the model's
+  `extra_args` are appended, so flags such as `-ngl 99 --mmproj-offload`
+  enable GPU offload), waits for its `/health` endpoint, and
   POSTs each 16 kHz WAV chunk as multipart form data to its OpenAI-compatible
   `/v1/audio/transcriptions` endpoint. Non-empty `text` becomes one transcript
   segment with the chunk's start/end timestamps; empty text produces no
