@@ -1117,12 +1117,14 @@ mod tests {
 
     #[test]
     fn downloaded_qwen3_pair_routes_to_the_llama_cpp_backend_with_local_paths() {
+        use std::io::{Read, Write};
+
         let work =
             athanscribe_core::TempWorkDir::new("athanscribe-cmd-hf-qwen3").expect("temp dir");
         let db = Database::open(work.path().join("athanscribe.db")).expect("db");
         let models_dir = work.path().join("models");
-        let main_bytes = b"downloaded qwen3 weights";
-        let projector_bytes = b"downloaded mmproj";
+        let main_bytes = b"downloaded qwen3 weights".to_vec();
+        let projector_bytes = b"downloaded mmproj".to_vec();
         let model = athanscribe_core::register_hf_download_model(
             &db,
             &athanscribe_core::HfDownloadModelSpec {
@@ -1150,31 +1152,93 @@ mod tests {
             &models_dir,
         )
         .expect("register");
-        let model_dir = athanscribe_core::model_install_dir(&models_dir, &model.id);
-        std::fs::create_dir_all(&model_dir).expect("model dir");
-        std::fs::write(model_dir.join("qwen3-Q4_K_M.gguf"), main_bytes).expect("main");
-        std::fs::write(model_dir.join("mmproj-f16.gguf"), projector_bytes).expect("projector");
-        let mut installed = model.clone();
-        installed.installed = true;
-        db.save_model(&installed).expect("save installed");
 
-        assert_eq!(model_runtime_kind(&installed), ModelRuntimeKind::LlamaCpp);
-        assert_eq!(
-            installed.model_path.as_deref(),
-            Some(model_dir.join("qwen3-Q4_K_M.gguf").to_string_lossy().as_ref())
-        );
-        assert_eq!(
-            installed.projector_path.as_deref(),
-            Some(model_dir.join("mmproj-f16.gguf").to_string_lossy().as_ref())
-        );
-
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind fake HF");
+        let addr = listener.local_addr().expect("addr");
+        let served = [
+            (
+                "/owner/qwen3-asr-gguf/resolve/rev-qwen/qwen3-Q4_K_M.gguf".to_string(),
+                main_bytes.clone(),
+            ),
+            (
+                "/owner/qwen3-asr-gguf/resolve/rev-qwen/mmproj-f16.gguf".to_string(),
+                projector_bytes.clone(),
+            ),
+        ];
+        let server = std::thread::spawn(move || {
+            for _ in 0..served.len() {
+                let Ok((mut socket, _)) = listener.accept() else {
+                    break;
+                };
+                let mut request = [0u8; 4096];
+                let read = socket.read(&mut request).unwrap_or(0);
+                let text = String::from_utf8_lossy(&request[..read]).to_string();
+                let path = text
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/")
+                    .to_string();
+                let response = match served.iter().find(|(name, _)| *name == path) {
+                    Some((_, bytes)) => {
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            bytes.len()
+                        );
+                        let mut response = header.into_bytes();
+                        response.extend_from_slice(bytes);
+                        response
+                    }
+                    None => {
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_vec()
+                    }
+                };
+                let _ = socket.write_all(&response);
+                let _ = socket.flush();
+            }
+        });
+        let base_url = format!("http://127.0.0.1:{}", addr.port());
         let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
             .build()
             .expect("runtime");
+        let stored = runtime
+            .block_on(athanscribe_core::download_hf_download_model_at(
+                &db,
+                &model.id,
+                &models_dir,
+                &base_url,
+                None,
+                None,
+                None,
+            ))
+            .expect("download qwen3 pair");
+        server.join().expect("fake HF server");
+
+        let model_dir = athanscribe_core::model_install_dir(&models_dir, &model.id);
+        let main_path = model_dir.join("qwen3-Q4_K_M.gguf");
+        let projector_path = model_dir.join("mmproj-f16.gguf");
+        assert!(stored.installed);
+        assert_eq!(
+            stored.model_path.as_deref(),
+            Some(main_path.to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            stored.projector_path.as_deref(),
+            Some(projector_path.to_string_lossy().as_ref())
+        );
+        assert_eq!(std::fs::read(&main_path).expect("main"), main_bytes);
+        assert_eq!(
+            std::fs::read(&projector_path).expect("projector"),
+            projector_bytes
+        );
+
+        assert_eq!(model_runtime_kind(&stored), ModelRuntimeKind::LlamaCpp);
         let transcriber = runtime
             .block_on(build_transcriber(
                 &db,
-                Some(&installed.id),
+                Some(&stored.id),
                 Path::new("/unused/sidecar.py"),
             ))
             .expect("build downloaded qwen3 transcriber");

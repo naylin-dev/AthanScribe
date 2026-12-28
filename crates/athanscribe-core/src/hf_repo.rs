@@ -321,12 +321,14 @@ async fn inspect_hf_repo_at(
         .values()
         .flatten()
         .any(|architecture| is_qwen3_architecture(architecture));
+    let has_whisper_main = architectures
+        .values()
+        .flatten()
+        .any(|architecture| is_whisper_architecture(architecture));
     let has_mmproj = raw_files
         .iter()
         .any(|file| is_mmproj(&file.path) && !is_split_gguf_shard(&file.path));
-    let has_split_shards = raw_files
-        .iter()
-        .any(|file| is_split_gguf_shard(&file.path));
+    let has_split_shards = raw_files.iter().any(|file| is_split_gguf_shard(&file.path));
 
     let onnx_paths: Vec<&str> = raw_files
         .iter()
@@ -352,7 +354,9 @@ async fn inspect_hf_repo_at(
             &architectures,
             &ClassifyRules {
                 has_qwen3_main,
+                has_whisper_main,
                 has_mmproj,
+                has_split_shards,
                 onnx_count,
                 whisper_onnx_folder,
                 single_onnx_candidate,
@@ -369,30 +373,8 @@ async fn inspect_hf_repo_at(
         });
     }
 
-    let enabled_ggufs: Vec<&HfRepoFile> = files
-        .iter()
-        .filter(|file| file.enabled && file.role == HfFileRole::Main && is_gguf(&file.path))
-        .collect();
-    let enabled_qwen_ggufs: Vec<&HfRepoFile> = enabled_ggufs
-        .iter()
-        .copied()
-        .filter(|file| {
-            architectures
-                .get(&file.path)
-                .and_then(|architecture| architecture.as_deref())
-                .is_some_and(is_qwen3_architecture)
-        })
-        .collect();
-    let enabled_whisper_ggufs: Vec<&HfRepoFile> = enabled_ggufs
-        .iter()
-        .copied()
-        .filter(|file| {
-            architectures
-                .get(&file.path)
-                .and_then(|architecture| architecture.as_deref())
-                .is_some_and(is_whisper_architecture)
-        })
-        .collect();
+    let enabled_qwen_ggufs = enabled_gguf_mains(&files, &architectures, is_qwen3_architecture);
+    let enabled_whisper_ggufs = enabled_gguf_mains(&files, &architectures, is_whisper_architecture);
     let enabled_onnx: Vec<&HfRepoFile> = files
         .iter()
         .filter(|file| file.enabled && file.role == HfFileRole::Main && is_onnx(&file.path))
@@ -452,7 +434,7 @@ async fn inspect_hf_repo_at(
             Some(
                 "Split GGUF shards are not supported yet; this repository only has split shards"
                     .to_string(),
-            )
+            ),
         )
     } else {
         (
@@ -676,10 +658,32 @@ fn is_whisper_architecture(architecture: &str) -> bool {
     architecture.trim().eq_ignore_ascii_case("whisper")
 }
 
+/// Enabled GGUF main files whose probed architecture matches a backend.
+fn enabled_gguf_mains<'a>(
+    files: &'a [HfRepoFile],
+    architectures: &HashMap<String, Option<String>>,
+    matches_architecture: impl Fn(&str) -> bool,
+) -> Vec<&'a HfRepoFile> {
+    files
+        .iter()
+        .filter(|file| {
+            file.enabled
+                && file.role == HfFileRole::Main
+                && is_gguf(&file.path)
+                && architectures
+                    .get(&file.path)
+                    .and_then(|architecture| architecture.as_deref())
+                    .is_some_and(&matches_architecture)
+        })
+        .collect()
+}
+
 /// Repository-wide facts that decide whether a file can be run.
 struct ClassifyRules {
     has_qwen3_main: bool,
+    has_whisper_main: bool,
     has_mmproj: bool,
+    has_split_shards: bool,
     onnx_count: usize,
     whisper_onnx_folder: bool,
     single_onnx_candidate: bool,
@@ -704,11 +708,14 @@ fn classify_file(
             if rules.has_qwen3_main {
                 return (HfFileRole::Mmproj, true, None);
             }
-            return (
-                HfFileRole::Mmproj,
-                false,
-                Some("Standalone mmproj files are not supported for whisper.cpp yet".to_string()),
-            );
+            let reason = if !rules.has_whisper_main && rules.has_split_shards {
+                "Split GGUF shards are not supported yet; this projector needs a single-file Qwen3-ASR main GGUF"
+            } else if !rules.has_whisper_main {
+                "Standalone mmproj files need a Qwen3-ASR main GGUF in the repository"
+            } else {
+                "Standalone mmproj files are not supported for whisper.cpp yet"
+            };
+            return (HfFileRole::Mmproj, false, Some(reason.to_string()));
         }
         if is_split_gguf_shard(path) {
             return (
@@ -1225,10 +1232,7 @@ mod tests {
         assert_eq!(inspection.revision_sha, sha);
         assert_eq!(inspection.suggestions.name, "whisper-model");
         assert_eq!(inspection.suggestions.language, "my");
-        assert_eq!(
-            inspection.suggestions.backend,
-            Some(ModelBackend::Qwen3Asr)
-        );
+        assert_eq!(inspection.suggestions.backend, Some(ModelBackend::Qwen3Asr));
         assert_eq!(
             inspection.suggestions.main_file.as_deref(),
             Some("qwen-Q4_K_M.gguf")
@@ -1502,10 +1506,7 @@ mod tests {
         let inspection = inspect_hf_repo_at("owner/Raj-0.6B-v2-GGUF", &server.base_url(), None)
             .await
             .expect("inspect");
-        assert_eq!(
-            inspection.suggestions.backend,
-            Some(ModelBackend::Qwen3Asr)
-        );
+        assert_eq!(inspection.suggestions.backend, Some(ModelBackend::Qwen3Asr));
         assert_eq!(
             inspection.suggestions.main_file.as_deref(),
             Some("Raj-0.6B-v2-Q4_K_M.gguf")
@@ -1554,10 +1555,7 @@ mod tests {
         let inspection = inspect_hf_repo_at("owner/fallback-qwen", &server.base_url(), None)
             .await
             .expect("inspect fallback");
-        assert_eq!(
-            inspection.suggestions.backend,
-            Some(ModelBackend::Qwen3Asr)
-        );
+        assert_eq!(inspection.suggestions.backend, Some(ModelBackend::Qwen3Asr));
         assert_eq!(
             inspection.suggestions.main_file.as_deref(),
             Some("model-Q8_0.gguf")
@@ -1645,6 +1643,21 @@ mod tests {
                 .as_deref()
                 .unwrap_or("")
                 .contains("Split GGUF")
+        );
+        let mmproj = inspection
+            .files
+            .iter()
+            .find(|file| file.path == "mmproj-f16.gguf")
+            .expect("mmproj");
+        assert!(!mmproj.enabled);
+        assert!(
+            mmproj
+                .disabled_reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("Split GGUF"),
+            "{:?}",
+            mmproj.disabled_reason
         );
     }
 

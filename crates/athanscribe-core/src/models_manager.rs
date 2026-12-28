@@ -1115,7 +1115,9 @@ pub async fn download_hf_download_model(
     .await
 }
 
-pub(crate) async fn download_hf_download_model_at(
+/// Download an `hf_download` model's pinned files from an explicit Hugging
+/// Face API base URL and bearer token (for mirrors and tests).
+pub async fn download_hf_download_model_at(
     db: &Database,
     model_id: &str,
     models_dir: &Path,
@@ -1238,32 +1240,12 @@ pub(crate) async fn download_hf_download_model_at(
         })?;
     let model_path = main_downloaded.local_path.to_string_lossy().to_string();
     let primary_sha = main_downloaded.sha256.clone();
-    let vocab_path = model
-        .hf_files
-        .iter()
-        .find(|file| file.role == HfFileRole::Vocab)
-        .and_then(|vocab| {
-            downloaded
-                .iter()
-                .find(|file| file.path == vocab.path)
-                .map(|file| file.local_path.to_string_lossy().to_string())
-        });
-    let projector_path = model
-        .hf_files
-        .iter()
-        .find(|file| file.role == HfFileRole::Mmproj)
-        .and_then(|projector| {
-            downloaded
-                .iter()
-                .find(|file| file.path == projector.path)
-                .map(|file| file.local_path.to_string_lossy().to_string())
-        });
     let total_size: u64 = updated_files.iter().map(|file| file.size_bytes).sum();
 
     model.hf_files = updated_files;
     model.model_path = Some(model_path);
-    model.vocab_path = vocab_path;
-    model.projector_path = projector_path;
+    model.vocab_path = recorded_file_path(&model_dir, &model.hf_files, HfFileRole::Vocab);
+    model.projector_path = recorded_file_path(&model_dir, &model.hf_files, HfFileRole::Mmproj);
     model.size_bytes = Some(total_size);
     model.sha256 = Some(primary_sha);
     model.installed = true;
@@ -1406,14 +1388,8 @@ pub(crate) async fn repick_hf_download_model_at(
     }
     let model_dir = model_install_dir(models_dir, model_id);
     let model_path = model_dir.join(&validated.main_path);
-    let vocab_path = validated
-        .vocab_path
-        .as_ref()
-        .map(|path| model_dir.join(path).to_string_lossy().to_string());
-    let projector_path = validated
-        .projector_path
-        .as_ref()
-        .map(|path| model_dir.join(path).to_string_lossy().to_string());
+    let vocab_path = recorded_file_path(&model_dir, &validated.files, HfFileRole::Vocab);
+    let projector_path = recorded_file_path(&model_dir, &validated.files, HfFileRole::Mmproj);
     let mut candidate = existing;
     candidate.name = validated.name;
     candidate.language = validated.language;
@@ -1590,14 +1566,8 @@ async fn update_hf_model_with_selection(
     let main_local = model_dir.join(&main_file.path);
     let primary_sha = main_file.sha256.clone().unwrap_or_default();
     let total_size: u64 = new_files.iter().map(|file| file.size_bytes).sum();
-    let vocab_path = new_files
-        .iter()
-        .find(|file| file.role == HfFileRole::Vocab)
-        .map(|vocab| model_dir.join(&vocab.path).to_string_lossy().to_string());
-    let projector_path = new_files
-        .iter()
-        .find(|file| file.role == HfFileRole::Mmproj)
-        .map(|projector| model_dir.join(&projector.path).to_string_lossy().to_string());
+    let vocab_path = recorded_file_path(&model_dir, &new_files, HfFileRole::Vocab);
+    let projector_path = recorded_file_path(&model_dir, &new_files, HfFileRole::Mmproj);
 
     let backup_dir = models_dir.join(format!(".{slug}-old-{}", new_id()));
     let had_existing = model_dir.exists();
@@ -1671,6 +1641,18 @@ fn merge_downloaded_hf_files(
         updated.push(next);
     }
     Ok(updated)
+}
+
+/// Local path expected for the selected file with `role` under `model_dir`.
+fn recorded_file_path(
+    model_dir: &Path,
+    files: &[HfModelFile],
+    role: HfFileRole,
+) -> Option<String> {
+    files
+        .iter()
+        .find(|file| file.role == role)
+        .map(|file| model_dir.join(&file.path).to_string_lossy().to_string())
 }
 
 /// Check every recorded file of an `hf_download` model: existence, size and
@@ -2029,8 +2011,6 @@ struct ValidatedHfSelection {
     files: Vec<HfModelFile>,
     main_path: String,
     main_sha: Option<String>,
-    vocab_path: Option<String>,
-    projector_path: Option<String>,
     total_size: u64,
 }
 
@@ -2179,8 +2159,6 @@ fn validate_hf_download_spec(spec: &HfDownloadModelSpec) -> Result<ValidatedHfSe
         files: spec.files.clone(),
         main_path: main.path.clone(),
         main_sha: main.sha256.clone(),
-        vocab_path: vocab_files.first().map(|file| file.path.clone()),
-        projector_path: mmproj_files.first().map(|file| file.path.clone()),
         total_size,
     })
 }
@@ -2204,14 +2182,8 @@ pub fn register_hf_download_model(
     let id = format!("hf-{}", new_id());
     let model_dir = model_install_dir(models_dir, &id);
     let model_path = model_dir.join(&validated.main_path);
-    let vocab_path = validated
-        .vocab_path
-        .as_ref()
-        .map(|path| model_dir.join(path).to_string_lossy().to_string());
-    let projector_path = validated
-        .projector_path
-        .as_ref()
-        .map(|path| model_dir.join(path).to_string_lossy().to_string());
+    let vocab_path = recorded_file_path(&model_dir, &validated.files, HfFileRole::Vocab);
+    let projector_path = recorded_file_path(&model_dir, &validated.files, HfFileRole::Mmproj);
 
     let metadata = ModelMetadata {
         id,
@@ -5384,7 +5356,12 @@ mod tests {
         );
         assert_eq!(
             registered.model_path.as_deref(),
-            Some(model_dir.join("qwen3-asr-Q4_K_M.gguf").to_string_lossy().as_ref())
+            Some(
+                model_dir
+                    .join("qwen3-asr-Q4_K_M.gguf")
+                    .to_string_lossy()
+                    .as_ref()
+            )
         );
         assert_eq!(
             registered.size_bytes,
@@ -5509,7 +5486,11 @@ mod tests {
             "owner/qwen3-update",
             "rev-1",
             vec![
-                ("qwen3-asr-Q4_K_M.gguf", old_main.len() as u64, Some(main_sha.as_str())),
+                (
+                    "qwen3-asr-Q4_K_M.gguf",
+                    old_main.len() as u64,
+                    Some(main_sha.as_str()),
+                ),
                 ("mmproj-f16.gguf", old_projector.len() as u64, None),
             ],
             vec![
@@ -5655,7 +5636,12 @@ mod tests {
         assert_eq!(final_model.hf_revision.as_deref(), Some("rev-3"));
         assert_eq!(
             final_model.projector_path.as_deref(),
-            Some(model_dir.join("mmproj-Q8_0.gguf").to_string_lossy().as_ref())
+            Some(
+                model_dir
+                    .join("mmproj-Q8_0.gguf")
+                    .to_string_lossy()
+                    .as_ref()
+            )
         );
         assert!(model_dir.join("mmproj-Q8_0.gguf").is_file());
         assert!(!model_dir.join("mmproj-f16.gguf").exists());
