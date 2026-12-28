@@ -140,6 +140,10 @@ pub fn merge_chunk_segments(chunks: &[ChunkSegments]) -> MergedTranscript {
             0
         };
 
+        // `skip` is the number of leading characters of `chunk_text` that are
+        // duplicates; walking the pieces in the same order `join_text_fragments`
+        // joined them (including any inserted ASCII boundary space) spends that
+        // budget exactly once and leaves every piece its own timestamps.
         let mut skip = duplicate;
         // Last char of `chunk_text` so far, to mirror the boundary spaces
         // `join_text_fragments` inserted between this chunk's pieces.
@@ -178,10 +182,14 @@ pub fn merge_chunk_segments(chunks: &[ChunkSegments]) -> MergedTranscript {
                 }
                 merged_chars.extend(remainder.chars());
             }
+            // Normalize malformed backend times (negative starts or inverted
+            // spans) so persisted segments always satisfy the DB constraints.
+            let start_ms = piece.start_ms.max(0);
+            let end_ms = piece.end_ms.max(start_ms);
             segments.push(MergedSegment {
                 chunk_index: chunk.chunk_index,
-                start_ms: piece.start_ms,
-                end_ms: piece.end_ms,
+                start_ms,
+                end_ms,
                 text: remainder,
                 speaker: piece.speaker.clone(),
             });
@@ -596,5 +604,60 @@ mod tests {
         assert_eq!(merged.segments[2].text, "baz qux");
         assert_eq!(merged.segments[0].speaker.as_deref(), Some("Speaker 1"));
         assert_eq!(merged.segments[2].start_ms, 8_000);
+    }
+
+    #[test]
+    fn duplicate_spanning_an_ascii_boundary_space_is_spent_once() {
+        let first = ChunkSegments {
+            chunk_index: 0,
+            start_ms: 0,
+            end_ms: 10_000,
+            segments: vec![piece(0, 10_000, "say hello world", None)],
+        };
+        let second = ChunkSegments {
+            chunk_index: 1,
+            start_ms: 8_000,
+            end_ms: 20_000,
+            segments: vec![
+                piece(8_000, 9_000, "hello", Some("SPEAKER_2")),
+                piece(9_000, 20_000, "world foo bar", Some("SPEAKER_2")),
+            ],
+        };
+        let merged = merge_chunk_segments(&[first, second]);
+        assert_eq!(merged.segments.len(), 3);
+        // "hello world" (11 chars) duplicates the tail across the inserted
+        // separator between the two pieces; the first piece is fully spent and
+        // the separator counts toward the duplicate.
+        assert_eq!(merged.segments[1].text, "");
+        assert_eq!(merged.segments[2].text, "foo bar");
+        assert_eq!(merged.segments[2].speaker.as_deref(), Some("SPEAKER_2"));
+        assert_eq!(
+            (merged.segments[2].start_ms, merged.segments[2].end_ms),
+            (9_000, 20_000)
+        );
+        assert_eq!(merged.text(), "say hello world foo bar");
+    }
+
+    #[test]
+    fn malformed_piece_timestamps_are_normalized() {
+        let chunks = vec![ChunkSegments {
+            chunk_index: 0,
+            start_ms: 0,
+            end_ms: 3_000,
+            segments: vec![
+                piece(-120, 500, "first", None),
+                piece(1_500, 900, "second", None),
+                piece(2_000, 3_000, "third", None),
+            ],
+        }];
+        let merged = merge_chunk_segments(&chunks);
+        let spans: Vec<(i64, i64)> = merged
+            .segments
+            .iter()
+            .map(|segment| (segment.start_ms, segment.end_ms))
+            .collect();
+        assert_eq!(spans, vec![(0, 500), (1_500, 1_500), (2_000, 3_000)]);
+        assert_eq!(merged.segments[0].text, "first");
+        assert_eq!(merged.segments[1].text, "second");
     }
 }

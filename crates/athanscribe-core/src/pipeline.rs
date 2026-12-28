@@ -503,7 +503,6 @@ async fn transcribe_chunks(
     Ok(())
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1259,6 +1258,54 @@ for raw in sys.stdin:
         );
         assert_eq!(db.get_job(&job.id).expect("job").status, JobStatus::Completed);
         assert_eq!(db.get_run(&run.id).expect("run").status, RunStatus::Completed);
+    }
+
+    #[tokio::test]
+    async fn pipeline_normalizes_malformed_subsegment_timestamps_before_persisting() {
+        if !ffmpeg_available() {
+            eprintln!("skipping: ffmpeg/ffprobe not installed");
+            return;
+        }
+        let (work, chunk_config) = pipeline_fixture();
+        let source = work.path().join("source.wav");
+        let db = Database::open_in_memory().expect("db");
+        let job = db.create_job(source.to_string_lossy().as_ref()).expect("job");
+        let run = db.create_run(&job.id, None).expect("run");
+
+        let segment = |start_ms, end_ms, text: &str| TranscribedSegment {
+            start_ms,
+            end_ms,
+            text: text.to_string(),
+            speaker: None,
+        };
+        let responses = HashMap::from([
+            (0, vec![segment(-120, 500, "ပထမ")]),
+            (1, vec![segment(1_500, 900, "ဒုတိယ")]),
+            (2, vec![]),
+        ]);
+        let transcriber = MultiSegmentTranscriber { responses };
+        let config = PipelineConfig::new("my").with_chunk_config(chunk_config);
+        run_pipeline(
+            &db,
+            &job.id,
+            &run.id,
+            &source,
+            &transcriber,
+            &config,
+            &work.path().join("run-work"),
+            None,
+            &ProgressSink::new(),
+        )
+        .await
+        .expect("malformed timestamps must not fail persistence");
+
+        let persisted = db.list_segments(&run.id).expect("segments");
+        let rows: Vec<(i64, i64, &str)> = persisted
+            .iter()
+            .map(|segment| (segment.start_ms, segment.end_ms, segment.raw_text.as_str()))
+            .collect();
+        assert_eq!(rows, vec![(0, 500, "ပထမ"), (1_500, 1_500, "ဒုတိယ")]);
+        assert_eq!(db.get_job(&job.id).expect("job").status, JobStatus::Completed);
     }
 
     #[tokio::test]
