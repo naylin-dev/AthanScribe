@@ -33,8 +33,8 @@ pub use export::{
     wrap_text, write_docx, write_json, write_srt, write_txt,
 };
 pub use merge::{
-    ChunkTranscript, MergedSegment, MergedTranscript, join_text_fragments, merge_chunk_transcripts,
-    merge_segments,
+    ChunkSegments, ChunkTranscript, MergedSegment, MergedTranscript, join_text_fragments,
+    merge_chunk_segments, merge_chunk_transcripts, merge_segments,
 };
 pub use models::{
     AudioChunk, JobStatus, ModelBackend, ModelMetadata, ModelSourceKind, RunStatus,

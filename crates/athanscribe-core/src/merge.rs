@@ -7,6 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::asr::TranscribedSegment;
 use crate::models::TranscriptSegment;
 
 /// Longest overlap (in Unicode scalar values) that will be searched for.
@@ -23,14 +24,28 @@ pub struct ChunkTranscript {
     pub text: String,
 }
 
+/// Timed sub-segments produced for one chunk, together with the chunk span.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChunkSegments {
+    pub chunk_index: u32,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    /// Ordered segments as returned by the transcriber (absolute timeline).
+    pub segments: Vec<TranscribedSegment>,
+}
+
 /// One entry of the merged timeline.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MergedSegment {
     pub chunk_index: u32,
+    /// Start of this (sub-)segment on the job timeline.
     pub start_ms: i64,
+    /// End of this (sub-)segment on the job timeline.
     pub end_ms: i64,
-    /// Text contributed by this chunk after removing the overlap duplicate.
+    /// Text contributed by this segment after removing any overlap duplicate.
     pub text: String,
+    /// Speaker label reported for this segment, when the transcriber had one.
+    pub speaker: Option<String>,
 }
 
 /// Ordered, de-duplicated result of merging all chunks of a transcription run.
@@ -97,59 +112,109 @@ fn overlap_len(tail: &[char], next: &[char]) -> usize {
     0
 }
 
-/// Merge chunk transcripts into one ordered, de-duplicated timeline.
+/// Merge chunk sub-segments into one ordered, de-duplicated timeline.
 ///
 /// Chunks are ordered by `start_ms` (then `chunk_index`). When a chunk overlaps
-/// the previous chunk in time, the longest suffix/prefix duplicate is removed
-/// from the later chunk's text. Chunk offsets are preserved on every segment.
-pub fn merge_chunk_transcripts(chunks: &[ChunkTranscript]) -> MergedTranscript {
-    let mut order: Vec<&ChunkTranscript> = chunks.iter().collect();
+/// the previous chunks in time, the longest suffix/prefix duplicate between
+/// the text merged so far and the start of this chunk's text is removed once
+/// and spread across the chunk's leading pieces, so every sub-segment keeps its
+/// own timestamps and speaker label.
+pub fn merge_chunk_segments(chunks: &[ChunkSegments]) -> MergedTranscript {
+    let mut order: Vec<&ChunkSegments> = chunks.iter().collect();
     order.sort_by_key(|c| (c.start_ms, c.chunk_index));
 
     let mut merged_chars: Vec<char> = Vec::new();
-    let mut segments = Vec::with_capacity(order.len());
+    let mut segments = Vec::new();
     let mut timeline_end_ms: i64 = 0;
 
     for chunk in order {
-        let trimmed = chunk.text.trim();
-        let next_chars: Vec<char> = trimmed.chars().collect();
+        let chunk_text = join_text_fragments(chunk.segments.iter().map(|s| s.text.as_str()));
+        let chunk_chars: Vec<char> = chunk_text.chars().collect();
 
         let overlaps_in_time = chunk.start_ms < timeline_end_ms;
-        let duplicate = if overlaps_in_time && !merged_chars.is_empty() {
+        let duplicate = if overlaps_in_time && !merged_chars.is_empty() && !chunk_chars.is_empty() {
             let max_tail = merged_chars.len().min(MAX_OVERLAP_CHARS);
             let tail = &merged_chars[merged_chars.len() - max_tail..];
-            overlap_len(tail, &next_chars)
+            overlap_len(tail, &chunk_chars)
         } else {
             0
         };
 
-        let remainder: String = next_chars[duplicate..].iter().collect();
-        let remainder = if duplicate > 0 {
-            remainder.trim_start().to_string()
-        } else {
-            remainder
-        };
-
-        if !remainder.is_empty() {
-            if let (Some(prev), Some(first)) = (merged_chars.last().copied(), remainder.chars().next())
-                && prev.is_ascii_alphanumeric()
-                && first.is_ascii_alphanumeric()
-            {
-                merged_chars.push(' ');
+        let mut skip = duplicate;
+        // Last char of `chunk_text` so far, to mirror the boundary spaces
+        // `join_text_fragments` inserted between this chunk's pieces.
+        let mut chunk_last_char: Option<char> = None;
+        for piece in &chunk.segments {
+            let trimmed = piece.text.trim();
+            let mut remainder = String::new();
+            if !trimmed.is_empty() {
+                let chars: Vec<char> = trimmed.chars().collect();
+                if skip > 0
+                    && let (Some(prev), Some(next)) = (chunk_last_char, chars.first().copied())
+                    && prev.is_ascii_alphanumeric()
+                    && next.is_ascii_alphanumeric()
+                {
+                    skip -= 1;
+                }
+                let duplicate_here = skip.min(chars.len());
+                skip -= duplicate_here;
+                if duplicate_here < chars.len() {
+                    let rest: String = chars[duplicate_here..].iter().collect();
+                    remainder = if duplicate_here > 0 {
+                        rest.trim_start().to_string()
+                    } else {
+                        rest
+                    };
+                }
+                chunk_last_char = chars.last().copied();
             }
-            merged_chars.extend(remainder.chars());
+            if !remainder.is_empty() {
+                if let (Some(prev), Some(first)) =
+                    (merged_chars.last().copied(), remainder.chars().next())
+                    && prev.is_ascii_alphanumeric()
+                    && first.is_ascii_alphanumeric()
+                {
+                    merged_chars.push(' ');
+                }
+                merged_chars.extend(remainder.chars());
+            }
+            segments.push(MergedSegment {
+                chunk_index: chunk.chunk_index,
+                start_ms: piece.start_ms,
+                end_ms: piece.end_ms,
+                text: remainder,
+                speaker: piece.speaker.clone(),
+            });
         }
         timeline_end_ms = timeline_end_ms.max(chunk.end_ms);
-
-        segments.push(MergedSegment {
-            chunk_index: chunk.chunk_index,
-            start_ms: chunk.start_ms,
-            end_ms: chunk.end_ms,
-            text: remainder,
-        });
     }
 
     MergedTranscript { segments }
+}
+
+/// Merge chunk transcripts into one ordered, de-duplicated timeline.
+///
+/// Each chunk is treated as one timed piece spanning the chunk, with no
+/// speaker label. Chunks are ordered by `start_ms` (then `chunk_index`). When
+/// a chunk overlaps the previous chunk in time, the longest suffix/prefix
+/// duplicate is removed from the later chunk's text. Chunk offsets are
+/// preserved on every segment.
+pub fn merge_chunk_transcripts(chunks: &[ChunkTranscript]) -> MergedTranscript {
+    let timed: Vec<ChunkSegments> = chunks
+        .iter()
+        .map(|chunk| ChunkSegments {
+            chunk_index: chunk.chunk_index,
+            start_ms: chunk.start_ms,
+            end_ms: chunk.end_ms,
+            segments: vec![TranscribedSegment {
+                start_ms: chunk.start_ms,
+                end_ms: chunk.end_ms,
+                text: chunk.text.clone(),
+                speaker: None,
+            }],
+        })
+        .collect();
+    merge_chunk_segments(&timed)
 }
 
 /// Merge persisted transcript segments, preferring `edited_text` when present.
@@ -374,5 +439,162 @@ mod tests {
         let merged = merge_chunk_transcripts(&chunks);
         // "abc" is only 3 chars, below MIN_OVERLAP_CHARS, so nothing is removed.
         assert_eq!(merged.segments[1].text, "abc def");
+    }
+
+    fn piece(start_ms: i64, end_ms: i64, text: &str, speaker: Option<&str>) -> TranscribedSegment {
+        TranscribedSegment {
+            start_ms,
+            end_ms,
+            text: text.to_string(),
+            speaker: speaker.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn subsegments_keep_their_own_timestamps_and_speakers() {
+        let chunks = vec![ChunkSegments {
+            chunk_index: 0,
+            start_ms: 0,
+            end_ms: 3_000,
+            segments: vec![
+                piece(0, 700, "မင်္ဂလာပါ", None),
+                piece(700, 1_600, "ကျွန်တော် AthanScribe", Some("SPEAKER_1")),
+                piece(1_600, 2_400, "မှ ကြိုဆိုပါ", Some("SPEAKER_1")),
+                piece(2_400, 3_000, "   ", None),
+            ],
+        }];
+        let merged = merge_chunk_segments(&chunks);
+        assert_eq!(merged.segments.len(), 4);
+        let spans: Vec<(i64, i64)> = merged
+            .segments
+            .iter()
+            .map(|segment| (segment.start_ms, segment.end_ms))
+            .collect();
+        assert_eq!(
+            spans,
+            vec![(0, 700), (700, 1_600), (1_600, 2_400), (2_400, 3_000)]
+        );
+        assert_eq!(merged.segments[0].text, "မင်္ဂလာပါ");
+        assert_eq!(merged.segments[1].text, "ကျွန်တော် AthanScribe");
+        assert_eq!(merged.segments[1].speaker.as_deref(), Some("SPEAKER_1"));
+        assert_eq!(merged.segments[2].speaker.as_deref(), Some("SPEAKER_1"));
+        assert_eq!(merged.segments[3].text, "");
+        assert_eq!(
+            merged.text(),
+            "မင်္ဂလာပါကျွန်တော် AthanScribeမှ ကြိုဆိုပါ"
+        );
+    }
+
+    #[test]
+    fn overlapping_chunk_subsegments_deduplicate_without_losing_timestamps_or_speakers() {
+        let first = ChunkSegments {
+            chunk_index: 0,
+            start_ms: 0,
+            end_ms: 1_500,
+            segments: vec![
+                piece(0, 700, "မင်္ဂလာပါ", None),
+                piece(700, 1_500, "ကျွန်တော် AthanScribe", None),
+            ],
+        };
+        let second = ChunkSegments {
+            chunk_index: 1,
+            start_ms: 1_000,
+            end_ms: 2_500,
+            segments: vec![
+                piece(1_050, 1_800, "AthanScribe မှ ကြိုဆိုပါ", Some("SPEAKER_1")),
+                piece(1_800, 2_500, "ဒုတိယအပိုင်း", Some("SPEAKER_1")),
+            ],
+        };
+        let third = ChunkSegments {
+            chunk_index: 2,
+            start_ms: 2_000,
+            end_ms: 3_000,
+            segments: vec![piece(2_000, 3_000, "ဒုတိယအပိုင်းနောက်ဆုံး", None)],
+        };
+
+        let merged = merge_chunk_segments(&[third, first, second]);
+        assert_eq!(merged.segments.len(), 5);
+        let texts: Vec<&str> = merged
+            .segments
+            .iter()
+            .map(|segment| segment.text.as_str())
+            .collect();
+        assert_eq!(
+            texts,
+            vec![
+                "မင်္ဂလာပါ",
+                "ကျွန်တော် AthanScribe",
+                "မှ ကြိုဆိုပါ",
+                "ဒုတိယအပိုင်း",
+                "နောက်ဆုံး",
+            ]
+        );
+        // Sub-segments keep their own timestamps after deduplication.
+        assert_eq!(
+            (merged.segments[2].start_ms, merged.segments[2].end_ms),
+            (1_050, 1_800)
+        );
+        assert_eq!(
+            (merged.segments[4].start_ms, merged.segments[4].end_ms),
+            (2_000, 3_000)
+        );
+        assert_eq!(merged.segments[2].speaker.as_deref(), Some("SPEAKER_1"));
+        assert!(merged.segments[4].speaker.is_none());
+        assert_eq!(
+            merged.text(),
+            "မင်္ဂလာပါကျွန်တော် AthanScribeမှ ကြိုဆိုပါဒုတိယအပိုင်းနောက်ဆုံး"
+        );
+    }
+
+    #[test]
+    fn duplicate_spanning_pieces_is_removed_once() {
+        let first = ChunkSegments {
+            chunk_index: 0,
+            start_ms: 0,
+            end_ms: 2_000,
+            segments: vec![piece(0, 2_000, "အစ မင်္ဂလာပါခင်ဗျာ", None)],
+        };
+        let second = ChunkSegments {
+            chunk_index: 1,
+            start_ms: 1_000,
+            end_ms: 3_000,
+            segments: vec![
+                piece(1_000, 1_800, "မင်္ဂလာပါ", Some("SPEAKER_2")),
+                piece(1_800, 3_000, "ခင်ဗျာ နောက်ဆုံး", Some("SPEAKER_2")),
+            ],
+        };
+        let merged = merge_chunk_segments(&[first, second]);
+        assert_eq!(merged.segments.len(), 3);
+        assert_eq!(merged.segments[1].text, "");
+        assert_eq!(merged.segments[1].start_ms, 1_000);
+        assert_eq!(merged.segments[1].speaker.as_deref(), Some("SPEAKER_2"));
+        assert_eq!(merged.segments[2].text, "နောက်ဆုံး");
+        assert_eq!(merged.segments[2].start_ms, 1_800);
+        assert_eq!(merged.segments[2].speaker.as_deref(), Some("SPEAKER_2"));
+        assert_eq!(merged.text(), "အစ မင်္ဂလာပါခင်ဗျာနောက်ဆုံး");
+    }
+
+    #[test]
+    fn ascii_pieces_join_with_single_spaces_across_chunks() {
+        let first = ChunkSegments {
+            chunk_index: 0,
+            start_ms: 0,
+            end_ms: 10_000,
+            segments: vec![
+                piece(0, 4_000, "hello world", Some("Speaker 1")),
+                piece(4_000, 10_000, "foo bar", None),
+            ],
+        };
+        let second = ChunkSegments {
+            chunk_index: 1,
+            start_ms: 8_000,
+            end_ms: 16_000,
+            segments: vec![piece(8_000, 16_000, "foo bar baz qux", None)],
+        };
+        let merged = merge_chunk_segments(&[first, second]);
+        assert_eq!(merged.text(), "hello world foo bar baz qux");
+        assert_eq!(merged.segments[2].text, "baz qux");
+        assert_eq!(merged.segments[0].speaker.as_deref(), Some("Speaker 1"));
+        assert_eq!(merged.segments[2].start_ms, 8_000);
     }
 }

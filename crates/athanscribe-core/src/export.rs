@@ -656,6 +656,42 @@ mod tests {
     }
 
     #[test]
+    fn srt_export_keeps_subsegment_cue_timestamps() {
+        let segments = vec![
+            segment(1, 0, 0, 700, "မင်္ဂလာပါ", None, None),
+            segment(
+                2,
+                0,
+                700,
+                1_500,
+                "ကျွန်တော် AthanScribe",
+                None,
+                Some("SPEAKER_1"),
+            ),
+            segment(
+                3,
+                1,
+                1_050,
+                1_800,
+                "မှ ကြိုဆိုပါ",
+                None,
+                Some("SPEAKER_1"),
+            ),
+            segment(4, 2, 2_000, 3_000, "နောက်ဆုံး", Some("edited line"), None),
+        ];
+        let options = ExportOptions::default();
+        let srt = to_srt(&segments, &options);
+
+        // Each sub-segment becomes its own cue with its own timestamps.
+        assert!(srt.starts_with("1\n00:00:00,000 --> 00:00:00,700\n"));
+        assert!(srt.contains("\n\n2\n00:00:00,700 --> 00:00:01,500\n"));
+        assert!(srt.contains("\n\n3\n00:00:01,050 --> 00:00:01,800\n"));
+        assert!(srt.contains("\n\n4\n00:00:02,000 --> 00:00:03,000\n"));
+        assert!(srt.contains("edited line"));
+        assert!(!srt.contains("\n\n5\n"));
+    }
+
+    #[test]
     fn srt_output_can_switch_to_zawgyi() {
         let segments = vec![segment(1, 0, 0, 5_000, "မင်္ဂလာပါ", None, None)];
         let options = ExportOptions {

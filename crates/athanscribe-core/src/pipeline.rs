@@ -8,18 +8,18 @@
 //! Progress is emitted as structured [`ProgressEvent`]s so the Tauri layer
 //! can forward them straight to the UI.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
-use crate::asr::{ChunkTranscription, Transcriber, TranscriptionRequest};
+use crate::asr::{Transcriber, TranscriptionRequest};
 use crate::audio::{CancelToken, ChunkConfig, PreparedChunk, preprocess_audio};
 use crate::db::{ChunkSpan, Database, NewSegment};
 use crate::error::{CoreError, Result};
-use crate::merge::{ChunkTranscript, MergedTranscript, join_text_fragments, merge_chunk_transcripts};
+use crate::merge::{ChunkSegments, MergedTranscript, merge_chunk_segments};
 use crate::models::{JobStatus, RunStatus, TranscriptSegment};
 
 /// Stage of a pipeline run reported in progress events.
@@ -375,8 +375,7 @@ async fn run_pipeline_inner(
 
     // ---- Transcribe -----------------------------------------------------
     db.update_job_status(job_id, JobStatus::Transcribing, None)?;
-    let mut chunk_transcripts: Vec<ChunkTranscript> = Vec::with_capacity(prepared.chunks.len());
-    let mut chunk_speakers: HashMap<u32, String> = HashMap::new();
+    let mut chunk_transcripts: Vec<ChunkSegments> = Vec::with_capacity(prepared.chunks.len());
 
     // One job-scoped session: the sidecar worker starts here (model loaded
     // once) and is released after the last chunk, including on error/cancel.
@@ -389,7 +388,6 @@ async fn run_pipeline_inner(
         progress,
         ctx,
         &mut chunk_transcripts,
-        &mut chunk_speakers,
     )
     .await;
     transcriber.end_job().await;
@@ -405,7 +403,7 @@ async fn run_pipeline_inner(
         total_chunks,
         92,
     );
-    let merged = merge_chunk_transcripts(&chunk_transcripts);
+    let merged = merge_chunk_segments(&chunk_transcripts);
     let merged_text = merged.text();
 
     // ---- Persist --------------------------------------------------------
@@ -427,9 +425,7 @@ async fn run_pipeline_inner(
             start_ms: segment.start_ms,
             end_ms: segment.end_ms,
             raw_text: segment.text.as_str(),
-            speaker: chunk_speakers
-                .get(&segment.chunk_index)
-                .map(String::as_str),
+            speaker: segment.speaker.as_deref(),
         })
         .collect();
     // Replacing segments and marking the run/job completed commit together:
@@ -449,8 +445,8 @@ async fn run_pipeline_inner(
     })
 }
 
-/// Transcribe every prepared chunk in order, recording chunk transcripts,
-/// speakers and progress events.
+/// Transcribe every prepared chunk in order, recording each chunk's timed
+/// sub-segments and progress events.
 #[allow(clippy::too_many_arguments)]
 async fn transcribe_chunks(
     transcriber: &dyn Transcriber,
@@ -459,8 +455,7 @@ async fn transcribe_chunks(
     cancel: Option<&CancelToken>,
     progress: &ProgressSink,
     ctx: &mut RunContext,
-    chunk_transcripts: &mut Vec<ChunkTranscript>,
-    chunk_speakers: &mut HashMap<u32, String>,
+    chunk_transcripts: &mut Vec<ChunkSegments>,
 ) -> Result<()> {
     let total_chunks = ctx.total_chunks;
     for chunk in chunks {
@@ -481,15 +476,13 @@ async fn transcribe_chunks(
         if cancel.is_some_and(|token| token.is_cancelled()) {
             return Err(CoreError::Cancelled);
         }
-        let (text, speaker) = summarize_chunk(&transcription);
-        if let Some(speaker) = speaker {
-            chunk_speakers.insert(chunk.chunk_index, speaker);
-        }
-        chunk_transcripts.push(ChunkTranscript {
+        // Keep every timed sub-segment the backend produced; overlapping text
+        // across chunk boundaries is removed during merging, not here.
+        chunk_transcripts.push(ChunkSegments {
             chunk_index: chunk.chunk_index,
             start_ms: chunk.start_ms,
             end_ms: chunk.end_ms,
-            text,
+            segments: transcription.segments,
         });
 
         ctx.completed_chunks = ctx.completed_chunks.saturating_add(1);
@@ -510,36 +503,40 @@ async fn transcribe_chunks(
     Ok(())
 }
 
-/// Collapse a chunk's segments into one text and an optional consistent
-/// speaker label (kept only when every segment in the chunk agrees).
-fn summarize_chunk(transcription: &ChunkTranscription) -> (String, Option<String>) {
-    let texts: Vec<&str> = transcription
-        .segments
-        .iter()
-        .map(|segment| segment.text.as_str())
-        .collect();
-    let text = join_text_fragments(texts);
-
-    let speakers: HashSet<Option<&str>> = transcription
-        .segments
-        .iter()
-        .map(|segment| segment.speaker.as_deref())
-        .collect();
-    let speaker = if speakers.len() == 1 {
-        speakers.into_iter().next().flatten().map(str::to_string)
-    } else {
-        None
-    };
-    (text, speaker)
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::asr::MockTranscriber;
+    use crate::asr::{ChunkTranscription, MockTranscriber, TranscribedSegment};
     use crate::audio::TempWorkDir;
+    use crate::merge::{ChunkTranscript, merge_chunk_transcripts};
     use std::io::Write;
     use std::time::Duration;
+
+    /// Test backend that returns preset timed sub-segments per chunk.
+    struct MultiSegmentTranscriber {
+        responses: HashMap<u32, Vec<TranscribedSegment>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Transcriber for MultiSegmentTranscriber {
+        fn name(&self) -> &str {
+            "multi-segment-test"
+        }
+
+        async fn transcribe(
+            &self,
+            request: &TranscriptionRequest,
+            _cancel: Option<&CancelToken>,
+        ) -> Result<ChunkTranscription> {
+            Ok(ChunkTranscription::new(
+                self.responses
+                    .get(&request.chunk_index)
+                    .cloned()
+                    .unwrap_or_default(),
+            ))
+        }
+    }
 
     fn has_tool(name: &str) -> bool {
         std::process::Command::new(name)
@@ -1173,6 +1170,95 @@ for raw in sys.stdin:
                 .unwrap_or(false);
             assert!(!alive, "sidecar worker {pid} still running after the job");
         }
+    }
+
+    #[tokio::test]
+    async fn pipeline_persists_timed_subsegments_with_dedup_and_speakers() {
+        if !ffmpeg_available() {
+            eprintln!("skipping: ffmpeg/ffprobe not installed");
+            return;
+        }
+        let (work, chunk_config) = pipeline_fixture();
+        let source = work.path().join("source.wav");
+        let db = Database::open_in_memory().expect("db");
+        let job = db.create_job(source.to_string_lossy().as_ref()).expect("job");
+        let run = db.create_run(&job.id, None).expect("run");
+
+        let segment = |start_ms, end_ms, text: &str, speaker: Option<&str>| TranscribedSegment {
+            start_ms,
+            end_ms,
+            text: text.to_string(),
+            speaker: speaker.map(str::to_string),
+        };
+        let responses = HashMap::from([
+            (
+                0,
+                vec![
+                    segment(0, 700, "မင်္ဂလာပါ", None),
+                    segment(700, 1_500, "ကျွန်တော် AthanScribe", None),
+                    segment(1_500, 1_600, "   ", None),
+                ],
+            ),
+            (
+                1,
+                vec![
+                    segment(1_050, 1_800, "AthanScribe မှ ကြိုဆိုပါ", Some("SPEAKER_1")),
+                    segment(1_800, 2_500, "ဒုတိယအပိုင်း", Some("SPEAKER_1")),
+                ],
+            ),
+            (
+                2,
+                vec![segment(2_000, 3_000, "ဒုတိယအပိုင်းနောက်ဆုံး", None)],
+            ),
+        ]);
+        let transcriber = MultiSegmentTranscriber { responses };
+        let config = PipelineConfig::new("my").with_chunk_config(chunk_config);
+        let outcome = run_pipeline(
+            &db,
+            &job.id,
+            &run.id,
+            &source,
+            &transcriber,
+            &config,
+            &work.path().join("run-work"),
+            None,
+            &ProgressSink::new(),
+        )
+        .await
+        .expect("pipeline");
+
+        assert_eq!(outcome.chunk_count, 3);
+        let persisted = db.list_segments(&run.id).expect("segments");
+        let rows: Vec<(i64, i64, &str, Option<&str>)> = persisted
+            .iter()
+            .map(|segment| {
+                (
+                    segment.start_ms,
+                    segment.end_ms,
+                    segment.raw_text.as_str(),
+                    segment.speaker.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (0, 700, "မင်္ဂလာပါ", None),
+                (700, 1_500, "ကျွန်တော် AthanScribe", None),
+                (1_050, 1_800, "မှ ကြိုဆိုပါ", Some("SPEAKER_1")),
+                (1_800, 2_500, "ဒုတိယအပိုင်း", Some("SPEAKER_1")),
+                (2_000, 3_000, "နောက်ဆုံး", None),
+            ]
+        );
+        assert_eq!(outcome.segments.len(), 5);
+        assert!(persisted.iter().all(|s| !s.raw_text.trim().is_empty()));
+        assert!(persisted.iter().all(|s| s.edited_text.is_none()));
+        assert_eq!(
+            outcome.merged_text,
+            "မင်္ဂလာပါကျွန်တော် AthanScribeမှ ကြိုဆိုပါဒုတိယအပိုင်းနောက်ဆုံး"
+        );
+        assert_eq!(db.get_job(&job.id).expect("job").status, JobStatus::Completed);
+        assert_eq!(db.get_run(&run.id).expect("run").status, RunStatus::Completed);
     }
 
     #[tokio::test]
