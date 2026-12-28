@@ -327,9 +327,8 @@ pub fn unicode_to_zawgyi(text: &str) -> String {
                 if has_e {
                     out.push(VOWEL_E);
                 }
-                for _ in 0..medials.iter().filter(|m| **m == MEDIAL_RA).count() {
-                    out.push(MEDIAL_YA);
-                }
+                let ra_count = medials.iter().filter(|m| **m == MEDIAL_RA).count();
+                out.extend(std::iter::repeat_n(MEDIAL_YA, ra_count));
                 out.push(c);
                 for m in medials.into_iter().filter(|m| *m != MEDIAL_RA) {
                     out.push(m);

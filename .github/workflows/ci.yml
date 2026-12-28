@@ -39,6 +39,8 @@ jobs:
             patchelf libxdo-dev pkg-config ffmpeg
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
 
       - name: Check workspace
@@ -46,6 +48,9 @@ jobs:
 
       - name: Test core crate
         run: cargo test -p athanscribe-core
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
   frontend:
     name: Frontend build

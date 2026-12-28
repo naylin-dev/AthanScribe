@@ -254,6 +254,10 @@ pub fn cleanup_orphaned_job_dirs(jobs_dir: &Path) -> usize {
 /// job's `work_dir` (normalized WAV and chunk files) is removed best-effort
 /// and any chunk `audio_path` inside it is cleared; cleanup failures never
 /// change the job status or returned error.
+// The entry point takes one value per pipeline input (ids, source audio,
+// transcriber, config, work dir, cancel token, progress sink) and callers pass
+// them positionally; `run_pipeline_inner` below uses the same documented allow.
+#[allow(clippy::too_many_arguments)]
 pub async fn run_pipeline(
     db: &Database,
     job_id: &str,
@@ -486,11 +490,12 @@ async fn transcribe_chunks(
         });
 
         ctx.completed_chunks = ctx.completed_chunks.saturating_add(1);
-        let percent = if total_chunks == 0 {
-            90
-        } else {
-            10 + ((u32::from(ctx.completed_chunks.min(total_chunks)) * 80) / total_chunks) as u8
-        };
+        let percent = ctx
+            .completed_chunks
+            .min(total_chunks)
+            .checked_mul(80)
+            .and_then(|scaled| scaled.checked_div(total_chunks))
+            .map_or(90, |scaled| 10 + scaled as u8);
         emit(
             progress,
             ctx,

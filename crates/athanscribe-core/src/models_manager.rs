@@ -1022,12 +1022,13 @@ pub fn register_custom_model(db: &Database, spec: &CustomModelSpec) -> Result<Mo
         .map(str::trim)
         .filter(|path| !path.is_empty())
         .map(str::to_string);
-    if let Some(vocab) = &vocab_path {
-        if spec.source_kind != ModelSourceKind::HfRepo && !Path::new(vocab).is_file() {
-            return Err(CoreError::Model(format!(
-                "vocabulary file not found at `{vocab}`"
-            )));
-        }
+    if let Some(vocab) = &vocab_path
+        && spec.source_kind != ModelSourceKind::HfRepo
+        && !Path::new(vocab).is_file()
+    {
+        return Err(CoreError::Model(format!(
+            "vocabulary file not found at `{vocab}`"
+        )));
     }
 
     let extra_args = spec

@@ -698,8 +698,10 @@ pub fn read_normalized_wav_samples(path: &Path) -> Result<Vec<f32>> {
     file.seek(SeekFrom::Start(info.data_offset))?;
     file.read_exact(&mut bytes)?;
     Ok(bytes
-        .chunks_exact(2)
-        .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]) as f32 / 32_768.0)
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|chunk| i16::from_le_bytes(*chunk) as f32 / 32_768.0)
         .collect())
 }
 
