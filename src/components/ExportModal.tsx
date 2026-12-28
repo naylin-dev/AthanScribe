@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import { api, errorMessage } from "../api";
+import { hasExportFilename, normalizeExportPath } from "../exportPath";
 import {
   defaultExportOptions,
   type Encoding,
@@ -27,6 +28,9 @@ const FORMATS: { value: ExportFormat; label: string; description: string }[] = [
   { value: "docx", label: "DOCX", description: "Noto Sans MM" },
 ];
 
+// Limit repeat confirmation dialogs when an OS picker returns mismatched names.
+const MAX_CONFIRM_ATTEMPTS = 3;
+
 export default function ExportModal({
   jobId,
   runId,
@@ -44,25 +48,41 @@ export default function ExportModal({
   const [includeTimestamps, setIncludeTimestamps] = useState(true);
   const [includeSpeakers, setIncludeSpeakers] = useState(true);
   const [path, setPath] = useState("");
+  // The displayed proposal may change with the format; only a path returned
+  // exactly by the save panel has been confirmed for overwriting.
+  const [confirmedPath, setConfirmedPath] = useState("");
   const [busy, setBusy] = useState(false);
+  const [choosingPath, setChoosingPath] = useState(false);
+
+  const locked = busy || choosingPath;
 
   const choosePath = async () => {
+    if (locked) return;
+    setChoosingPath(true);
     try {
-      const picked = await api.pickSavePath(`transcript.${format}`);
-      if (picked) setPath(picked);
+      const defaultPath = path.trim()
+        ? normalizeExportPath(path.trim(), format)
+        : `transcript.${format}`;
+      const picked = await api.pickSavePath(defaultPath, format);
+      if (picked) {
+        setPath(picked);
+        setConfirmedPath(picked);
+      } else {
+        notify("info", "Export cancelled");
+      }
     } catch (error) {
       notify("error", `Could not open save dialog: ${errorMessage(error)}`);
+    } finally {
+      setChoosingPath(false);
     }
   };
 
   const handleExport = async () => {
-    if (!path.trim()) {
+    if (locked) return;
+    const chosen = path.trim();
+    if (!chosen) {
       notify("error", "Choose a destination file first.");
       return;
-    }
-    let finalPath = path.trim();
-    if (!finalPath.toLowerCase().endsWith(`.${format}`)) {
-      finalPath = `${finalPath}.${format}`;
     }
     const options: ExportOptions = {
       ...defaultExportOptions(),
@@ -73,14 +93,39 @@ export default function ExportModal({
       include_timestamps: includeTimestamps,
       include_speakers: includeSpeakers,
     };
-    setBusy(true);
     try {
+      let finalPath = normalizeExportPath(chosen, format);
+      let confirmed = confirmedPath;
+      let attempts = 0;
+      // A format change or normalization (including trimming) may propose a
+      // different file. Ask the save panel again before writing to that file.
+      while (finalPath !== confirmed || !hasExportFilename(finalPath)) {
+        setChoosingPath(true);
+        setPath(finalPath);
+        const picked = await api.pickSavePath(finalPath, format);
+        if (!picked) {
+          notify("info", "Export cancelled");
+          return;
+        }
+        confirmed = picked;
+        setConfirmedPath(picked);
+        finalPath = normalizeExportPath(picked.trim(), format);
+        setPath(finalPath);
+        if (finalPath === confirmed && hasExportFilename(finalPath)) break;
+
+        attempts++;
+        notify("error", `Choose a destination ending in .${format}.`);
+        if (attempts >= MAX_CONFIRM_ATTEMPTS) return;
+      }
+      setChoosingPath(false);
+      setBusy(true);
       const written = await api.exportTranscript(jobId, runId, format, options, finalPath);
       onExported(written);
       onClose();
     } catch (error) {
       notify("error", `Export failed: ${errorMessage(error)}`);
     } finally {
+      setChoosingPath(false);
       setBusy(false);
     }
   };
@@ -100,7 +145,7 @@ export default function ExportModal({
             type="button"
             className="icon-btn"
             onClick={onClose}
-            disabled={busy}
+            disabled={locked}
             aria-label="Close export dialog"
           >
             <Icon name="close" size={16} />
@@ -116,7 +161,14 @@ export default function ExportModal({
                   key={item.value}
                   type="button"
                   className={`format-option ${format === item.value ? "active" : ""}`}
-                  onClick={() => setFormat(item.value)}
+                  disabled={locked}
+                  onClick={() => {
+                    // Keep the chosen directory and propose a matching filename.
+                    if (item.value !== format) {
+                      setPath((previous) => normalizeExportPath(previous.trim(), item.value));
+                    }
+                    setFormat(item.value);
+                  }}
                 >
                   <strong>{item.label}</strong>
                   <span>{item.description}</span>
@@ -132,6 +184,7 @@ export default function ExportModal({
                 <button
                   type="button"
                   className={`radio-card ${encoding === "unicode" ? "active" : ""}`}
+                  disabled={locked}
                   onClick={() => setEncoding("unicode")}
                 >
                   <span className="radio-dot" aria-hidden="true" />
@@ -140,6 +193,7 @@ export default function ExportModal({
                 <button
                   type="button"
                   className={`radio-card ${encoding === "zawgyi" ? "active" : ""}`}
+                  disabled={locked}
                   onClick={() => setEncoding("zawgyi")}
                 >
                   <span className="radio-dot" aria-hidden="true" />
@@ -154,6 +208,7 @@ export default function ExportModal({
                 <button
                   type="button"
                   className={`radio-card ${useEdited ? "active" : ""}`}
+                  disabled={locked}
                   onClick={() => setUseEdited(true)}
                 >
                   <span className="radio-dot" aria-hidden="true" />
@@ -162,6 +217,7 @@ export default function ExportModal({
                 <button
                   type="button"
                   className={`radio-card ${!useEdited ? "active" : ""}`}
+                  disabled={locked}
                   onClick={() => setUseEdited(false)}
                 >
                   <span className="radio-dot" aria-hidden="true" />
@@ -178,6 +234,7 @@ export default function ExportModal({
                 <input
                   type="checkbox"
                   checked={includeMetadata}
+                  disabled={locked}
                   onChange={(event) => setIncludeMetadata(event.target.checked)}
                 />
                 <span className="checkbox-box" aria-hidden="true">
@@ -189,6 +246,7 @@ export default function ExportModal({
                 <input
                   type="checkbox"
                   checked={includeTimestamps}
+                  disabled={locked}
                   onChange={(event) => setIncludeTimestamps(event.target.checked)}
                 />
                 <span className="checkbox-box" aria-hidden="true">
@@ -200,6 +258,7 @@ export default function ExportModal({
                 <input
                   type="checkbox"
                   checked={includeSpeakers}
+                  disabled={locked}
                   onChange={(event) => setIncludeSpeakers(event.target.checked)}
                 />
                 <span className="checkbox-box" aria-hidden="true">
@@ -211,6 +270,7 @@ export default function ExportModal({
                 <input
                   type="checkbox"
                   checked={cleanup}
+                  disabled={locked}
                   onChange={(event) => setCleanup(event.target.checked)}
                 />
                 <span className="checkbox-box" aria-hidden="true">
@@ -228,10 +288,16 @@ export default function ExportModal({
                 type="text"
                 className="mono dest-input"
                 value={path}
+                disabled={locked}
                 readOnly
                 placeholder="Choose a destination file…"
               />
-              <button type="button" className="btn btn-secondary" onClick={() => void choosePath()}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => void choosePath()}
+                disabled={locked}
+              >
                 <Icon name="folder" size={15} />
                 Browse…
               </button>
@@ -240,17 +306,17 @@ export default function ExportModal({
         </div>
 
         <div className="modal-foot">
-          <button type="button" className="btn btn-secondary" onClick={onClose} disabled={busy}>
+          <button type="button" className="btn btn-secondary" onClick={onClose} disabled={locked}>
             Cancel
           </button>
           <button
             type="button"
             className="btn btn-primary"
             onClick={() => void handleExport()}
-            disabled={busy || !path}
+            disabled={locked || !path.trim()}
           >
             <Icon name="download" size={15} />
-            {busy ? "Exporting…" : "Confirm export"}
+            {choosingPath ? "Choosing file…" : busy ? "Exporting…" : "Confirm export"}
           </button>
         </div>
       </div>

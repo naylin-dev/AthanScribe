@@ -36,7 +36,7 @@ Run these before opening a pull request:
 ```sh
 cargo check --workspace        # type-check every Rust crate
 cargo test -p athanscribe-core # core unit/integration tests
-npm ci && npm run build        # TypeScript check + Vite production build
+npm ci && npm test && npm run build # frontend tests, TypeScript check + Vite production build
 ```
 
 ffmpeg-dependent tests skip themselves when `ffprobe`/`ffmpeg` are missing and

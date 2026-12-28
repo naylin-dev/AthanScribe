@@ -98,8 +98,11 @@ export const api = {
     }
     return result ?? null;
   },
-  pickSavePath: async (defaultName: string): Promise<string | null> => {
-    const result = await save({ defaultPath: defaultName });
+  pickSavePath: async (defaultName: string, format: ExportFormat): Promise<string | null> => {
+    const result = await save({
+      defaultPath: defaultName,
+      filters: [{ name: format.toUpperCase(), extensions: [format] }],
+    });
     return result ?? null;
   },
   pickModelFile: async (): Promise<string | null> => {
