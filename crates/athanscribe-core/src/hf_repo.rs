@@ -943,6 +943,7 @@ fn parse_gguf_architecture(data: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::EnvGuard;
     use serde_json::{Value, json};
     use std::net::SocketAddr;
     use std::sync::{Arc, Mutex};
@@ -1738,34 +1739,6 @@ mod tests {
             .await
             .expect_err("private without token");
         assert!(err.to_string().contains("HF_TOKEN"), "{err}");
-    }
-
-    struct EnvGuard {
-        key: &'static str,
-        previous: Option<String>,
-    }
-
-    impl EnvGuard {
-        fn set(key: &'static str, value: &str) -> Self {
-            let previous = std::env::var(key).ok();
-            // SAFETY: only this test mutates HF_TOKEN; it restores the value on drop.
-            unsafe {
-                std::env::set_var(key, value);
-            }
-            Self { key, previous }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            // SAFETY: restores the value saved in `set`.
-            unsafe {
-                match &self.previous {
-                    Some(value) => std::env::set_var(self.key, value),
-                    None => std::env::remove_var(self.key),
-                }
-            }
-        }
     }
 
     #[tokio::test]

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::asr::LLAMA_SERVER_ENV;
-use crate::audio::{find_tool_in, is_executable_file, tool_search_dirs};
+use crate::audio::{find_tool_in, is_executable_file};
 
 /// Environment variable overriding the `whisper-cli` executable path.
 pub const WHISPER_CLI_ENV: &str = "ATHANSCRIBE_WHISPER_CLI";
@@ -24,10 +24,13 @@ pub struct BackendTools {
     pub llama_server: bool,
 }
 
-/// Check `whisper-cli` and `llama-server` on `PATH` (plus the platform tool
-/// directories) or via `ATHANSCRIBE_WHISPER_CLI` / `ATHANSCRIBE_LLAMA_SERVER`.
+/// Check `whisper-cli` and `llama-server` on the process `PATH` (the same
+/// lookup the sidecar's `shutil.which` and `Command::new` use at job start)
+/// or via `ATHANSCRIBE_WHISPER_CLI` / `ATHANSCRIBE_LLAMA_SERVER`.
 pub fn detect_backend_tools() -> BackendTools {
-    let dirs = tool_search_dirs();
+    let dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default();
     detect_backend_tools_in(
         &dirs,
         std::env::var(WHISPER_CLI_ENV).ok().as_deref(),
@@ -69,6 +72,7 @@ fn tool_available(override_value: Option<&str>, tool: &str, search_dirs: &[PathB
 mod tests {
     use super::*;
     use crate::audio::TempWorkDir;
+    use crate::test_support::EnvGuard;
 
     fn write_tool(dir: &Path, name: &str, executable: bool) -> PathBuf {
         std::fs::create_dir_all(dir).expect("tool dir");
@@ -156,34 +160,6 @@ mod tests {
         );
         assert!(bare.whisper_cli);
         assert!(!bare.llama_server);
-    }
-
-    struct EnvGuard {
-        key: &'static str,
-        previous: Option<String>,
-    }
-
-    impl EnvGuard {
-        fn set(key: &'static str, value: &str) -> Self {
-            let previous = std::env::var(key).ok();
-            // SAFETY: only this test mutates the backend tool env vars; it restores them on drop.
-            unsafe {
-                std::env::set_var(key, value);
-            }
-            Self { key, previous }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            // SAFETY: restores the value saved in `set`.
-            unsafe {
-                match &self.previous {
-                    Some(value) => std::env::set_var(self.key, value),
-                    None => std::env::remove_var(self.key),
-                }
-            }
-        }
     }
 
     #[test]
