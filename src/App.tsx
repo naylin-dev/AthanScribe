@@ -148,6 +148,7 @@ export default function App() {
 
   const [downloadProgress, setDownloadProgress] = useState<Record<string, DownloadProgress>>({});
   const [downloading, setDownloading] = useState<Record<string, boolean>>({});
+  const [updatingModelId, setUpdatingModelId] = useState<string | null>(null);
 
   const [audioPath, setAudioPath] = useState<string | null>(null);
   const [audioProbe, setAudioProbe] = useState<AudioProbe | null>(null);
@@ -684,6 +685,8 @@ export default function App() {
               downloading={downloading}
               activeModelIds={activeModelIds}
               backendTools={backendTools}
+              updatingModelId={updatingModelId}
+              onUpdatingChange={setUpdatingModelId}
               onDownload={(modelId) => void handleDownloadModel(modelId)}
               onCancel={(modelId) => void handleCancelDownload(modelId)}
               onRefresh={handleRefreshModels}

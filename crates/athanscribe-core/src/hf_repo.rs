@@ -725,6 +725,30 @@ fn is_whisper_architecture(architecture: &str) -> bool {
     architecture.trim().eq_ignore_ascii_case("whisper")
 }
 
+/// Backend that runs a GGUF model with the probed `general.architecture`.
+pub(crate) fn gguf_backend_for_architecture(architecture: &str) -> Option<ModelBackend> {
+    if is_whisper_architecture(architecture) {
+        Some(ModelBackend::Gguf)
+    } else if is_qwen3_architecture(architecture) {
+        Some(ModelBackend::Qwen3Asr)
+    } else {
+        None
+    }
+}
+
+/// Probe the GGUF architecture of one repository file at an explicit revision.
+pub(crate) async fn probe_gguf_architecture_at(
+    base_url: &str,
+    repo_id: &str,
+    revision: &str,
+    path: &str,
+    token: Option<&str>,
+) -> Result<Option<String>> {
+    let client = build_http_client()?;
+    let base = base_url.trim_end_matches('/');
+    probe_gguf_architecture(&client, base, repo_id, revision, path, token).await
+}
+
 /// Backend that can run `path` given its role and probed GGUF architecture.
 fn compatible_backend(
     path: &str,
@@ -735,15 +759,7 @@ fn compatible_backend(
         HfFileRole::Main if is_gguf(path) => architectures
             .get(path)
             .and_then(|architecture| architecture.as_deref())
-            .and_then(|architecture| {
-                if is_whisper_architecture(architecture) {
-                    Some(ModelBackend::Gguf)
-                } else if is_qwen3_architecture(architecture) {
-                    Some(ModelBackend::Qwen3Asr)
-                } else {
-                    None
-                }
-            }),
+            .and_then(gguf_backend_for_architecture),
         HfFileRole::Main if is_onnx(path) => Some(ModelBackend::Onnx),
         HfFileRole::Mmproj => Some(ModelBackend::Qwen3Asr),
         HfFileRole::Vocab => Some(ModelBackend::Onnx),

@@ -275,10 +275,13 @@ model replacements: stale `.hf-…-update-*` staging folders are removed and a
 `.hf-…-old-*` backup is restored when the active folder no longer matches the
 database record. This version's model list skips rows with unsupported future
 `source_kind`/`backend` values with a warning instead of failing the whole
-list. Older builds that predate `hf_download` and `qwen3_asr` cannot read those
-enum values, so before downgrading to such a build either back up
-`athanscribe.db` or remove downloaded Hugging Face models in the newer app
-first.
+list. Older builds that predate `hf_download` and `qwen3_asr` cannot decode
+those enum values and fail to load their entire model list, so before
+downgrading to such a build either restore a pre-upgrade database snapshot or
+remove every incompatible registration in the newer app — all downloaded
+Hugging Face models and any local `qwen3_asr` models. Uninstalling model files
+or merely backing up the current database does not make it readable by the
+older build; a backup of the current database is only a recovery precaution.
 
 ### Tool requirements and hints
 

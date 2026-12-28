@@ -156,6 +156,9 @@ pub struct AppState {
     pub download_cancels: CancelMap,
     /// Per-model operation reservations (shared job locks vs exclusive ops).
     pub model_ops: Arc<ModelOps>,
+    /// Exclusive process-lifetime lock file preventing two app instances from
+    /// sharing the same data directory.
+    _instance_lock: std::fs::File,
 }
 
 impl AppState {
@@ -163,6 +166,19 @@ impl AppState {
     /// model catalog and prepare the data directories.
     pub fn initialize(app_data_dir: PathBuf) -> Result<Self, CoreError> {
         std::fs::create_dir_all(&app_data_dir)?;
+        let lock_path = app_data_dir.join("athanscribe.lock");
+        let instance_lock = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)?;
+        instance_lock.try_lock().map_err(|_| {
+            CoreError::InvalidConfig(
+                "AthanScribe is already running with this data directory; close the other window and try again"
+                    .to_string(),
+            )
+        })?;
         let db_path = app_data_dir.join("athanscribe.db");
         let db = Database::open(&db_path)?;
         register_catalog(&db)?;
@@ -215,6 +231,7 @@ impl AppState {
             job_cancels: Arc::new(Mutex::new(HashMap::new())),
             download_cancels: Arc::new(Mutex::new(HashMap::new())),
             model_ops: Arc::new(ModelOps::default()),
+            _instance_lock: instance_lock,
         })
     }
 
@@ -419,5 +436,22 @@ mod tests {
         assert!(!state.jobs_dir.join("stale-job").exists());
         assert!(state.jobs_dir.is_dir());
         assert!(state.db_path.is_file());
+    }
+
+    #[test]
+    fn initialize_refuses_a_second_instance_sharing_app_data() {
+        let work = athanscribe_core::TempWorkDir::new("athanscribe-state-lock").expect("temp dir");
+        let app_data = work.path().to_path_buf();
+        let state = AppState::initialize(app_data.clone()).expect("first initialize");
+        let err = match AppState::initialize(app_data.clone()) {
+            Ok(_) => panic!("second instance should fail to acquire the lock"),
+            Err(err) => err,
+        };
+        assert!(
+            matches!(err, CoreError::InvalidConfig(ref message) if message.contains("already running")),
+            "got {err:?}"
+        );
+        drop(state);
+        let _again = AppState::initialize(app_data).expect("lock released after close");
     }
 }

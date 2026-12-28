@@ -236,12 +236,13 @@ pub struct HfModelUpdateState {
 /// Result of updating an `hf_download` model to the latest revision.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HfModelUpdateOutcome {
-    /// True when a recorded filename vanished upstream and the user must re-pick files.
+    /// True when the user must re-pick files (a recorded file vanished or no
+    /// longer matches the model's backend upstream).
     pub needs_repick: bool,
     pub model_id: String,
     pub repo_id: String,
     pub latest_sha: String,
-    /// Recorded filenames missing from the latest revision (only when `needs_repick`).
+    /// Recorded files that vanished or changed classification (only when `needs_repick`).
     pub missing_files: Vec<String>,
     /// Updated model metadata when the update completed.
     pub model: Option<ModelMetadata>,
@@ -1527,6 +1528,38 @@ async fn update_hf_model_with_selection(
             model: None,
         });
     }
+    // A normal update must keep the same GGUF architecture, otherwise the
+    // recorded backend/roles no longer describe the new bytes; require a
+    // fresh inspection/re-pick instead of installing an unrunnable file.
+    if target_revision.is_none()
+        && matches!(
+            model.backend,
+            Some(ModelBackend::Gguf) | Some(ModelBackend::Qwen3Asr)
+        )
+        && let Some(main) = model
+            .hf_files
+            .iter()
+            .find(|file| file.role == HfFileRole::Main)
+        && main.path.to_ascii_lowercase().ends_with(".gguf")
+    {
+        let architecture = crate::hf_repo::probe_gguf_architecture_at(
+            base_url, &repo_id, &latest_sha, &main.path, token,
+        )
+        .await?;
+        let actual_backend = architecture
+            .as_deref()
+            .and_then(crate::hf_repo::gguf_backend_for_architecture);
+        if actual_backend != model.backend {
+            return Ok(HfModelUpdateOutcome {
+                needs_repick: true,
+                model_id: model.id.clone(),
+                repo_id,
+                latest_sha,
+                missing_files: vec![main.path.clone()],
+                model: None,
+            });
+        }
+    }
 
     let mut expected_files: Vec<HfModelFile> = Vec::with_capacity(model.hf_files.len());
     let mut pinned: Vec<PinnedFile> = Vec::with_capacity(model.hf_files.len());
@@ -2305,7 +2338,7 @@ pub fn remove_hf_download_model(db: &Database, model_id: &str, models_dir: &Path
                 ))
             })?;
         }
-        remove_stale_model_generations(models_dir, &model_dir_name(model_id));
+        remove_stale_model_generations(models_dir, &model_dir_name(model_id))?;
         delete_model_on(conn, model_id)
     })
 }
@@ -2500,9 +2533,9 @@ fn sync_file_sha256(path: &Path) -> Result<String> {
 
 /// Remove hidden staging/backup directories left by an interrupted update or
 /// re-pick for the model folder `slug`.
-fn remove_stale_model_generations(models_dir: &Path, slug: &str) {
+fn remove_stale_model_generations(models_dir: &Path, slug: &str) -> Result<()> {
     let Ok(entries) = std::fs::read_dir(models_dir) else {
-        return;
+        return Ok(());
     };
     let update_prefix = format!(".{slug}-update-");
     let old_prefix = format!(".{slug}-old-");
@@ -2518,8 +2551,14 @@ fn remove_stale_model_generations(models_dir: &Path, slug: &str) {
         if metadata.file_type().is_symlink() {
             continue;
         }
-        let _ = std::fs::remove_dir_all(path);
+        std::fs::remove_dir_all(&path).map_err(|err| {
+            CoreError::Model(format!(
+                "failed to delete stale model folder `{}`: {err}",
+                path.display()
+            ))
+        })?;
     }
+    Ok(())
 }
 
 /// Best-effort recursive size of regular files under `path`, in bytes.
@@ -2680,7 +2719,7 @@ pub fn uninstall_catalog_model(
         })?;
     }
     if model.source_kind == ModelSourceKind::HfDownload {
-        remove_stale_model_generations(models_dir, &model_dir_name(model_id));
+        remove_stale_model_generations(models_dir, &model_dir_name(model_id))?;
     }
 
     model.installed = false;
@@ -2751,6 +2790,22 @@ mod tests {
         (0..len)
             .map(|i| ((i * 31 + 7) % 251) as u8)
             .collect()
+    }
+
+    fn gguf_bytes(architecture: &str, total_len: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"GGUF");
+        out.extend_from_slice(&3u32.to_le_bytes());
+        out.extend_from_slice(&0u64.to_le_bytes());
+        out.extend_from_slice(&1u64.to_le_bytes());
+        let key = "general.architecture";
+        out.extend_from_slice(&(key.len() as u64).to_le_bytes());
+        out.extend_from_slice(key.as_bytes());
+        out.extend_from_slice(&8u32.to_le_bytes());
+        out.extend_from_slice(&(architecture.len() as u64).to_le_bytes());
+        out.extend_from_slice(architecture.as_bytes());
+        out.resize(total_len.max(out.len()), 0);
+        out
     }
 
     /// Create a symlink portably; returns false when the platform refuses.
@@ -5876,6 +5931,82 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn hf_update_requires_repick_when_gguf_architecture_changes() {
+        let db = Database::open_in_memory().expect("open");
+        let work = TempWorkDir::new("athanscribe-hf-arch-change").expect("temp dir");
+        let models_dir = work.path().join("models");
+        let old_main = gguf_bytes("whisper", 2_000);
+        let spec = HfDownloadModelSpec {
+            repo_id: "owner/arch-change".to_string(),
+            revision: "rev-1".to_string(),
+            name: "Arch change".to_string(),
+            backend: ModelBackend::Gguf,
+            files: vec![hf_file(
+                "model-Q4_K_M.gguf",
+                old_main.len() as u64,
+                HfFileRole::Main,
+            )],
+            extra_args: None,
+            language: None,
+        };
+        let registered = register_hf_download_model(&db, &spec, &models_dir).expect("register");
+        let server = start_update_hf_server(
+            "owner/arch-change",
+            "rev-1",
+            vec![("model-Q4_K_M.gguf", old_main.len() as u64, None)],
+            vec![("model-Q4_K_M.gguf", old_main.clone())],
+        )
+        .await;
+        let installed = download_hf_download_model_at(
+            &db,
+            &registered.id,
+            &models_dir,
+            &server.base_url(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("initial download");
+        let model_dir = model_install_dir(&models_dir, &installed.id);
+
+        let new_main = gguf_bytes("qwen3vl", 2_500);
+        let server = start_update_hf_server(
+            "owner/arch-change",
+            "rev-2",
+            vec![("model-Q4_K_M.gguf", new_main.len() as u64, None)],
+            vec![("model-Q4_K_M.gguf", new_main.clone())],
+        )
+        .await;
+        let outcome = update_hf_download_model_at(
+            &db,
+            &installed.id,
+            &models_dir,
+            &server.base_url(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("update outcome");
+        assert!(outcome.needs_repick);
+        assert_eq!(
+            outcome.missing_files,
+            vec!["model-Q4_K_M.gguf".to_string()]
+        );
+        assert_eq!(outcome.latest_sha, "rev-2");
+        assert_eq!(
+            std::fs::read(model_dir.join("model-Q4_K_M.gguf")).expect("old main"),
+            old_main
+        );
+        let stored = db.get_model(&installed.id).expect("row");
+        assert_eq!(stored, installed);
+        verify_installed_model(&stored)
+            .await
+            .expect("old install still verifies");
+    }
+
+    #[tokio::test]
     async fn hf_download_qwen3_pair_registers_downloads_verifies_and_removes() {
         let db = Database::open_in_memory().expect("open");
         let work = TempWorkDir::new("athanscribe-hf-qwen3-pair").expect("temp dir");
@@ -6016,7 +6147,7 @@ mod tests {
         let db = Database::open_in_memory().expect("open");
         let work = TempWorkDir::new("athanscribe-hf-qwen3-update").expect("temp dir");
         let models_dir = work.path().join("models");
-        let old_main = payload(5_000);
+        let old_main = gguf_bytes("qwen3vl", 5_000);
         let old_projector = payload(1_500);
         let main_sha = sha256_hex(&old_main);
         let mut main = hf_file(
@@ -6073,7 +6204,7 @@ mod tests {
         let model_dir = model_install_dir(&models_dir, &registered.id);
         std::fs::write(model_dir.join("mmproj-stale.gguf"), b"stale").expect("stale projector");
 
-        let new_main = payload(7_000);
+        let new_main = gguf_bytes("qwen3vl", 7_000);
         let new_projector = payload(2_000);
         let new_main_sha = sha256_hex(&new_main);
         let new_projector_sha = sha256_hex(&new_projector);
@@ -6138,7 +6269,7 @@ mod tests {
 
         // Re-picking a different projector filename replaces the pair in place
         // and drops the old projector file.
-        let repick_main = payload(6_500);
+        let repick_main = gguf_bytes("qwen3vl", 6_500);
         let repick_projector = payload(1_800);
         let repick_main_sha = sha256_hex(&repick_main);
         let server = start_update_hf_server(

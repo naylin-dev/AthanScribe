@@ -35,6 +35,8 @@ interface Props {
   downloading: Record<string, boolean>;
   activeModelIds: string[];
   backendTools: BackendTools | null;
+  updatingModelId: string | null;
+  onUpdatingChange: (modelId: string | null) => void;
   onDownload: (modelId: string) => void;
   onCancel: (modelId: string) => void;
   onRefresh: () => void;
@@ -87,6 +89,8 @@ export default function ModelsView({
   downloading,
   activeModelIds,
   backendTools,
+  updatingModelId,
+  onUpdatingChange,
   onDownload,
   onCancel,
   onRefresh,
@@ -110,7 +114,6 @@ export default function ModelsView({
   const [projectorPath, setProjectorPath] = useState("");
   const [extraArgs, setExtraArgs] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [repickModelId, setRepickModelId] = useState<string | null>(null);
   const inspectionSeqRef = useRef(0);
 
@@ -305,8 +308,8 @@ export default function ModelsView({
     : null;
 
   const handleUpdate = async (model: ModelMetadata) => {
-    if (updatingId) return;
-    setUpdatingId(model.id);
+    if (updatingModelId) return;
+    onUpdatingChange(model.id);
     try {
       const outcome = await api.updateHfDownloadModel(model.id);
       if (shouldReopenRepoBrowser(outcome)) {
@@ -332,7 +335,7 @@ export default function ModelsView({
         notify("error", message, "Model update failed");
       }
     } finally {
-      setUpdatingId(null);
+      onUpdatingChange(null);
     }
   };
 
@@ -343,6 +346,7 @@ export default function ModelsView({
       if (isHfSource) {
         if (!hfBuild?.ok || !hfBuild.spec) return;
         if (repickModelId) {
+          onUpdatingChange(repickModelId);
           try {
             const outcome = await api.repickHfDownloadModel(repickModelId, hfBuild.spec);
             if (shouldReopenRepoBrowser(outcome)) {
@@ -372,6 +376,8 @@ export default function ModelsView({
             } else {
               notify("error", message, "Model update failed");
             }
+          } finally {
+            onUpdatingChange(null);
           }
           return;
         }
@@ -525,7 +531,7 @@ export default function ModelsView({
             const toolHint = backendToolHint(model, backendTools);
             const isHfDownload = model.source_kind === "hf_download";
             const isDownloading = Boolean(downloading[model.id]);
-            const isUpdating = updatingId === model.id;
+            const isUpdating = updatingModelId === model.id;
             const busyReason = isDownloading
               ? "A download is in progress"
               : isUpdating
@@ -1034,7 +1040,7 @@ export default function ModelsView({
             </div>
 
             <div className="form-actions">
-              {submitting && isHfSource && repickModelId && (
+              {submitting && isHfSource && repickModelId && updatingModelId === repickModelId && (
                 <button
                   type="button"
                   className="btn btn-danger"

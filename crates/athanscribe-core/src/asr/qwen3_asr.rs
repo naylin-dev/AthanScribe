@@ -224,6 +224,9 @@ impl Qwen3AsrTranscriber {
             // not replace it.
             .arg("--api-key")
             .arg(&api_key)
+            // llama-server only reads local files; it has no need for the
+            // Hugging Face token used by the repository client.
+            .env_remove("HF_TOKEN")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -602,6 +605,8 @@ parser.add_argument("--body-out", default=None)
 parser.add_argument("--started-file", default=None)
 parser.add_argument("--pid-file", default=None)
 parser.add_argument("--args-out", default=None)
+parser.add_argument("--api-key", default=None)
+parser.add_argument("--port-file", default=None)
 args, _extras = parser.parse_known_args()
 if args.pid_file:
     with open(args.pid_file, "w") as fh:
@@ -621,7 +626,8 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def authorized(self):
-        return self.headers.get("Authorization", "").startswith("Bearer ")
+        expected = f"Bearer {args.api_key}" if args.api_key else None
+        return expected is not None and self.headers.get("Authorization", "") == expected
 
     def do_GET(self):
         if not self.authorized():
@@ -686,6 +692,9 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
 server = ThreadingHTTPServer((args.host, args.port), Handler)
+if args.port_file:
+    with open(args.port_file, "w") as fh:
+        fh.write(str(server.server_address[1]))
 server.serve_forever()
 "#;
 
@@ -772,6 +781,7 @@ server.serve_forever()
         };
         let args_out = fx.work.path().join("args.json");
         let pid_file = fx.work.path().join("pid.txt");
+        let port_file = fx.work.path().join("port.txt");
         let transcriber = Qwen3AsrTranscriber::new(&fx.main, &fx.mmproj)
             .with_program(fx.script.to_string_lossy())
             .with_arg("--mode")
@@ -780,6 +790,8 @@ server.serve_forever()
             .with_arg(args_out.to_string_lossy())
             .with_arg("--pid-file")
             .with_arg(pid_file.to_string_lossy())
+            .with_arg("--port-file")
+            .with_arg(port_file.to_string_lossy())
             .with_timeout(Duration::from_secs(20));
         transcriber
             .begin_job(None)
@@ -787,6 +799,34 @@ server.serve_forever()
             .expect("health wait succeeds");
         let pid = read_pid(&pid_file).expect("stub wrote pid");
         assert!(process_alive(pid));
+        wait_for_file(&port_file).await;
+        let port: u16 = fs::read_to_string(&port_file)
+            .expect("port file")
+            .trim()
+            .parse()
+            .expect("stub port");
+        let wrong_client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("client");
+        let wrong_health = wrong_client
+            .get(format!("http://127.0.0.1:{port}/health"))
+            .bearer_auth("wrong-key")
+            .send()
+            .await
+            .expect("wrong-key health");
+        assert_eq!(wrong_health.status(), reqwest::StatusCode::UNAUTHORIZED);
+        let wrong_transcribe = wrong_client
+            .post(format!("http://127.0.0.1:{port}/v1/audio/transcriptions"))
+            .bearer_auth("wrong-key")
+            .body("probe")
+            .send()
+            .await
+            .expect("wrong-key transcribe");
+        assert_eq!(
+            wrong_transcribe.status(),
+            reqwest::StatusCode::UNAUTHORIZED
+        );
         transcriber.end_job().await;
         assert!(!process_alive(pid), "end_job must kill and reap the server");
 
