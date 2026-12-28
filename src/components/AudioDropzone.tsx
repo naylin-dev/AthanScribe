@@ -1,6 +1,6 @@
 import { basename, formatTimestamp } from "../api";
 import { engineHint, selectableEngineModels } from "../modelRuntime";
-import type { AudioProbe, ModelMetadata } from "../types";
+import type { AudioProbe, BackendTools, ModelMetadata } from "../types";
 import Icon from "./Icon";
 
 interface Props {
@@ -9,6 +9,7 @@ interface Props {
   probing: boolean;
   models: ModelMetadata[];
   modelChoice: string;
+  backendTools: BackendTools | null;
   starting: boolean;
   locked: boolean;
   onPick: () => void;
@@ -44,6 +45,7 @@ export default function AudioDropzone({
   probing,
   models,
   modelChoice,
+  backendTools,
   starting,
   locked,
   onPick,
@@ -150,7 +152,7 @@ export default function AudioDropzone({
             </span>
           </div>
         </label>
-        <p className="field-hint">{engineHint(modelChoice, models)}</p>
+        <p className="field-hint">{engineHint(modelChoice, models, backendTools)}</p>
         {installedModels.length === 0 && (
           <p className="field-hint">
             No local models installed yet — download one in the <strong>Models</strong> tab, or

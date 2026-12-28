@@ -4,6 +4,7 @@
 
 pub mod asr;
 pub mod audio;
+pub mod backend_tools;
 pub mod db;
 pub mod error;
 pub mod export;
@@ -26,6 +27,9 @@ pub use audio::{
     REQUIRED_TOOLS, TempWorkDir, ToolPreflight, chunk_windows, install_guidance, preflight_tools,
     preflight_tools_in, preprocess_audio, probe_audio, read_normalized_wav_samples,
     split_wav_into_chunks, transcode_to_normalized_wav,
+};
+pub use backend_tools::{
+    BackendTools, WHISPER_CLI_ENV, detect_backend_tools, detect_backend_tools_in,
 };
 pub use db::{BUSY_TIMEOUT, ChunkSpan, Database, INTERRUPTED_JOB_MESSAGE, NewSegment};
 pub use error::{CoreError, Result};

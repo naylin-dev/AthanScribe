@@ -3,20 +3,21 @@
 use std::path::{Path, PathBuf};
 
 use athanscribe_core::{
-    AudioProbe, CoreError, CustomModelSpec, Database, DownloadProgress, Encoding, ExportFormat,
-    ExportMetadata, ExportOptions, HfDownloadModelSpec, HfModelUpdateOutcome, HfModelUpdateState,
-    HfRepoInspection, JobStatus, MockTranscriber, ModelBackend, ModelMetadata, ModelSourceKind,
-    OnnxCtcTranscriber, PipelineConfig, PipelineStage, ProgressEvent, ProgressSink,
-    PythonSidecarTranscriber, Qwen3AsrTranscriber, RunStatus, Transcriber, TranscriptSegment,
-    TranscriptionJob, ToolPreflight, TranscriptionRun, check_hf_model_updates as check_hf_model_updates_core,
-    cleanup_job_work_dir, convert_text, convert_texts, detect_encoding, directory_size_bytes,
+    AudioProbe, BackendTools, CoreError, CustomModelSpec, Database, DownloadProgress, Encoding,
+    ExportFormat, ExportMetadata, ExportOptions, HfDownloadModelSpec, HfModelUpdateOutcome,
+    HfModelUpdateState, HfRepoInspection, JobStatus, MockTranscriber, ModelBackend, ModelMetadata,
+    ModelSourceKind, OnnxCtcTranscriber, PipelineConfig, PipelineStage, ProgressEvent,
+    ProgressSink, PythonSidecarTranscriber, Qwen3AsrTranscriber, RunStatus, Transcriber,
+    TranscriptSegment, TranscriptionJob, ToolPreflight, TranscriptionRun,
+    check_hf_model_updates as check_hf_model_updates_core, cleanup_job_work_dir, convert_text,
+    convert_texts, detect_backend_tools, detect_encoding, directory_size_bytes,
     download_and_install, download_hf_download_model, export_to_file, find_model,
     inspect_hf_repo as inspect_hf_repo_core, model_install_dir, now_ms, parse_extra_args,
     preflight_tools, probe_audio, register_custom_model as register_custom_model_core,
     register_hf_download_model as register_hf_download_model_core,
-    remove_custom_model as remove_custom_model_core, remove_hf_download_model,
-    repick_hf_download_model as repick_hf_download_model_core, remove_work_dir,
-    run_pipeline, uninstall_catalog_model, update_hf_download_model as update_hf_download_model_core,
+    remove_custom_model as remove_custom_model_core, remove_hf_download_model, remove_work_dir,
+    repick_hf_download_model as repick_hf_download_model_core, run_pipeline,
+    uninstall_catalog_model, update_hf_download_model as update_hf_download_model_core,
     verify_installed_model,
 };
 use serde::Serialize;
@@ -539,6 +540,13 @@ pub fn detect_myanmar_encoding(text: String) -> String {
 #[tauri::command]
 pub fn check_audio_tools() -> ToolPreflight {
     preflight_tools()
+}
+
+/// Check whether the optional backend tools (`whisper-cli`, `llama-server`)
+/// are available on `PATH` or via their env overrides. Never executes them.
+#[tauri::command]
+pub fn check_backend_tools() -> BackendTools {
+    detect_backend_tools()
 }
 
 // ----------------------------------------------------------------------

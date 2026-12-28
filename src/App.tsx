@@ -16,6 +16,7 @@ import { formatToolNotice } from "./toolPreflight";
 import type {
   AppInfo,
   AudioProbe,
+  BackendTools,
   CustomModelSpec,
   DownloadProgress,
   HfDownloadModelSpec,
@@ -125,6 +126,7 @@ function WorkspacePlaceholder({
 export default function App() {
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [audioTools, setAudioTools] = useState<ToolPreflight | null>(null);
+  const [backendTools, setBackendTools] = useState<BackendTools | null>(null);
   const [tab, setTab] = useState<Tab>("workspace");
   const [toast, setToast] = useState<ToastData | null>(null);
 
@@ -237,6 +239,13 @@ export default function App() {
         setAudioTools(await api.checkAudioTools());
       } catch {
         // Preflight is a non-blocking notice; a failed check stays silent.
+      }
+    })();
+    void (async () => {
+      try {
+        setBackendTools(await api.checkBackendTools());
+      } catch {
+        // Backend tool hints are best-effort; a failed check stays silent.
       }
     })();
     void refreshJobs();
@@ -610,6 +619,7 @@ export default function App() {
                 probing={probing}
                 models={models}
                 modelChoice={modelChoice}
+                backendTools={backendTools}
                 starting={starting}
                 locked={running}
                 onPick={() => void handlePickAudio()}
@@ -668,6 +678,7 @@ export default function App() {
               progress={downloadProgress}
               downloading={downloading}
               activeModelIds={activeModelIds}
+              backendTools={backendTools}
               onDownload={(modelId) => void handleDownloadModel(modelId)}
               onCancel={(modelId) => void handleCancelDownload(modelId)}
               onRefresh={handleRefreshModels}

@@ -5,6 +5,7 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   AppInfo,
   AudioProbe,
+  BackendTools,
   CustomModelSpec,
   Encoding,
   ExportFormat,
@@ -28,6 +29,7 @@ import type {
 export const api = {
   appInfo: () => invoke<AppInfo>("app_info"),
   checkAudioTools: () => invoke<ToolPreflight>("check_audio_tools"),
+  checkBackendTools: () => invoke<BackendTools>("check_backend_tools"),
 
   // Jobs & pipeline
   listJobs: () => invoke<TranscriptionJob[]>("list_jobs"),

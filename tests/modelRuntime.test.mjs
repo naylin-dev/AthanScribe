@@ -3,10 +3,17 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import ts from "typescript";
 
-const source = await readFile(new URL("../src/modelRuntime.ts", import.meta.url), "utf8");
-const { outputText } = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 },
-});
+const compilerOptions = { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 };
+const backendSource = await readFile(
+  new URL("../src/backendTools.ts", import.meta.url),
+  "utf8",
+);
+const backendOutput = ts.transpileModule(backendSource, { compilerOptions }).outputText;
+const backendUrl = `data:text/javascript;base64,${Buffer.from(backendOutput).toString("base64")}`;
+const source = (
+  await readFile(new URL("../src/modelRuntime.ts", import.meta.url), "utf8")
+).replace("./backendTools", backendUrl);
+const { outputText } = ts.transpileModule(source, { compilerOptions });
 const {
   engineHint,
   modelRuntime,
@@ -183,6 +190,30 @@ test("engine hint agrees with the runtime for both ONNX shapes", () => {
 
   assert.ok(engineHint("mock", models).includes("Deterministic offline"));
   assert.equal(engineHint("missing-id", models), "");
+});
+
+test("engine hint repeats a missing backend tool for the selected model only", () => {
+  const models = shapes;
+  const missingAll = { whisper_cli: false, llama_server: false };
+  const presentAll = { whisper_cli: true, llama_server: true };
+
+  const ggufMissing = engineHint("model-7", models, missingAll);
+  assert.ok(ggufMissing.includes("whisper-cli"), ggufMissing);
+  assert.ok(ggufMissing.includes("brew install whisper.cpp"), ggufMissing);
+  assert.equal(engineHint("model-7", models, presentAll), engineHint("model-7", models));
+
+  const qwenMissing = engineHint("model-13", models, missingAll);
+  assert.ok(qwenMissing.includes("llama-server"), qwenMissing);
+  assert.ok(qwenMissing.includes("brew install llama.cpp"), qwenMissing);
+  assert.equal(
+    engineHint("model-13", models, { whisper_cli: false, llama_server: true }),
+    engineHint("model-13", models),
+  );
+
+  for (const id of ["model-1", "model-5", "model-8", "model-9", "mock"]) {
+    const hint = engineHint(id, models, missingAll);
+    assert.ok(!hint.includes("brew install"), `${id}: ${hint}`);
+  }
 });
 
 test("source labels distinguish downloaded repository models from legacy hf_repo rows", () => {

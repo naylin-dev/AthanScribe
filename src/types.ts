@@ -52,6 +52,11 @@ export interface ToolPreflight {
   guidance: string;
 }
 
+export interface BackendTools {
+  whisper_cli: boolean;
+  llama_server: boolean;
+}
+
 export interface TranscriptionJob {
   id: string;
   source_path: string;

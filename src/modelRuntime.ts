@@ -10,7 +10,8 @@
  * sidecar. Models and the Transcribe engine hint both use these helpers so
  * their labels cannot diverge again.
  */
-import type { ModelMetadata, ModelSourceKind } from "./types";
+import { backendToolHint } from "./backendTools";
+import type { BackendTools, ModelMetadata, ModelSourceKind } from "./types";
 
 export type ModelRuntime = "mock" | "native-onnx-ctc" | "llama-cpp" | "python-sidecar";
 
@@ -86,12 +87,22 @@ export function modelRuntimeLabel(model: RuntimeModel | null): string {
 }
 
 /** One-line hint under the Transcribe engine selector. */
-export function engineHint(modelChoice: string, models: ReadonlyArray<ModelMetadata>): string {
+export function engineHint(
+  modelChoice: string,
+  models: ReadonlyArray<ModelMetadata>,
+  tools: BackendTools | null = null,
+): string {
   if (modelChoice === "mock") {
     return "Deterministic offline sample output — no model weights or runtime needed.";
   }
   const model = models.find((item) => item.id === modelChoice);
   if (!model) return "";
+  const hint = runtimeHint(model);
+  const toolHint = backendToolHint(model, tools);
+  return toolHint ? `${hint} ${toolHint}` : hint;
+}
+
+function runtimeHint(model: ModelMetadata): string {
   if (modelRuntime(model) === "llama-cpp") {
     return "Runs locally through llama.cpp `llama-server` with its projector — no Python needed.";
   }

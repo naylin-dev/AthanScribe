@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import { api, errorMessage, formatBytes } from "../api";
+import { backendToolHint } from "../backendTools";
 import {
   buildHfDownloadSpec,
   hfRoleLabel,
@@ -12,6 +13,7 @@ import {
 import { modelRuntimeLabel, modelSourceLabel } from "../modelRuntime";
 import { canRunUpdate, shouldReopenRepoBrowser, updateBadge } from "../modelUpdates";
 import type {
+  BackendTools,
   CustomModelSpec,
   DownloadProgress,
   HfDownloadModelSpec,
@@ -32,6 +34,7 @@ interface Props {
   progress: Record<string, DownloadProgress>;
   downloading: Record<string, boolean>;
   activeModelIds: string[];
+  backendTools: BackendTools | null;
   onDownload: (modelId: string) => void;
   onCancel: (modelId: string) => void;
   onRefresh: () => void;
@@ -68,6 +71,7 @@ export default function ModelsView({
   progress,
   downloading,
   activeModelIds,
+  backendTools,
   onDownload,
   onCancel,
   onRefresh,
@@ -474,6 +478,7 @@ export default function ModelsView({
         <ul className="model-grid">
           {models.map((model) => {
             const isCustom = model.source_kind !== "catalog";
+            const toolHint = backendToolHint(model, backendTools);
             const isHfDownload = model.source_kind === "hf_download";
             const isDownloading = Boolean(downloading[model.id]);
             const isUpdating = updatingId === model.id;
@@ -533,6 +538,8 @@ export default function ModelsView({
                 </div>
 
                 <p className="model-desc">{model.description ?? model.id}</p>
+
+                {toolHint && <p className="model-tool-hint">{toolHint}</p>}
 
                 {(model.installed && model.model_path) ||
                 model.vocab_path ||

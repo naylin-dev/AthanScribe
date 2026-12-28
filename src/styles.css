@@ -2196,6 +2196,16 @@ textarea {
   color: var(--on-surface-variant);
 }
 
+.model-tool-hint {
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  background: rgba(224, 168, 88, 0.14);
+  border: 1px solid rgba(224, 168, 88, 0.4);
+  color: var(--warning);
+  font-size: 12px;
+  line-height: 18px;
+}
+
 .model-paths {
   display: flex;
   flex-direction: column;
