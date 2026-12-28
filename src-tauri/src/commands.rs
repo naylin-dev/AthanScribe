@@ -621,9 +621,7 @@ pub fn download_model(
 ) -> Result<(), String> {
     use tauri::Emitter;
 
-    let model = state
-        .db_op(|db| db.get_model(&model_id))
-        .map_err(|_| format!("unknown model `{model_id}`"))?;
+    let model = state.db_op(|db| db.get_model(&model_id))?;
     let entry = match model.source_kind {
         ModelSourceKind::Catalog => Some(
             find_model(&model_id)

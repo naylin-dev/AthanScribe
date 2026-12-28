@@ -1148,9 +1148,23 @@ pub(crate) async fn download_hf_download_model_at(
         {
             Ok(files) => files,
             Err(err) => {
-                // A failed or cancelled download may have removed files from
-                // a previous install; reflect that in the stored record.
-                if model.installed {
+                // Remove every recorded file (including files left from an
+                // earlier install) so the record and disk stay consistent.
+                for file in &model.hf_files {
+                    if validate_relative_path(&file.path).is_err() {
+                        continue;
+                    }
+                    let local = model_dir.join(&file.path);
+                    let _ = tokio::fs::remove_file(&local).await;
+                    let _ = tokio::fs::remove_file(part_path_for(&local)).await;
+                    remove_empty_parents(&local, &model_dir).await;
+                }
+                let _ = tokio::fs::remove_dir(&model_dir).await;
+                let changed = model.installed
+                    || model.model_path.is_some()
+                    || model.vocab_path.is_some()
+                    || model.sha256.is_some();
+                if changed {
                     model.installed = false;
                     model.model_path = None;
                     model.vocab_path = None;
@@ -1670,6 +1684,11 @@ pub fn remove_custom_model(db: &Database, model_id: &str) -> Result<bool> {
         if model.source_kind == ModelSourceKind::Catalog {
             return Err(CoreError::Model(format!(
                 "`{model_id}` is a catalog model; only custom models can be removed"
+            )));
+        }
+        if model.source_kind == ModelSourceKind::HfDownload {
+            return Err(CoreError::InvalidConfig(format!(
+                "`{model_id}` is a Hugging Face download model; use remove_hf_download_model to delete its app-owned files"
             )));
         }
         delete_model_on(conn, model_id)
@@ -3346,8 +3365,13 @@ mod tests {
         assert_eq!(gguf.language, "en");
         assert_eq!(gguf.size_bytes, Some(50));
 
-        // Removing the registration touches no files.
-        assert!(remove_custom_model(&db, &registered.id).expect("remove"));
+        // Removing an hf_download registration goes through the app-owned
+        // removal path; remove_custom_model refuses it to avoid orphaning files.
+        assert!(matches!(
+            remove_custom_model(&db, &registered.id),
+            Err(CoreError::InvalidConfig(_))
+        ));
+        assert!(remove_hf_download_model(&db, &registered.id, &models_dir).expect("remove"));
         assert!(matches!(db.get_model(&registered.id), Err(CoreError::NotFound(_))));
         assert!(db.get_model(&gguf.id).is_ok());
     }
@@ -3967,5 +3991,111 @@ mod tests {
         );
         assert!(elsewhere_file.exists());
         assert!(db.get_model(&model2.id).is_ok());
+    }
+
+    #[tokio::test]
+    async fn hf_download_failure_clears_previous_install_files_and_state() {
+        let db = Database::open_in_memory().expect("open");
+        let work = TempWorkDir::new("athanscribe-hf-redownload-failure").expect("temp dir");
+        let models_dir = work.path().join("models");
+        let main_bytes = payload(10_000);
+        let vocab_bytes = b"{\"0\": \"<blank>\"}".to_vec();
+        let mut main = hf_file(
+            "model.onnx",
+            main_bytes.len() as u64,
+            HfFileRole::Main,
+        );
+        main.sha256 = Some(sha256_hex(&main_bytes));
+        let spec = HfDownloadModelSpec {
+            repo_id: "owner/redownload".to_string(),
+            revision: "rev".to_string(),
+            name: "Redownload ONNX".to_string(),
+            backend: ModelBackend::Onnx,
+            files: vec![
+                main,
+                hf_file(
+                    "vocab.json",
+                    vocab_bytes.len() as u64,
+                    HfFileRole::Vocab,
+                ),
+            ],
+            extra_args: None,
+            language: None,
+        };
+        let registered = register_hf_download_model(&db, &spec, &models_dir).expect("register");
+        let (addr, server) = serve_files_logged(vec![
+            (
+                "owner/redownload/resolve/rev/model.onnx".to_string(),
+                main_bytes.clone(),
+            ),
+            (
+                "owner/redownload/resolve/rev/vocab.json".to_string(),
+                vocab_bytes.clone(),
+            ),
+        ])
+        .await;
+        let base_url = format!("http://127.0.0.1:{}", addr.port());
+        let first = download_hf_download_model_at(
+            &db,
+            &registered.id,
+            &models_dir,
+            &base_url,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("first download");
+        server.await.expect("server");
+        assert!(first.installed);
+        let model_dir = model_install_dir(&models_dir, &registered.id);
+        assert!(model_dir.is_dir());
+
+        // The second download succeeds for the main file and fails for the
+        // vocabulary; all files from the earlier install must be removed.
+        let (addr2, server2) = serve_files_logged(vec![
+            (
+                "owner/redownload/resolve/rev/model.onnx".to_string(),
+                main_bytes.clone(),
+            ),
+            (
+                "owner/redownload/resolve/rev/unused.bin".to_string(),
+                b"unused".to_vec(),
+            ),
+        ])
+        .await;
+        let base_url2 = format!("http://127.0.0.1:{}", addr2.port());
+        let err = download_hf_download_model_at(
+            &db,
+            &registered.id,
+            &models_dir,
+            &base_url2,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect_err("second file missing");
+        server2.await.expect("server");
+        assert!(err.to_string().contains("404"), "{err}");
+        assert!(
+            collect_files(&model_dir).is_empty(),
+            "old and partial files must be removed after a failed re-download"
+        );
+        assert!(!model_dir.exists());
+
+        let stored = db.get_model(&registered.id).expect("row");
+        assert!(!stored.installed);
+        assert_eq!(stored.model_path, None);
+        assert_eq!(stored.vocab_path, None);
+        assert_eq!(stored.sha256, None);
+        assert_eq!(stored.hf_repo.as_deref(), Some("owner/redownload"));
+        assert_eq!(stored.hf_revision.as_deref(), Some("rev"));
+        assert_eq!(stored.hf_files, first.hf_files);
+
+        let outcome = uninstall_catalog_model(&db, &registered.id, &models_dir)
+            .expect("uninstall no-op after failed download");
+        assert_eq!(outcome.freed_bytes, 0);
+        assert!(!outcome.model.installed);
     }
 }
