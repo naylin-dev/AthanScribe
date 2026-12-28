@@ -9,6 +9,11 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# Least privilege for the default GITHUB_TOKEN: both jobs only need to read
+# the repository (checkout); caches use the runner's runtime token.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
