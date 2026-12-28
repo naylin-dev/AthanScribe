@@ -44,11 +44,14 @@ and exports Myanmar transcripts without an account.
 
 v0.1.0 bundles are published on the
 [Releases](https://github.com/naylin-dev/AthanScribe/releases/tag/v0.1.0) page:
-macOS `.dmg` (Apple Silicon and Intel), Windows `.msi`/`.exe`, and Linux
-`.AppImage`/`.deb`.
+macOS `.dmg` (Apple Silicon), Windows `.msi`/`.exe`, and Linux
+`.AppImage`/`.deb` (plus `.rpm`).
 
 - **Unsigned builds**: installers are not code-signed or notarized yet, so
   macOS Gatekeeper and Windows SmartScreen may warn before first launch.
+- **macOS builds are Apple Silicon only**: the pinned `ort-sys` release ships
+  no prebuilt `x86_64-apple-darwin` ONNX Runtime binaries, so no Intel `.dmg`
+  is produced yet.
 - **ffmpeg and ffprobe are not bundled** — install them separately and make
   sure they are on `PATH` (`brew install ffmpeg`, your Linux package manager,
   or ffmpeg.org); without them jobs fail with a missing-tool error.

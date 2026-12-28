@@ -51,9 +51,11 @@ Before opening a pull request, run the local verification commands in
   dependencies, runs `cargo check --workspace`, `cargo test -p athanscribe-core`
   and `npm ci && npm run build`.
 - `.github/workflows/release.yml` — on tag push (`v*`) or manual dispatch:
-  builds Tauri v2 bundles with `tauri-apps/tauri-action` for macOS (`.dmg`/app,
-  arm64 + x86_64), Windows (`.msi`/`.exe`) and Linux (`.AppImage`/`.deb`), and
-  attaches them to a **draft** GitHub Release.
+  builds Tauri v2 bundles with `tauri-apps/tauri-action` for macOS Apple
+  Silicon (`.dmg`/app, arm64), Windows (`.msi`/`.exe`) and Linux
+  (`.AppImage`/`.deb`), and attaches them to a **draft** GitHub Release.
+  No Intel macOS build is produced: the pinned `ort-sys` release has no
+  prebuilt `x86_64-apple-darwin` ONNX Runtime binaries.
 
 Packaging assumptions and follow-ups:
 

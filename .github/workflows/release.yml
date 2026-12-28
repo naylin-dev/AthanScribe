@@ -22,13 +22,12 @@ jobs:
       matrix:
         include:
           - name: macOS Apple Silicon (.dmg)
+            # `macos-latest` is arm64. An Intel (x86_64) `.dmg` is not built:
+            # the pinned `ort-sys` 2.0.0-rc.15 has no prebuilt
+            # x86_64-apple-darwin ONNX Runtime binaries.
             platform: macos-latest
             args: --target aarch64-apple-darwin
             rust-targets: aarch64-apple-darwin
-          - name: macOS Intel (.dmg)
-            platform: macos-latest
-            args: --target x86_64-apple-darwin
-            rust-targets: x86_64-apple-darwin
           - name: Windows (.msi / .exe)
             platform: windows-latest
             args: ""
