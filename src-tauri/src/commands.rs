@@ -199,7 +199,8 @@ pub fn create_and_start_job(
 }
 
 /// Vocabulary path (trimmed) when `build_transcriber` will run `model` natively
-/// through the in-process ONNX CTC runner; `None` means the Python sidecar.
+/// through the in-process ONNX CTC runner; `None` means it is not a native
+/// ONNX CTC model (it routes through llama.cpp or the Python sidecar).
 ///
 /// The frontend mirrors this rule in `src/modelRuntime.ts`; the unit test at
 /// the bottom of this file pins the same shapes as `tests/modelRuntime.test.mjs`.
@@ -241,8 +242,9 @@ fn model_runtime_kind(model: &ModelMetadata) -> ModelRuntimeKind {
 }
 
 /// Pick the transcriber for a job: `None` uses the offline `MockTranscriber`,
-/// an installed catalog model id routes to the Python sidecar adapter with
-/// availability, presence and checksum checks.
+/// a known model routes to the runtime `model_runtime_kind` selects (native
+/// ONNX CTC, llama.cpp for `qwen3_asr`, or the Python sidecar), with
+/// availability, presence and checksum checks checked by `verify_installed_model`.
 async fn build_transcriber(
     db: &Database,
     model_id: Option<&str>,

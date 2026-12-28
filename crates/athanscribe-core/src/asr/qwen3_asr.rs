@@ -16,7 +16,8 @@ use async_trait::async_trait;
 use serde::Deserialize;
 
 use crate::asr::{
-    ChunkTranscription, TranscribedSegment, Transcriber, TranscriptionRequest, wait_for_cancel,
+    ChunkTranscription, Interruptible, TranscribedSegment, Transcriber, TranscriptionRequest,
+    parse_timeout_override, run_interruptible, stderr_detail, terminate_child,
 };
 use crate::audio::CancelToken;
 use crate::error::{CoreError, Result};
@@ -37,15 +38,6 @@ const HEALTH_POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// Upper bound for one health-endpoint request attempt.
 const HEALTH_REQUEST_TIMEOUT: Duration = Duration::from_millis(500);
 
-fn parse_timeout_override(value: Option<&str>) -> Option<Duration> {
-    let secs = value?.trim().parse::<u64>().ok()?;
-    if secs == 0 {
-        None
-    } else {
-        Some(Duration::from_secs(secs))
-    }
-}
-
 fn default_qwen3_timeout() -> Duration {
     let Ok(value) = std::env::var(QWEN3_TIMEOUT_ENV) else {
         return DEFAULT_QWEN3_TIMEOUT;
@@ -59,12 +51,17 @@ fn default_qwen3_timeout() -> Duration {
     })
 }
 
-fn llama_server_program() -> String {
-    std::env::var(LLAMA_SERVER_ENV)
-        .ok()
-        .map(|value| value.trim().to_string())
+fn llama_server_program_from(value: Option<&str>) -> String {
+    value
+        .map(str::trim)
         .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| DEFAULT_LLAMA_SERVER.to_string())
+        .unwrap_or(DEFAULT_LLAMA_SERVER)
+        .to_string()
+}
+
+fn llama_server_program() -> String {
+    let value = std::env::var(LLAMA_SERVER_ENV).ok();
+    llama_server_program_from(value.as_deref())
 }
 
 /// One running llama.cpp server process for a job.
@@ -216,10 +213,16 @@ impl Qwen3AsrTranscriber {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         let mut child = command.spawn().map_err(|err| match err.kind() {
-            std::io::ErrorKind::NotFound => CoreError::Asr(format!(
-                "`llama-server` (`{}`) was not found; install llama.cpp with `brew install llama.cpp` or set {LLAMA_SERVER_ENV}",
-                self.program
-            )),
+            std::io::ErrorKind::NotFound => {
+                let label = if self.program == DEFAULT_LLAMA_SERVER {
+                    "`llama-server`".to_string()
+                } else {
+                    format!("`llama-server` (`{}`)", self.program)
+                };
+                CoreError::Asr(format!(
+                    "{label} was not found; install llama.cpp with `brew install llama.cpp` or set {LLAMA_SERVER_ENV}"
+                ))
+            }
             _ => CoreError::Io(err),
         })?;
 
@@ -315,34 +318,6 @@ impl Qwen3AsrTranscriber {
     }
 }
 
-/// How awaiting a server step ended before it completed.
-enum Interruptible<T> {
-    Done(T),
-    Cancelled,
-    TimedOut,
-}
-
-async fn run_interruptible<F: std::future::Future>(
-    future: F,
-    cancel: Option<&CancelToken>,
-    timeout: Option<Duration>,
-) -> Interruptible<F::Output> {
-    tokio::pin!(future);
-    tokio::select! {
-        biased;
-        _ = wait_for_cancel(cancel) => Interruptible::Cancelled,
-        _ = wait_for_timeout(timeout) => Interruptible::TimedOut,
-        output = &mut future => Interruptible::Done(output),
-    }
-}
-
-async fn wait_for_timeout(timeout: Option<Duration>) {
-    match timeout {
-        Some(timeout) => tokio::time::sleep(timeout).await,
-        None => std::future::pending::<()>().await,
-    }
-}
-
 async fn await_stderr_task(task: Option<tokio::task::JoinHandle<()>>) {
     let Some(mut task) = task else {
         return;
@@ -353,11 +328,6 @@ async fn await_stderr_task(task: Option<tokio::task::JoinHandle<()>>) {
     {
         task.abort();
     }
-}
-
-async fn terminate_child(child: &mut tokio::process::Child) {
-    let _ = child.start_kill();
-    let _ = child.wait().await;
 }
 
 async fn terminate_startup(
@@ -371,19 +341,6 @@ async fn terminate_startup(
 async fn terminate_server(server: &mut LlamaServer) {
     terminate_child(&mut server.child).await;
     await_stderr_task(server.stderr_task.take()).await;
-}
-
-fn stderr_detail(stderr: &Arc<Mutex<Vec<u8>>>) -> String {
-    let bytes = match stderr.lock() {
-        Ok(guard) => guard.clone(),
-        Err(poisoned) => poisoned.into_inner().clone(),
-    };
-    let text = String::from_utf8_lossy(&bytes).trim().to_string();
-    if text.is_empty() {
-        "no error output".to_string()
-    } else {
-        text
-    }
 }
 
 fn body_preview(bytes: &[u8]) -> String {
@@ -570,6 +527,36 @@ impl Transcriber for Qwen3AsrTranscriber {
                 }]))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+
+    #[test]
+    fn llama_server_program_uses_trimmed_env_value_or_default() {
+        assert_eq!(llama_server_program_from(None), "llama-server");
+        assert_eq!(llama_server_program_from(Some("   ")), "llama-server");
+        assert_eq!(
+            llama_server_program_from(Some(" /opt/llama.cpp/llama-server ")),
+            "/opt/llama.cpp/llama-server"
+        );
+    }
+
+    #[test]
+    fn timeout_override_parses_seconds_and_ignores_invalid_values() {
+        assert_eq!(
+            parse_timeout_override(Some("900")),
+            Some(Duration::from_secs(900))
+        );
+        assert_eq!(
+            parse_timeout_override(Some(" 45 ")),
+            Some(Duration::from_secs(45))
+        );
+        assert_eq!(parse_timeout_override(Some("0")), None);
+        assert_eq!(parse_timeout_override(Some("abc")), None);
+        assert_eq!(parse_timeout_override(None), None);
     }
 }
 

@@ -150,8 +150,24 @@ export default function ModelsView({
     setInspection(null);
     setRepoError(null);
     setSelectedPaths([]);
+    if (kind === "local_dir" && backend === "qwen3_asr") {
+      setBackend("onnx");
+    }
     if (kind === "hf_repo" && backend !== "gguf" && backend !== "onnx") {
       setBackend("gguf");
+    }
+  };
+
+  const selectBackend = (next: ModelBackend) => {
+    setBackend(next);
+    if (next !== "qwen3_asr") {
+      setProjectorPath("");
+      return;
+    }
+    if (sourceKind === "local_dir") {
+      setSourceKind("local_file");
+      setModelPath("");
+      setProjectorPath("");
     }
   };
 
@@ -179,7 +195,8 @@ export default function ModelsView({
       ? !checkingRepo && Boolean(inspection) && Boolean(hfBuild?.ok)
       : name.trim().length > 0 &&
         modelPath.trim().length > 0 &&
-        (backend !== "qwen3_asr" || projectorPath.trim().length > 0)
+        (backend !== "qwen3_asr" ||
+          (sourceKind === "local_file" && projectorPath.trim().length > 0))
   );
 
   const checkRepository = async (
@@ -428,9 +445,11 @@ export default function ModelsView({
             <h3>Native ONNX vs Python sidecar</h3>
             <p>
               Local ONNX CTC models with a <code>vocab.json</code> run natively without Python, and
-              downloaded Hugging Face ONNX + vocab models run natively too. Legacy Hugging Face
-              repo registrations use the Python sidecar even with a vocab file, and Seamless, GGUF,
-              Whisper-ONNX, and custom-sidecar models require the Python sidecar runtime.
+              downloaded Hugging Face ONNX + vocab models run natively too. Qwen3-ASR GGUFs run
+              locally through llama.cpp (<code>llama-server</code>) with their projector file.
+              Legacy Hugging Face repo registrations use the Python sidecar even with a vocab file,
+              and Seamless, whisper.cpp GGUF, Whisper-ONNX, and custom-sidecar models require the
+              Python sidecar runtime.
             </p>
           </div>
         </div>
@@ -702,7 +721,7 @@ export default function ModelsView({
                 <div className="select-wrap">
                   <select
                     value={backend}
-                    onChange={(event) => setBackend(event.target.value as ModelBackend)}
+                    onChange={(event) => selectBackend(event.target.value as ModelBackend)}
                   >
                     {(isHfSource ? HF_BACKEND_OPTIONS : BACKEND_OPTIONS).map((option) => (
                       <option key={option.value} value={option.value}>

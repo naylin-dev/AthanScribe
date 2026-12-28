@@ -5,9 +5,10 @@
  * whose unit test pins the same shapes:
  * an ONNX model with a non-empty `vocab_path` runs natively in-process through
  * the ONNX CTC runner for every source kind except the legacy `hf_repo` kind
- * (which is resolved by the Python sidecar); every other model runs through
- * the Python sidecar. Models and the Transcribe engine hint both use these
- * helpers so their labels cannot diverge again.
+ * (which is resolved by the Python sidecar); `qwen3_asr` models run locally
+ * through llama.cpp (`llama-server`); every other model runs through the Python
+ * sidecar. Models and the Transcribe engine hint both use these helpers so
+ * their labels cannot diverge again.
  */
 import type { ModelMetadata, ModelSourceKind } from "./types";
 

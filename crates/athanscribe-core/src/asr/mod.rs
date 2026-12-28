@@ -11,6 +11,8 @@ pub mod qwen3_asr;
 pub mod runners;
 
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -124,5 +126,65 @@ pub(crate) async fn wait_for_cancel(cancel: Option<&CancelToken>) {
     match cancel {
         Some(token) => token.cancelled().await,
         None => std::future::pending::<()>().await,
+    }
+}
+
+/// How awaiting an external process or request ended before it completed.
+pub(crate) enum Interruptible<T> {
+    Done(T),
+    Cancelled,
+    TimedOut,
+}
+
+/// Await `future` until it completes, cancellation is requested, or the
+/// timeout elapses.
+pub(crate) async fn run_interruptible<F: std::future::Future>(
+    future: F,
+    cancel: Option<&CancelToken>,
+    timeout: Option<Duration>,
+) -> Interruptible<F::Output> {
+    tokio::pin!(future);
+    tokio::select! {
+        biased;
+        _ = wait_for_cancel(cancel) => Interruptible::Cancelled,
+        _ = wait_for_timeout(timeout) => Interruptible::TimedOut,
+        output = &mut future => Interruptible::Done(output),
+    }
+}
+
+pub(crate) async fn wait_for_timeout(timeout: Option<Duration>) {
+    match timeout {
+        Some(timeout) => tokio::time::sleep(timeout).await,
+        None => std::future::pending::<()>().await,
+    }
+}
+
+/// Kill the child and reap it so no zombie process is left behind.
+pub(crate) async fn terminate_child(child: &mut tokio::process::Child) {
+    let _ = child.start_kill();
+    let _ = child.wait().await;
+}
+
+/// Stderr captured so far from an external process, trimmed for errors.
+pub(crate) fn stderr_detail(stderr: &Arc<Mutex<Vec<u8>>>) -> String {
+    let bytes = match stderr.lock() {
+        Ok(guard) => guard.clone(),
+        Err(poisoned) => poisoned.into_inner().clone(),
+    };
+    let text = String::from_utf8_lossy(&bytes).trim().to_string();
+    if text.is_empty() {
+        "no error output".to_string()
+    } else {
+        text
+    }
+}
+
+/// Parse a timeout override in whole seconds (`None` when absent, zero or invalid).
+pub(crate) fn parse_timeout_override(value: Option<&str>) -> Option<Duration> {
+    let secs = value?.trim().parse::<u64>().ok()?;
+    if secs == 0 {
+        None
+    } else {
+        Some(Duration::from_secs(secs))
     }
 }
