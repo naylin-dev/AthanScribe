@@ -223,7 +223,10 @@ export default function ModelsView({
       : null;
   const hfValidationReason = hfBuild && !hfBuild.ok ? hfBuild.reason : null;
 
-  const canSubmit = !submitting && (
+  const repickBlocked = Boolean(
+    repickModelId && updatingModelId && updatingModelId !== repickModelId,
+  );
+  const canSubmit = !submitting && !repickBlocked && (
     isHfSource
       ? !checkingRepo && Boolean(inspection) && Boolean(hfBuild?.ok)
       : name.trim().length > 0 &&

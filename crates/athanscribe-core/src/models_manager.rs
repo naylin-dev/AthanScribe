@@ -2330,6 +2330,7 @@ pub fn remove_hf_download_model(db: &Database, model_id: &str, models_dir: &Path
             )));
         }
         let (target_dir, target_exists) = checked_app_owned_dir(&model, models_dir, "remove")?;
+        remove_stale_model_generations(models_dir, &model_dir_name(model_id))?;
         if target_exists {
             std::fs::remove_dir_all(&target_dir).map_err(|err| {
                 CoreError::Model(format!(
@@ -2338,7 +2339,6 @@ pub fn remove_hf_download_model(db: &Database, model_id: &str, models_dir: &Path
                 ))
             })?;
         }
-        remove_stale_model_generations(models_dir, &model_dir_name(model_id))?;
         delete_model_on(conn, model_id)
     })
 }
@@ -2354,40 +2354,63 @@ pub struct ModelReconciliation {
     pub staging_removed: usize,
     pub backups_removed: usize,
     pub backups_restored: usize,
+    pub partial_removed: usize,
 }
 
 impl ModelReconciliation {
     /// Total directories cleaned or restored.
     pub fn changed(&self) -> usize {
-        self.staging_removed + self.backups_removed + self.backups_restored
+        self.staging_removed
+            + self.backups_removed
+            + self.backups_restored
+            + self.partial_removed
     }
 }
 
 /// Reconcile app-owned Hugging Face model folders left by an interrupted
-/// update or re-pick.
+/// update, re-pick or first download.
 ///
 /// `.{slug}-update-*` staging folders are removed, and `.{slug}-old-*` backup
 /// folders are compared against the database record's recorded files: a backup
 /// is restored when the active folder no longer matches the recorded revision,
-/// otherwise it is deleted. Nothing is executed; files that fail verification
-/// are left untouched for a later re-download or re-pick.
+/// otherwise it is deleted. Active folders of models still marked not
+/// installed are removed as uncommitted downloads. Nothing is executed; files
+/// that fail verification are left untouched for a later re-download or
+/// re-pick.
 pub fn reconcile_model_generations(
     db: &Database,
     models_dir: &Path,
 ) -> Result<ModelReconciliation> {
     let mut report = ModelReconciliation::default();
-    let Ok(entries) = std::fs::read_dir(models_dir) else {
-        return Ok(report);
+    let entries = match std::fs::read_dir(models_dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(report),
+        Err(err) => {
+            return Err(CoreError::Model(format!(
+                "failed to read models directory `{}`: {err}",
+                models_dir.display()
+            )));
+        }
     };
-    let entries: Vec<(String, PathBuf)> = entries
-        .flatten()
-        .map(|entry| {
-            (
-                entry.file_name().to_string_lossy().to_string(),
-                entry.path(),
-            )
+    let entries: Vec<(String, PathBuf, bool)> = entries
+        .map(|entry| -> Result<(String, PathBuf, bool)> {
+            let entry = entry.map_err(|err| {
+                CoreError::Model(format!(
+                    "failed to read a models directory entry in `{}`: {err}",
+                    models_dir.display()
+                ))
+            })?;
+            let path = entry.path();
+            let metadata = std::fs::symlink_metadata(&path).map_err(|err| {
+                CoreError::Model(format!(
+                    "failed to inspect model folder `{}`: {err}",
+                    path.display()
+                ))
+            })?;
+            let is_dir = metadata.is_dir() && !metadata.file_type().is_symlink();
+            Ok((entry.file_name().to_string_lossy().to_string(), path, is_dir))
         })
-        .collect();
+        .collect::<Result<_>>()?;
 
     for model in db
         .list_models()?
@@ -2398,11 +2421,8 @@ pub fn reconcile_model_generations(
         let update_prefix = format!(".{slug}-update-");
         let old_prefix = format!(".{slug}-old-");
         let mut backups = Vec::new();
-        for (name, path) in &entries {
-            let is_real_dir = std::fs::symlink_metadata(path)
-                .map(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
-                .unwrap_or(false);
-            if !is_real_dir {
+        for (name, path, is_dir) in &entries {
+            if !is_dir {
                 continue;
             }
             if name.starts_with(&update_prefix) {
@@ -2417,10 +2437,27 @@ pub fn reconcile_model_generations(
                 backups.push(path.clone());
             }
         }
-        if backups.is_empty() {
-            continue;
-        }
+        let active_dir = model_install_dir(models_dir, &model.id);
         if !model.installed {
+            match std::fs::symlink_metadata(&active_dir) {
+                Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
+                    std::fs::remove_dir_all(&active_dir).map_err(|err| {
+                        CoreError::Model(format!(
+                            "failed to remove partial model folder `{}`: {err}",
+                            active_dir.display()
+                        ))
+                    })?;
+                    report.partial_removed += 1;
+                }
+                Ok(_) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    return Err(CoreError::Model(format!(
+                        "failed to inspect partial model folder `{}`: {err}",
+                        active_dir.display()
+                    )));
+                }
+            }
             for backup in &backups {
                 std::fs::remove_dir_all(backup).map_err(|err| {
                     CoreError::Model(format!(
@@ -2432,7 +2469,9 @@ pub fn reconcile_model_generations(
             }
             continue;
         }
-        let active_dir = model_install_dir(models_dir, &model.id);
+        if backups.is_empty() {
+            continue;
+        }
         if generation_matches(&model, &active_dir, true) {
             for backup in &backups {
                 std::fs::remove_dir_all(backup).map_err(|err| {
@@ -2534,20 +2573,36 @@ fn sync_file_sha256(path: &Path) -> Result<String> {
 /// Remove hidden staging/backup directories left by an interrupted update or
 /// re-pick for the model folder `slug`.
 fn remove_stale_model_generations(models_dir: &Path, slug: &str) -> Result<()> {
-    let Ok(entries) = std::fs::read_dir(models_dir) else {
-        return Ok(());
+    let entries = match std::fs::read_dir(models_dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => {
+            return Err(CoreError::Model(format!(
+                "failed to read models directory `{}`: {err}",
+                models_dir.display()
+            )));
+        }
     };
     let update_prefix = format!(".{slug}-update-");
     let old_prefix = format!(".{slug}-old-");
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = entry.map_err(|err| {
+            CoreError::Model(format!(
+                "failed to read a models directory entry in `{}`: {err}",
+                models_dir.display()
+            ))
+        })?;
         let name = entry.file_name().to_string_lossy().to_string();
         if !(name.starts_with(&update_prefix) || name.starts_with(&old_prefix)) {
             continue;
         }
         let path = entry.path();
-        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
-            continue;
-        };
+        let metadata = std::fs::symlink_metadata(&path).map_err(|err| {
+            CoreError::Model(format!(
+                "failed to inspect stale model folder `{}`: {err}",
+                path.display()
+            ))
+        })?;
         if metadata.file_type().is_symlink() {
             continue;
         }
@@ -2707,6 +2762,9 @@ pub fn uninstall_catalog_model(
     }
 
     let (target_dir, target_exists) = checked_app_owned_dir(&model, models_dir, "uninstall")?;
+    if model.source_kind == ModelSourceKind::HfDownload {
+        remove_stale_model_generations(models_dir, &model_dir_name(model_id))?;
+    }
 
     let mut freed_bytes = 0u64;
     if target_exists {
@@ -2717,9 +2775,6 @@ pub fn uninstall_catalog_model(
                 target_dir.display()
             ))
         })?;
-    }
-    if model.source_kind == ModelSourceKind::HfDownload {
-        remove_stale_model_generations(models_dir, &model_dir_name(model_id))?;
     }
 
     model.installed = false;
@@ -5893,6 +5948,33 @@ mod tests {
         verify_installed_model(&installed)
             .await
             .expect("restored generation verifies");
+    }
+
+    #[test]
+    fn reconcile_model_generations_removes_partial_uncommitted_download() {
+        let db = Database::open_in_memory().expect("open");
+        let work = TempWorkDir::new("athanscribe-reconcile-partial").expect("temp dir");
+        let models_dir = work.path().join("models");
+        let spec = HfDownloadModelSpec {
+            repo_id: "owner/partial".to_string(),
+            revision: "rev-1".to_string(),
+            name: "Partial".to_string(),
+            backend: ModelBackend::Gguf,
+            files: vec![hf_file("model.gguf", 4, HfFileRole::Main)],
+            extra_args: None,
+            language: None,
+        };
+        let registered = register_hf_download_model(&db, &spec, &models_dir).expect("register");
+        let model_dir = model_install_dir(&models_dir, &registered.id);
+        std::fs::create_dir_all(&model_dir).expect("partial dir");
+        std::fs::write(model_dir.join("model.gguf.part"), b"part").expect("partial file");
+
+        let report = reconcile_model_generations(&db, &models_dir).expect("reconcile");
+        assert_eq!(report.partial_removed, 1);
+        assert!(!model_dir.exists());
+        let stored = db.get_model(&registered.id).expect("row kept");
+        assert!(!stored.installed);
+        assert_eq!(stored.hf_revision.as_deref(), Some("rev-1"));
     }
 
     #[tokio::test]
