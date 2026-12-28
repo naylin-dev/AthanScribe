@@ -137,7 +137,7 @@ pub struct PinnedFile {
 }
 
 /// One file written by [`download_pinned_files`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DownloadedFile {
     /// Relative path as requested in the [`PinnedFile`].
     pub path: String,
@@ -780,6 +780,7 @@ async fn download_pinned_files_labelled(
         let final_path = target_dir.join(&file.path);
 
         let download_result: Result<(PathBuf, String, u64)> = async {
+            check_cancelled(cancel)?;
             let mut response = client.get(&file.url).send().await.map_err(|err| {
                 download_error(label, &file.path, format!("failed: {err}"))
             })?;
@@ -1534,48 +1535,9 @@ mod tests {
     }
 
     async fn serve_files(files: Vec<(String, Vec<u8>)>) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind");
-        let addr = listener.local_addr().expect("addr");
+        let (addr, handle) = serve_files_logged(files).await;
         let handle = tokio::spawn(async move {
-            for _ in 0..files.len() {
-                let (mut socket, _) = match listener.accept().await {
-                    Ok(pair) => pair,
-                    Err(_) => break,
-                };
-                let mut request = vec![0u8; 4096];
-                let read = socket.read(&mut request).await.unwrap_or(0);
-                let request_text = String::from_utf8_lossy(&request[..read]).to_string();
-                let path = request_text
-                    .lines()
-                    .next()
-                    .and_then(|line| line.split_whitespace().nth(1))
-                    .unwrap_or("/")
-                    .to_string();
-                let body = files
-                    .iter()
-                    .find(|(name, _)| {
-                        path == format!("/{name}") || path == format!("/{}", name.trim_start_matches('/'))
-                    })
-                    .map(|(_, bytes)| bytes.clone());
-                let response = match body {
-                    Some(bytes) => {
-                        let header = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n",
-                            bytes.len()
-                        );
-                        let mut response = header.into_bytes();
-                        response.extend_from_slice(&bytes);
-                        response
-                    }
-                    None => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
-                };
-                let _ = socket.write_all(&response).await;
-                let _ = socket.flush().await;
-            }
+            let _ = handle.await;
         });
         (addr, handle)
     }
