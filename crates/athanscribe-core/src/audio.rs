@@ -292,7 +292,11 @@ async fn run_tool(
 ) -> Result<Vec<u8>> {
     check_cancelled(cancel)?;
 
-    let mut command = Command::new(tool);
+    // Resolve the executable through PATH plus well-known install directories
+    // so GUI launches on macOS (which lack shell PATH entries such as
+    // Homebrew's bin dirs) can still run installed tools.
+    let program = find_tool_in(tool, &tool_search_dirs()).unwrap_or_else(|| PathBuf::from(tool));
+    let mut command = Command::new(program);
     command
         .args(args)
         .stdin(Stdio::null())
@@ -352,21 +356,61 @@ impl ToolPreflight {
 /// Platform-specific install guidance for `ffmpeg`/`ffprobe`.
 pub fn install_guidance(os: &str) -> String {
     match os {
-        "macos" => "Install both tools with Homebrew: brew install ffmpeg \
-                    (ffmpeg and ffprobe ship together), then restart AthanScribe."
-            .to_string(),
-        "linux" => "Install both tools with your package manager, for example \
-                    `sudo apt install ffmpeg` (Debian/Ubuntu), `sudo dnf install ffmpeg` \
-                    (Fedora) or `sudo pacman -S ffmpeg` (Arch), then restart AthanScribe."
-            .to_string(),
-        "windows" => "Download a build from https://ffmpeg.org/download.html, extract it, \
-                      and add the folder containing ffmpeg.exe and ffprobe.exe to PATH, \
-                      then restart AthanScribe."
-            .to_string(),
-        _ => "Install ffmpeg and ffprobe with your platform's package manager \
-              (or from https://ffmpeg.org/download.html), then restart AthanScribe."
-            .to_string(),
+        "macos" => concat!(
+            "Install both tools with Homebrew: brew install ffmpeg ",
+            "(ffmpeg and ffprobe ship together). AthanScribe also looks in ",
+            "/opt/homebrew/bin and /usr/local/bin, so no PATH changes are needed; ",
+            "just restart AthanScribe."
+        )
+        .to_string(),
+        "linux" => concat!(
+            "Install both tools with your package manager, for example ",
+            "`sudo apt install ffmpeg` (Debian/Ubuntu), `sudo dnf install ffmpeg` ",
+            "(Fedora) or `sudo pacman -S ffmpeg` (Arch), then restart AthanScribe."
+        )
+        .to_string(),
+        "windows" => concat!(
+            "Download a build from https://ffmpeg.org/download.html, extract it, ",
+            "and add the folder containing ffmpeg.exe and ffprobe.exe to PATH, ",
+            "then restart AthanScribe."
+        )
+        .to_string(),
+        _ => concat!(
+            "Install ffmpeg and ffprobe with your platform's package manager ",
+            "(or from https://ffmpeg.org/download.html), then restart AthanScribe."
+        )
+        .to_string(),
     }
+}
+
+/// Directories that desktop launches on macOS do not inherit in `PATH` but
+/// where Homebrew installs `ffmpeg`/`ffprobe`.
+fn extra_tool_dirs() -> Vec<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        vec![
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/usr/local/bin"),
+        ]
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Vec::new()
+    }
+}
+
+/// Directories searched for the external audio tools: `PATH` entries first,
+/// then [`extra_tool_dirs`].
+pub fn tool_search_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default();
+    for dir in extra_tool_dirs() {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
 }
 
 /// Whether `path` is an executable file.
@@ -433,10 +477,7 @@ pub fn preflight_tools_in(search_dirs: &[PathBuf], os: &str) -> ToolPreflight {
 /// Reports the exact missing executable and platform-specific install
 /// guidance without blocking any part of the app or running the binaries.
 pub fn preflight_tools() -> ToolPreflight {
-    let dirs: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|path| std::env::split_paths(&path).collect())
-        .unwrap_or_default();
-    preflight_tools_in(&dirs, std::env::consts::OS)
+    preflight_tools_in(&tool_search_dirs(), std::env::consts::OS)
 }
 
 /// Probe duration and basic metadata of `input` using `ffprobe`.
@@ -1099,6 +1140,7 @@ mod tests {
         assert!(message.contains("required tool `ffprobe` was not found on PATH"), "{message}");
         assert!(message.contains("required tool `ffmpeg` was not found on PATH"), "{message}");
         assert!(empty.guidance.contains("brew install ffmpeg"), "{}", empty.guidance);
+        assert!(empty.guidance.contains("/opt/homebrew/bin"), "{}", empty.guidance);
 
         // Platform-specific guidance.
         let linux = preflight_tools_in(&[], "linux");
@@ -1126,6 +1168,32 @@ mod tests {
             write_executable(&bin, "ffprobe", false);
             let not_exec = preflight_tools_in(std::slice::from_ref(&bin), "macos");
             assert_eq!(not_exec.missing, vec!["ffprobe"]);
+        }
+
+        // A directory named like the tool does not count either.
+        let dir_named_tool = work.path().join("dir-named-tool");
+        std::fs::create_dir_all(dir_named_tool.join("ffmpeg")).expect("tool-named dir");
+        std::fs::create_dir_all(dir_named_tool.join("ffprobe")).expect("tool-named dir");
+        let dirs_only = preflight_tools_in(std::slice::from_ref(&dir_named_tool), "linux");
+        assert_eq!(dirs_only.missing, vec!["ffprobe", "ffmpeg"]);
+    }
+
+    #[test]
+    fn tool_search_dirs_keep_path_order_and_append_platform_dirs() {
+        let dirs = tool_search_dirs();
+        if let Some(path) = std::env::var_os("PATH") {
+            let path_dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+            assert!(dirs.len() >= path_dirs.len());
+            for (index, dir) in path_dirs.iter().enumerate() {
+                assert_eq!(&dirs[index], dir);
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let extra = extra_tool_dirs();
+            for dir in extra {
+                assert!(dirs.contains(&dir));
+            }
         }
     }
 

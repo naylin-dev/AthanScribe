@@ -2435,6 +2435,10 @@ textarea {
     padding: 0 12px;
   }
 
+  .tool-notice {
+    margin: 8px 12px 0;
+  }
+
   .header-status span {
     display: none;
   }
