@@ -225,7 +225,8 @@ app-owned storage without Python or `huggingface_hub`.
   `whisper-cli` (`brew install whisper.cpp`, or `ATHANSCRIBE_WHISPER_CLI`).
 - **Qwen3-ASR GGUF** (`qwen3_asr` backend) — GGUF files whose architecture is
   `qwen3vl` or `qwen3-asr` (for example Raj-Burmese GGUFs). Select **one main
-  quant** plus **exactly one `mmproj*.gguf` projector**. Defaults prefer
+  quant** plus **exactly one `mmproj*.gguf` projector** (for example
+  `mmproj-f16.gguf` or `Model.mmproj-f16.gguf`). Defaults prefer
   `Q4_K_M` → `Q8_0` → `Q5_K_M` for the main file and `mmproj-f16` →
   `mmproj-Q8_0` for the projector; both remain editable. The downloaded pair
   runs locally through llama.cpp's `llama-server` with no Python (see

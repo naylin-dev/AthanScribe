@@ -611,7 +611,7 @@ fn is_onnx(path: &str) -> bool {
 
 fn is_mmproj(path: &str) -> bool {
     let base = basename(path).to_ascii_lowercase();
-    base.starts_with("mmproj") && base.ends_with(".gguf")
+    base.ends_with(".gguf") && base.contains("mmproj")
 }
 
 fn is_whisper_onnx_export_file(path: &str) -> bool {
@@ -823,7 +823,7 @@ fn preferred_mmproj(files: &[&HfRepoFile]) -> Option<String> {
         if let Some(found) = files.iter().find(|file| {
             basename(&file.path)
                 .to_ascii_lowercase()
-                .starts_with(preferred)
+                .contains(preferred)
         }) {
             return Some(found.path.clone());
         }
@@ -1565,6 +1565,58 @@ mod tests {
             inspection.suggestions.mmproj_file.as_deref(),
             Some("mmproj-Q8_0.gguf")
         );
+    }
+
+    #[tokio::test]
+    async fn inspect_qwen3_repo_recognises_model_prefixed_mmproj_projectors() {
+        let config = FakeHfConfig::new(
+            "mradermacher/Raj-0.6B-v2-GGUF",
+            "rev-raj",
+            vec![
+                ("Raj-0.6B-v2.Q3_K_S.gguf", gguf_header("qwen3vl")),
+                ("Raj-0.6B-v2.Q4_K_M.gguf", gguf_header("qwen3vl")),
+            ],
+        )
+        .tree(vec![
+            ("README.md", 100, None),
+            ("Raj-0.6B-v2.Q3_K_S.gguf", 3000, None),
+            ("Raj-0.6B-v2.Q4_K_M.gguf", 4000, None),
+            ("Raj-0.6B-v2.mmproj-Q8_0.gguf", 500, None),
+            ("Raj-0.6B-v2.mmproj-f16.gguf", 600, None),
+        ]);
+        let server = start_fake_hf(config).await;
+        let inspection =
+            inspect_hf_repo_at("mradermacher/Raj-0.6B-v2-GGUF", &server.base_url(), None)
+                .await
+                .expect("inspect");
+        assert_eq!(inspection.suggestions.backend, Some(ModelBackend::Qwen3Asr));
+        assert_eq!(
+            inspection.suggestions.main_file.as_deref(),
+            Some("Raj-0.6B-v2.Q4_K_M.gguf")
+        );
+        assert_eq!(
+            inspection.suggestions.mmproj_file.as_deref(),
+            Some("Raj-0.6B-v2.mmproj-f16.gguf")
+        );
+        let main = inspection
+            .files
+            .iter()
+            .find(|file| file.path == "Raj-0.6B-v2.Q3_K_S.gguf")
+            .expect("main quant");
+        assert!(main.enabled, "{:?}", main.disabled_reason);
+        assert_eq!(main.role, HfFileRole::Main);
+        for path in [
+            "Raj-0.6B-v2.mmproj-Q8_0.gguf",
+            "Raj-0.6B-v2.mmproj-f16.gguf",
+        ] {
+            let mmproj = inspection
+                .files
+                .iter()
+                .find(|file| file.path == path)
+                .expect("projector");
+            assert!(mmproj.enabled, "{path}");
+            assert_eq!(mmproj.role, HfFileRole::Mmproj);
+        }
     }
 
     #[tokio::test]
