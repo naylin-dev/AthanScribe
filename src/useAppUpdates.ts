@@ -73,42 +73,45 @@ export function useAppUpdates(currentVersion: string | null, notify: UpdateNotif
     }
   }, []);
 
-  const checkForUpdates = useCallback(
-    async (options?: { announce?: boolean }) => {
-      if (checkBusyRef.current || !canCheckForUpdates(stateRef.current)) return;
-      checkBusyRef.current = true;
-      setState((prev) => startCheck(prev));
-      try {
-        const update = await check();
-        if (update) {
-          const release = { version: update.version, notes: update.body ?? null };
-          replaceUpdate(update);
-          installedRef.current = false;
-          setState((prev) => nextCheckState(prev, release));
-          if (options?.announce) {
-            const toast = launchToast(update.version);
-            notify("info", toast.message, toast.title);
-          }
-        } else {
-          replaceUpdate(null);
-          installedRef.current = false;
-          setState((prev) => nextCheckState(prev, null));
-        }
-      } catch (error) {
-        setState((prev) => failUpdate(prev, "check", errorMessage(error)));
-      } finally {
-        checkBusyRef.current = false;
+  const performCheck = useCallback(async () => {
+    if (checkBusyRef.current || !canCheckForUpdates(stateRef.current)) return null;
+    checkBusyRef.current = true;
+    setState((prev) => startCheck(prev));
+    try {
+      const update = await check();
+      if (update) {
+        const release = { version: update.version, notes: update.body ?? null };
+        replaceUpdate(update);
+        installedRef.current = false;
+        setState((prev) => nextCheckState(prev, release));
+        return release;
       }
-    },
-    [notify, replaceUpdate],
-  );
+      replaceUpdate(null);
+      installedRef.current = false;
+      setState((prev) => nextCheckState(prev, null));
+      return null;
+    } catch (error) {
+      setState((prev) => failUpdate(prev, "check", errorMessage(error)));
+      return null;
+    } finally {
+      checkBusyRef.current = false;
+    }
+  }, [replaceUpdate]);
+
+  const checkForUpdates = useCallback(async () => {
+    await performCheck();
+  }, [performCheck]);
 
   const runLaunchCheck = useCallback(async () => {
     if (launchCheckStartedRef.current) return;
     launchCheckStartedRef.current = true;
     if (!shouldRunLaunchCheck(import.meta.env.DEV)) return;
-    await checkForUpdates({ announce: true });
-  }, [checkForUpdates]);
+    const release = await performCheck();
+    if (release) {
+      const toast = launchToast(release.version);
+      notify("info", toast.message, toast.title);
+    }
+  }, [notify, performCheck]);
 
   const downloadUpdate = useCallback(async () => {
     if (downloadBusyRef.current) return;
@@ -200,7 +203,7 @@ export function useAppUpdates(currentVersion: string | null, notify: UpdateNotif
   return {
     state,
     runLaunchCheck,
-    checkForUpdates: checkForUpdates,
+    checkForUpdates,
     downloadUpdate,
     installUpdate,
     retry,
