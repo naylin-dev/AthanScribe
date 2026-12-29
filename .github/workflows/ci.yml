@@ -38,6 +38,8 @@ jobs:
             libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
             patchelf libxdo-dev pkg-config ffmpeg
 
+      # Rust `stable` is always newer than the 1.94 minimum declared in the
+      # Cargo manifests; the updater plugin requires 1.94+.
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy

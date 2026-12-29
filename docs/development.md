@@ -51,15 +51,20 @@ Before opening a pull request, run the local verification commands in
   dependencies, runs `cargo check --workspace`, `cargo test -p athanscribe-core`
   and `npm ci && npm run build`.
 - `.github/workflows/release.yml` — on tag push (`v*`) or manual dispatch:
-  builds Tauri v2 bundles with `tauri-apps/tauri-action` for macOS Apple
+  first verifies the updater signing secrets with a fail-fast preflight job,
+  then builds Tauri v2 bundles with `tauri-apps/tauri-action` for macOS Apple
   Silicon (`.dmg`/app, arm64), Windows (`.msi`/`.exe`) and Linux
-  (`.AppImage`/`.deb`), and attaches them to a **draft** GitHub Release.
-  No Intel macOS build is produced: the pinned `ort-sys` release has no
-  prebuilt `x86_64-apple-darwin` ONNX Runtime binaries.
+  (`.AppImage`/`.deb`). Signed updater artifacts and the `latest.json` index
+  are attached to a **draft** GitHub Release; publishing the draft is what
+  makes the update endpoint live. No Intel macOS build is produced: the
+  pinned `ort-sys` release has no prebuilt `x86_64-apple-darwin` ONNX Runtime
+  binaries. See [Releasing updates](#releasing-updates).
 
 Packaging assumptions and follow-ups:
 
-- **Signing/notarization**: bundles are unsigned by default. Set
+- **Signing/notarization**: bundles are unsigned by default. Updater artifacts
+  are signed separately with the updater keypair (see
+  [Releasing updates](#releasing-updates)). Set
   `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`,
   `APPLE_ID`, `APPLE_PASSWORD` and `APPLE_TEAM_ID` secrets for notarized macOS
   builds, and a Windows code-signing certificate for signed MSI/EXE installers.
@@ -69,3 +74,72 @@ Packaging assumptions and follow-ups:
 - **Python sidecar**: the released app ships the script but not Python or the
   ML packages; local model inference requires the user's environment described
   in [Local inference](inference.md).
+
+## Releasing updates
+
+AthanScribe updates itself with Tauri's updater plugin. Installed apps fetch
+`https://github.com/naylin-dev/AthanScribe/releases/latest/download/latest.json`
+and verify every downloaded artifact against the minisign public key committed
+in `src-tauri/tauri.conf.json`.
+
+### Signing secrets and backups
+
+The updater keypair is stored outside the repository:
+
+- Private key: `~/.tauri/athanscribe-updater.key` (passphrase-protected; never
+  commit it).
+- Public key: the matching public key block is committed as `plugins.updater.pubkey`
+  in `src-tauri/tauri.conf.json`.
+- Passphrase: chosen when running
+  `npm run tauri signer generate -- -w ~/.tauri/athanscribe-updater.key`.
+
+Add two repository secrets in **Settings → Secrets and variables → Actions**:
+
+- `TAURI_SIGNING_PRIVATE_KEY` — the full contents of
+  `~/.tauri/athanscribe-updater.key`.
+- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` — that key's passphrase.
+
+The release workflow fails before building when either secret is missing.
+Back up both the private key file and its passphrase somewhere safe (password
+manager plus an offline copy): if either is lost, you can no longer publish
+updates to already-installed copies. Rotating to a new keypair requires the old
+key to sign the release that introduces the new public key.
+
+### Cutting a release
+
+1. Bump the version everywhere it is recorded: `package.json`,
+   `package-lock.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`,
+   `crates/athanscribe-core/Cargo.toml`, `crates/athanscribe-cli/Cargo.toml`,
+   the `version()` constant and its test in `crates/athanscribe-core/src/lib.rs`,
+   `Cargo.lock`, the release badge and download paragraph in `README.md`, and
+   the manual-dispatch default tag in `.github/workflows/release.yml`.
+2. Commit the bump, then push a tag (`git tag vX.Y.Z && git push origin vX.Y.Z`)
+   or run the Release workflow manually with the tag.
+3. Wait for the macOS arm64, Windows and Linux builds. They attach the signed
+   updater artifacts (`.app.tar.gz`, `.AppImage`, NSIS `setup.exe`, each with a
+   `.sig`) and a `latest.json` index to a **draft** GitHub Release. The workflow
+   never publishes the release itself.
+4. Review the draft's assets and release notes, then publish the draft. Only
+   after publishing does `releases/latest/download/latest.json` resolve, which
+   is when users start receiving the update.
+5. Keep release notes plain text friendly: the update panel shows them as
+   pre-wrapped plain text, so short paragraphs and `-` bullets work best. Avoid
+   Markdown tables, images, badges and raw HTML.
+
+### Platform behavior and caveats
+
+- **First updater-enabled release:** 0.1.1 and earlier have no updater in them,
+  so existing users must install the first updater-enabled release (for example
+  0.1.2) manually once. Every release after that updates itself.
+- **Windows:** `latest.json` prefers the NSIS `setup.exe`
+  (`updaterJsonPreferNsis`), which installs passively with
+  `installMode: "passive"`; the MSI stays available for manual installs. The
+  installer is not code-signed yet, so SmartScreen may warn.
+- **macOS:** bundles are unsigned. In-place replacement works for an app
+  installed in `/Applications`; launching from `Downloads` or a mounted `.dmg`
+  (read-only or quarantined locations) can hit Gatekeeper or permission errors.
+  Local end-to-end testing should copy the app into `/Applications` and run it
+  from there. Intel macOS builds are not produced.
+- **Linux:** in-app updates assume a standard direct AppImage launch. Extracted
+  builds and third-party wrappers are not covered, and `.deb` users keep
+  updating through their package manager.

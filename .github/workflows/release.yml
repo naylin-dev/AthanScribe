@@ -15,8 +15,32 @@ permissions:
   contents: write
 
 jobs:
+  check-signing-secrets:
+    name: Check updater signing secrets
+    runs-on: ubuntu-24.04
+    steps:
+      # Updater artifacts are signed with a passphrase-protected keypair. Fail
+      # before building anything when the secrets are missing so a release is
+      # never published without a working in-app update path.
+      - name: Verify updater signing secrets are configured
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          missing=0
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::Missing repository secret TAURI_SIGNING_PRIVATE_KEY. Add the updater private key in Settings -> Secrets and variables -> Actions. See docs/development.md (Releasing updates)."
+            missing=1
+          fi
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ]; then
+            echo "::error::Missing repository secret TAURI_SIGNING_PRIVATE_KEY_PASSWORD. Add the passphrase for the updater private key. See docs/development.md (Releasing updates)."
+            missing=1
+          fi
+          exit "$missing"
+
   build-and-release:
     name: Build ${{ matrix.name }}
+    needs: check-signing-secrets
     strategy:
       fail-fast: false
       matrix:
@@ -60,6 +84,8 @@ jobs:
           node-version: 22
           cache: npm
 
+      # Rust `stable` is always newer than the 1.94 minimum declared in the
+      # Cargo manifests; the updater plugin requires 1.94+.
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.rust-targets }}
@@ -71,21 +97,30 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      # Bundles are unsigned by default.
+      # Updater artifacts are signed with the updater keypair
+      # (TAURI_SIGNING_PRIVATE_KEY / TAURI_SIGNING_PRIVATE_KEY_PASSWORD) and
+      # published as a draft with a latest.json index; publishing the draft
+      # makes the update endpoint live.
+      # OS code signing is optional and separate:
       # macOS signing/notarization secrets (optional): APPLE_CERTIFICATE,
       # APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY, APPLE_ID,
       # APPLE_PASSWORD, APPLE_TEAM_ID.
-      # Windows code signing (optional): WINDOWS_CERTIFICATE* /
-      # TAURI_SIGNING_PRIVATE_KEY* depending on the chosen signing setup.
+      # Windows code signing (optional): WINDOWS_CERTIFICATE*.
       # Note: ffmpeg/ffprobe are NOT bundled; end users must install them.
       - name: Build and attach bundles to a draft GitHub Release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
           releaseName: AthanScribe ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
           releaseBody: "Desktop bundles built by the Release workflow. ffmpeg/ffprobe are not bundled; see README for runtime requirements and signing notes."
           releaseDraft: true
           prerelease: false
+          includeUpdaterJson: true
+          # Passive installs on Windows use the NSIS setup.exe; the MSI stays
+          # available for manual installs.
+          updaterJsonPreferNsis: true
           args: ${{ matrix.args }}
