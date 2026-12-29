@@ -2764,7 +2764,7 @@ textarea {
   font-size: 13px;
   line-height: 20px;
   color: var(--on-surface);
-  white-space: pre-line;
+  white-space: pre-wrap;
 }
 
 .update-progress {
