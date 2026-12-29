@@ -14,6 +14,27 @@ export type UpdatePhase =
 
 export type UpdateErrorOperation = "check" | "download" | "install";
 
+const ERROR_COPY: Record<
+  UpdateErrorOperation,
+  { title: string; failure: (target: string) => string }
+> = {
+  check: {
+    title: "Update check failed",
+    failure: () =>
+      "Could not check for updates. Try again or download the release manually from the release page.",
+  },
+  download: {
+    title: "Update download failed",
+    failure: (target) =>
+      `Could not download ${target}. Try again or download the release manually from the release page.`,
+  },
+  install: {
+    title: "Update install failed",
+    failure: (target) =>
+      `Could not install ${target}. Try again or download the release manually from the release page.`,
+  },
+};
+
 export type PostInstallStep = "relaunch" | "expect-exit";
 
 export interface UpdateState {
@@ -120,51 +141,50 @@ export function startCheck(state: UpdateState): UpdateState {
   return { ...state, phase: "checking", error: null, errorOperation: null };
 }
 
+/** Reset download progress and error fields carried between update phases. */
+function clearTransient(state: UpdateState): UpdateState {
+  return { ...state, downloadedBytes: 0, totalBytes: null, error: null, errorOperation: null };
+}
+
 /** Apply a finished check: a release is available, or the app is current. */
 export function nextCheckState(state: UpdateState, release: UpdateRelease | null): UpdateState {
   if (!release) {
     return {
-      ...state,
+      ...clearTransient(state),
       phase: "up_to_date",
       availableVersion: null,
       notes: null,
-      downloadedBytes: 0,
-      totalBytes: null,
-      error: null,
-      errorOperation: null,
     };
   }
   return {
-    ...state,
+    ...clearTransient(state),
     phase: "available",
     availableVersion: release.version,
     notes: release.notes,
-    downloadedBytes: 0,
-    totalBytes: null,
-    error: null,
-    errorOperation: null,
   };
+}
+
+/** Whether an operation can start from its ready phase or a retry of that operation. */
+function canStartOperation(
+  state: UpdateState,
+  operation: UpdateErrorOperation,
+  readyPhase: UpdatePhase,
+): boolean {
+  return (
+    state.phase === readyPhase ||
+    (state.phase === "error" && state.errorOperation === operation)
+  );
 }
 
 /** Whether a download can start: an available update or a failed download retry. */
 export function canStartDownload(state: UpdateState): boolean {
-  return (
-    state.phase === "available" ||
-    (state.phase === "error" && state.errorOperation === "download")
-  );
+  return canStartOperation(state, "download", "available");
 }
 
 /** Begin downloading from an available update or a failed download. */
 export function startDownload(state: UpdateState): UpdateState {
   if (!canStartDownload(state)) return state;
-  return {
-    ...state,
-    phase: "downloading",
-    downloadedBytes: 0,
-    totalBytes: null,
-    error: null,
-    errorOperation: null,
-  };
+  return { ...clearTransient(state), phase: "downloading" };
 }
 
 /** Apply one chunk event from the updater download stream. */
@@ -208,10 +228,7 @@ export function failUpdate(
 
 /** Whether an install can start: a downloaded update or a failed install retry. */
 export function canStartInstall(state: UpdateState): boolean {
-  return (
-    state.phase === "downloaded" ||
-    (state.phase === "error" && state.errorOperation === "install")
-  );
+  return canStartOperation(state, "install", "downloaded");
 }
 
 /** Begin installing from a downloaded update or a failed install. */
@@ -314,29 +331,11 @@ export function statusCopy(state: UpdateState): { title: string; detail: string 
     }
     case "error": {
       const target = formatVersion(state.availableVersion) || "the update";
-      switch (state.errorOperation) {
-        case "download":
-          return {
-            title: "Update download failed",
-            detail:
-              state.error ??
-              `Could not download ${target}. Try again or download the release manually from the release page.`,
-          };
-        case "install":
-          return {
-            title: "Update install failed",
-            detail:
-              state.error ??
-              `Could not install ${target}. Try again or download the release manually from the release page.`,
-          };
-        default:
-          return {
-            title: "Update check failed",
-            detail:
-              state.error ??
-              "Could not check for updates. Try again or download the release manually from the release page.",
-          };
-      }
+      const failure = ERROR_COPY[state.errorOperation ?? "check"] ?? ERROR_COPY.check;
+      return {
+        title: failure.title,
+        detail: state.error ?? failure.failure(target),
+      };
     }
     case "idle":
     default:
