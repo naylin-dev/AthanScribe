@@ -32,9 +32,15 @@ and exports Myanmar transcripts without an account.
   is available as a display and export toggle, and segments can be edited with
   speaker labels.
 - **Export** to SRT, TXT, JSON and DOCX.
+- **In-app updates** — signed updates download, install and restart from inside
+  the app after an automatic check at launch or a manual **Check now** from the
+  header version pill; a release-page link opens GitHub in your browser as a
+  manual fallback.
 - **On-device data** — recordings are processed locally with `ffmpeg`/`ffprobe`
-  and transcripts and job history live in a local SQLite database. The app
-  only reaches the network for model catalog and Hugging Face downloads.
+  and transcripts and job history live in a local SQLite database; audio is
+  never uploaded and there is no telemetry. Network access is limited to model
+  catalog and Hugging Face downloads, update checks against the GitHub Releases
+  manifest, and the external release-page link.
 - **Two themes** — dark **Inkwell Studio** and light **Warm Ivory**, switchable
   from the header.
 
