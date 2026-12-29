@@ -358,6 +358,9 @@ code {
 }
 
 .version-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 12px;
   line-height: 16px;
   font-weight: 400;
@@ -367,6 +370,27 @@ code {
   border-radius: var(--radius);
   padding: 1px 8px;
   white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--state-change),
+    border-color var(--state-change);
+}
+
+.version-pill:hover {
+  background: var(--surface-container-highest);
+}
+
+.version-pill:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.version-pill-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-full);
+  background: var(--secondary);
+  flex-shrink: 0;
 }
 
 .nav-pills {
@@ -2661,4 +2685,131 @@ textarea {
   flex-basis: 100%;
   font-size: 12px;
   color: var(--on-surface-variant);
+}
+
+/* ---------- Software update panel ---------- */
+
+.update-modal {
+  width: min(500px, 100%);
+}
+
+.update-current-version {
+  color: var(--bronze);
+}
+
+.update-body {
+  gap: 16px;
+}
+
+.update-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.update-status-icon {
+  display: inline-flex;
+  margin-top: 2px;
+  flex-shrink: 0;
+  color: var(--secondary);
+}
+
+.update-status-idle .update-status-icon {
+  color: var(--on-surface-variant);
+}
+
+.update-status-up_to_date .update-status-icon {
+  color: var(--success);
+}
+
+.update-status-error .update-status-icon {
+  color: var(--error);
+}
+
+.update-status-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.update-status-title {
+  font-family: var(--font-headline);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
+  color: var(--on-surface);
+}
+
+.update-status-detail {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--on-surface-variant);
+  text-wrap: pretty;
+}
+
+.update-notes-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.update-notes {
+  max-height: 176px;
+  overflow-y: auto;
+  border-radius: var(--radius);
+  border: 1px solid var(--outline-variant);
+  background: var(--surface-container);
+  padding: 12px;
+  font-family: var(--font-body);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--on-surface);
+  white-space: pre-line;
+}
+
+.update-foot {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  background: var(--surface-container);
+}
+
+.update-foot-links {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.update-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-family: var(--font-body);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  letter-spacing: 0.3px;
+  color: var(--on-surface-variant);
+  cursor: pointer;
+  transition: color var(--state-change);
+}
+
+.update-link:hover:not(:disabled) {
+  color: var(--on-surface);
+}
+
+.update-link:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.update-foot-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
 }

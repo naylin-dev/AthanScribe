@@ -5,7 +5,7 @@
 [![CI](https://github.com/naylin-dev/AthanScribe/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/naylin-dev/AthanScribe/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/badge/release-v0.1.1-blue?style=flat-square)](https://github.com/naylin-dev/AthanScribe/releases/tag/v0.1.1)
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue?style=flat-square)](LICENSE)
-[![Rust 1.92+](https://img.shields.io/badge/rust-1.92%2B-orange?style=flat-square)](docs/development.md)
+[![Rust 1.94+](https://img.shields.io/badge/rust-1.94%2B-orange?style=flat-square)](docs/development.md)
 [![Node 20+](https://img.shields.io/badge/node-20%2B-5FA04E?style=flat-square)](docs/development.md)
 [![Tauri 2](https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square)](docs/development.md)
 ![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey?style=flat-square)
@@ -58,7 +58,7 @@ macOS `.dmg` (Apple Silicon), Windows `.msi`/`.exe`, and Linux
 
 ### Build from source
 
-Requires Rust 1.92+, Node 20+ (22 recommended), Tauri v2 OS dependencies, and
+Requires Rust 1.94+, Node 20+ (22 recommended), Tauri v2 OS dependencies, and
 `ffmpeg`/`ffprobe` on `PATH`.
 
 ```sh

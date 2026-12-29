@@ -6,7 +6,7 @@ the codebase and model catalog healthy.
 
 ## Prerequisites
 
-- **Rust** 1.92 or newer (edition 2024 plus the `ort` ONNX Runtime wrapper's MSRV) and Cargo
+- **Rust** 1.94 or newer (edition 2024 plus the `ort` ONNX Runtime wrapper and updater plugin's MSRV) and Cargo
 - **Node.js 20+** (22 recommended) and npm
 - **ffmpeg / ffprobe** on `PATH` — used by `athanscribe-core` for audio probing
   and transcoding to 16 kHz mono PCM WAV (`brew install ffmpeg`, your Linux

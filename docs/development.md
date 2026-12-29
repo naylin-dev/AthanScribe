@@ -18,8 +18,8 @@ changes healthy and the model catalog trustworthy, see
 
 ## Requirements
 
-- Rust 1.92+ (edition 2024; the native ONNX Runtime wrapper requires 1.92) and
-  Cargo
+- Rust 1.94+ (edition 2024; the native ONNX Runtime wrapper requires 1.92 and
+  the updater plugin requires 1.94) and Cargo
 - Node 20+ (22 recommended) and npm
 - Tauri v2 OS dependencies:
   - macOS: Xcode Command Line Tools
