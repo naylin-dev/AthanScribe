@@ -13,6 +13,7 @@ import {
   nextDownloadState,
   postInstallStep,
   releasePageUrl,
+  retryOperation,
   startCheck,
   startDownload,
   startInstall,
@@ -32,7 +33,7 @@ export interface AppUpdates {
 }
 
 function currentPlatform(): string {
-  return typeof navigator === "undefined" ? "" : navigator.userAgent || navigator.platform || "";
+  return typeof navigator === "undefined" ? "" : navigator.userAgent;
 }
 
 /**
@@ -160,13 +161,12 @@ export function useAppUpdates(currentVersion: string | null, notify: UpdateNotif
   }, []);
 
   const retry = useCallback(async () => {
-    const current = stateRef.current;
-    if (current.phase !== "error") return;
-    if (current.errorOperation === "download") {
+    const operation = retryOperation(stateRef.current);
+    if (operation === "download") {
       await downloadUpdate();
-    } else if (current.errorOperation === "install") {
+    } else if (operation === "install") {
       await installUpdate();
-    } else {
+    } else if (operation === "check") {
       await checkForUpdates();
     }
   }, [checkForUpdates, downloadUpdate, installUpdate]);

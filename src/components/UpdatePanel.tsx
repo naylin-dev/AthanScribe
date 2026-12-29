@@ -32,6 +32,18 @@ const PHASE_ICON: Record<UpdatePhase, IconName> = {
   error: "xCircle",
 };
 
+function CloseButton({ primary = false, onClose }: { primary?: boolean; onClose: () => void }) {
+  return (
+    <button
+      type="button"
+      className={`btn ${primary ? "btn-primary" : "btn-secondary"}`}
+      onClick={onClose}
+    >
+      Close
+    </button>
+  );
+}
+
 export default function UpdatePanel({
   state,
   installBlockedReason,
@@ -47,7 +59,7 @@ export default function UpdatePanel({
   const installing = state.phase === "installing";
   const canCheck = canCheckForUpdates(state);
   const currentVersion = formatVersion(state.currentVersion) || "unknown";
-  const installBlocked = state.phase === "downloaded" && installBlockedReason !== null;
+  const installBlocked = installBlockedReason !== null;
   const detail = installBlocked ? "Install is paused until active work finishes." : copy.detail;
   const percent = downloadPercent(state.downloadedBytes, state.totalBytes);
   const downloadedText = state.downloadedBytes > 0 ? formatBytes(state.downloadedBytes) : "0 B";
@@ -166,9 +178,7 @@ export default function UpdatePanel({
           <div className="update-foot-actions">
             {state.phase === "idle" || state.phase === "checking" ? (
               <>
-                <button type="button" className="btn btn-secondary" onClick={onClose}>
-                  Close
-                </button>
+                <CloseButton onClose={onClose} />
                 <button
                   type="button"
                   className="btn btn-primary"
@@ -184,14 +194,10 @@ export default function UpdatePanel({
                 </button>
               </>
             ) : state.phase === "up_to_date" ? (
-              <button type="button" className="btn btn-primary" onClick={onClose}>
-                Close
-              </button>
+              <CloseButton primary onClose={onClose} />
             ) : state.phase === "available" ? (
               <>
-                <button type="button" className="btn btn-secondary" onClick={onClose}>
-                  Close
-                </button>
+                <CloseButton onClose={onClose} />
                 <button type="button" className="btn btn-primary" onClick={onDownload}>
                   <Icon name="download" size={15} />
                   Download
@@ -199,9 +205,7 @@ export default function UpdatePanel({
               </>
             ) : state.phase === "downloaded" ? (
               <>
-                <button type="button" className="btn btn-secondary" onClick={onClose}>
-                  Close
-                </button>
+                <CloseButton onClose={onClose} />
                 <span
                   className="update-install-wrap"
                   title={installBlockedReason ?? undefined}
@@ -221,18 +225,14 @@ export default function UpdatePanel({
               </>
             ) : state.phase === "error" ? (
               <>
-                <button type="button" className="btn btn-secondary" onClick={onClose}>
-                  Close
-                </button>
+                <CloseButton onClose={onClose} />
                 <button type="button" className="btn btn-primary" onClick={onRetry}>
                   <Icon name="refresh" size={15} />
                   Retry
                 </button>
               </>
             ) : (
-              <button type="button" className="btn btn-secondary" onClick={onClose}>
-                Close
-              </button>
+              <CloseButton onClose={onClose} />
             )}
           </div>
         </div>

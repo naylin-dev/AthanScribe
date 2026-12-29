@@ -20,6 +20,7 @@ const {
   postInstallStep,
   releaseNotesText,
   releasePageUrl,
+  retryOperation,
   shouldRunLaunchCheck,
   startCheck,
   startDownload,
@@ -345,6 +346,25 @@ test("failure states keep the target version and record the failed operation", (
   assert.equal(failedInstall.phase, "error");
   assert.equal(failedInstall.errorOperation, "install");
   assert.equal(failedInstall.downloadedBytes, 1200);
+});
+
+test("retry targets the operation that failed", () => {
+  assert.equal(
+    retryOperation({ ...baseState, phase: "error", errorOperation: "download" }),
+    "download",
+  );
+  assert.equal(
+    retryOperation({ ...baseState, phase: "error", errorOperation: "install" }),
+    "install",
+  );
+  assert.equal(
+    retryOperation({ ...baseState, phase: "error", errorOperation: "check" }),
+    "check",
+  );
+  assert.equal(retryOperation({ ...baseState, phase: "error", errorOperation: null }), "check");
+  assert.equal(retryOperation(baseState), null);
+  assert.equal(retryOperation(downloadedState), null);
+  assert.equal(retryOperation({ ...baseState, phase: "downloading" }), null);
 });
 
 test("install transitions only start from a downloaded or failed-install state", () => {

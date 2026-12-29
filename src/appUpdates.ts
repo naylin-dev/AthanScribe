@@ -181,6 +181,12 @@ export function startInstall(state: UpdateState): UpdateState {
   return { ...state, phase: "installing", error: null, errorOperation: null };
 }
 
+/** Which operation a Retry action should repeat, or null when not in error. */
+export function retryOperation(state: UpdateState): UpdateErrorOperation | null {
+  if (state.phase !== "error") return null;
+  return state.errorOperation ?? "check";
+}
+
 /** Download completion percentage, or null while the total size is unknown. */
 export function downloadPercent(
   downloadedBytes: number,

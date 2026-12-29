@@ -602,6 +602,8 @@ export default function App() {
     transcriptionRunning: running,
     modelDownloadActive,
   });
+  const installBlockedReason =
+    appUpdates.state.phase === "downloaded" ? installCheck.reason : null;
 
   return (
     <div className="app-shell">
@@ -798,7 +800,7 @@ export default function App() {
       {updatesOpen && (
         <UpdatePanel
           state={appUpdates.state}
-          installBlockedReason={installCheck.reason}
+          installBlockedReason={installBlockedReason}
           onClose={() => setUpdatesOpen(false)}
           onCheck={() => void appUpdates.checkForUpdates()}
           onDownload={() => void appUpdates.downloadUpdate()}
