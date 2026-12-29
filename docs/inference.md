@@ -130,9 +130,10 @@ running sidecar or `llama-server` child promptly; a native ONNX inference
 call is blocking, so cancellation takes effect once the current chunk's
 inference returns.
 
-`LocalModelRunner` is a placeholder for future work. The desktop app selects
-`OnnxCtcTranscriber` or `Qwen3AsrTranscriber` directly for local inference in
-[`build_transcriber`](../src-tauri/src/commands.rs).
+`LocalModelRunner` in `asr/runners.rs` is a documented stub kept for future
+in-process work; the active native paths are `OnnxCtcTranscriber` and
+`Qwen3AsrTranscriber`. The desktop app selects them directly for local
+inference in [`build_transcriber`](../src-tauri/src/commands.rs).
 
 ## Bring-your-own (custom) models
 

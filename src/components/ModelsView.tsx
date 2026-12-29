@@ -492,10 +492,10 @@ export default function ModelsView({
           <div>
             <h3>License &amp; catalog notice</h3>
             <p>
-              Weights marked <strong>CC BY-NC 4.0</strong> (OmniASR GGUF, SeamlessM4T v2) are
-              non-commercial only. Apache-2.0 entries include Freococo and Whisper fine-tunes.
-              Placeholder entries note unverified URLs/sizes — re-check upstream licenses before
-              commercial use.
+              The curated catalog only lists entries verified against upstream releases — both
+              Freococo entries are Apache-2.0. Weights you add or download yourself may carry
+              non-commercial licenses such as <strong>CC BY-NC 4.0</strong> (for example SeamlessM4T
+              v2); re-check upstream licenses before commercial use.
             </p>
           </div>
         </div>
@@ -552,9 +552,6 @@ export default function ModelsView({
                 : null;
             const license = model.license ?? "unknown";
             const nonCommercial = license.includes("NC");
-            const placeholder =
-              (model.description ?? "").toLowerCase().includes("placeholder") &&
-              model.source_kind === "catalog";
 
             return (
               <li key={model.id} className={`model-card ${isDownloading ? "is-downloading" : ""}`}>
@@ -583,7 +580,6 @@ export default function ModelsView({
                     {nonCommercial ? " · Non-commercial" : ""}
                   </span>
                   <span className="chip mono">{formatBytes(model.size_bytes)}</span>
-                  {placeholder && <span className="chip">Placeholder URL/size</span>}
                   {isHfDownload && badge.visible && (
                     <span className="chip chip-teal">{badge.label}</span>
                   )}

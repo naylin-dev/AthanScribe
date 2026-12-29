@@ -94,6 +94,22 @@ choice is saved locally under the `athanscribe.theme` `localStorage` key; until
 you choose, the app follows the operating system's `prefers-color-scheme`
 setting and updates live when it changes.
 
+## Release and runtime caveats
+
+- **Downgrading**: older builds (including early pre-`0.1.0` builds) cannot
+  decode `hf_download` or `qwen3_asr` model rows and fail to load their model
+  list. Back up `athanscribe.db` before upgrading, and remove those models in
+  the newer app before downgrading — see [Database compatibility and
+  downgrading](docs/models.md#database-compatibility-and-downgrading).
+- **`LocalModelRunner` is a documented stub** in `asr/runners.rs`; the active
+  native paths are `OnnxCtcTranscriber` (ONNX CTC in-process via `ort`) and
+  `Qwen3AsrTranscriber` (Qwen3-ASR GGUF via `llama-server`) — see [Local
+  inference](docs/inference.md).
+- **Runtime dependencies are not bundled**: `ffmpeg`/`ffprobe`, Python and the
+  ML packages must be installed separately; the release workflow builds
+  unsigned bundles into **draft** GitHub Releases by default — see
+  [Development](docs/development.md#github-actions).
+
 ## Documentation
 
 | Document | Contents |
@@ -101,6 +117,7 @@ setting and updates live when it changes.
 | [docs/inference.md](docs/inference.md) | Engines, runtime requirements, sidecar protocols, custom models, tool hints, extra arguments |
 | [docs/models.md](docs/models.md) | Hugging Face repository browser, supported repository shapes, updates and removal, database compatibility, model catalog and licenses |
 | [docs/development.md](docs/development.md) | Repository layout, OS requirements, development commands, GitHub Actions and packaging notes |
+| [docs/smoke-test-v0.1.1.md](docs/smoke-test-v0.1.1.md) | Manual real-weight smoke-test checklist for the v0.1.1 batch |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Engineering rules, model catalog rules, local verification and bug reporting |
 | [Bug report template](.github/ISSUE_TEMPLATE/bug_report.md) | Information to include when filing an issue |
 
@@ -115,7 +132,7 @@ AGPL's network-use clause requires modified versions and network-hosted forks
 same license.
 
 Downloaded ASR model weights are **not** covered by the AGPL: they remain
-governed separately by their own upstream licenses (for example `CC BY-NC 4.0`
-for the OmniASR GGUF and SeamlessM4T v2 tiers, and `Apache-2.0` for the Whisper
-fine-tune). Review those terms before use, redistribution or commercial
-deployment.
+governed separately by their own upstream licenses (the curated Freococo
+entries are `Apache-2.0`; models you add or download can carry other terms,
+such as `CC BY-NC 4.0`). Review those terms before use, redistribution or
+commercial deployment.

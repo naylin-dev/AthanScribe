@@ -74,8 +74,9 @@ catalog trustworthy:
 - Evaluate Burmese accuracy with **CER** (character error rate) on a
   representative Burmese test set before recommending a model, and note the
   tier (fast / balanced / high accuracy) honestly.
-- Mark placeholder URLs or sizes clearly in the docs and in the model
-  description.
+- Do not add unverified placeholder URLs or sizes to the active catalog; keep
+  an entry out until its upstream release, file list, size and checksum are
+  verified (test fixtures may use clearly labelled placeholders).
 
 ## Reporting bugs
 

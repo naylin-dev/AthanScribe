@@ -92,30 +92,31 @@ model replacements: stale `.hf-…-update-*` staging folders are removed and a
 `.hf-…-old-*` backup is restored when the active folder no longer matches the
 database record. This version's model list skips rows with unsupported future
 `source_kind`/`backend` values with a warning instead of failing the whole
-list. Older builds that predate `hf_download` and `qwen3_asr` cannot decode
-those enum values and fail to load their entire model list, so before
-downgrading to such a build either restore a pre-upgrade database snapshot or
+list. Older builds (including early pre-`0.1.0` builds) that predate
+`hf_download` and `qwen3_asr` cannot decode those enum values and fail to load
+their entire model list. Before downgrading to such a build, back up
+`athanscribe.db`, then either restore a pre-upgrade database snapshot or
 remove every incompatible registration in the newer app — all downloaded
-Hugging Face models and any local `qwen3_asr` models. Uninstalling model files
-or merely backing up the current database does not make it readable by the
-older build; a backup of the current database is only a recovery precaution.
+Hugging Face (`hf_download`) models and any local `qwen3_asr` models.
+Uninstalling model files or merely backing up the current database does not
+make it readable by the older build; a backup of `athanscribe.db` is a
+recovery precaution, not a downgrade fix.
 
 ## Model catalog & licenses
 
-The catalog in `crates/athanscribe-core/src/models_manager.rs` lists five
-curated entries. Two are **verified** against upstream releases (exact file
-sizes and SHA-256); the other three are **placeholders** — their URLs, sizes and
-file names should be verified against upstream before relying on them (pull
-requests welcome). Checksums are `None` where upstream publishes none, but
-every install computes and stores the actual SHA-256.
+The catalog in `crates/athanscribe-core/src/models_manager.rs` lists two
+**verified** entries checked against upstream releases (exact file sizes and
+SHA-256). Unverified placeholder tiers (OmniASR GGUF, Whisper Small ONNX and
+SeamlessM4T v2) are not in the active catalog as of the v0.1.1 batch, so no
+dead download links are shown; add a real Hugging Face repository through the
+browser or register local weights to use those backends. Checksums are `None`
+where upstream publishes none, but every install computes and stores the
+actual SHA-256.
 
 | Model id | Tier / notes | Backend | License |
 | --- | --- | --- | --- |
 | `thura2/freococo-myanmar-asr-onnx` | Verified: `freococo.onnx` (78,115,082 B, sha256 `07f445eb…a3c`) + `vocab.json` (60,989 B, sha256 `5154e188…e8e`); greedy CTC syllable output; clips < 0.5 s return empty | ONNX + `--vocab` | Apache-2.0 |
 | `freococo/myanmar_asr` | Verified multi-file PyTorch reference (weights, configs, vocab, `transcribe.py`/`model.py`); no upstream single-file sha256 | custom sidecar | Apache-2.0 |
-| `omniasr-burmese-gguf` | Fast (placeholder URL/size) | GGUF (whisper.cpp) | CC BY-NC 4.0 (non-commercial) |
-| `whisper-small-myanmar-onnx` | Balanced (placeholder URL/size) | ONNX | Apache-2.0 |
-| `seamless-m4t-v2-large` | High accuracy research (placeholder URL/size) | Seamless sidecar | CC BY-NC 4.0 (non-commercial) |
 
 `freococo/myanmar_asr` ships no single-file checksum upstream, so its file
 `sha256` values are `None` (not fabricated); the installer still hashes what

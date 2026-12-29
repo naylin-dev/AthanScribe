@@ -3,20 +3,18 @@
 //!
 //! # Catalog hygiene
 //!
-//! - Entries whose sizes, URLs or checksums are unverified placeholders say so
-//!   in their description and use `sha256: None` where upstream publishes none.
-//! - Verified entries list every file with exact size and SHA-256:
-//!   `thura2/freococo-myanmar-asr-onnx` (`freococo.onnx` 78,115,082 bytes,
-//!   sha256 `07f445eb…a3c`; `vocab.json` 60,989 bytes, sha256 `5154e188…e8e`).
+//! - Only entries verified against an upstream release are listed in the
+//!   active catalog; unverified placeholder tiers are not shipped and never
+//!   produce dead download links.
+//! - `thura2/freococo-myanmar-asr-onnx` lists every file with exact size and
+//!   SHA-256 (`freococo.onnx` 78,115,082 bytes, sha256 `07f445eb…a3c`;
+//!   `vocab.json` 60,989 bytes, sha256 `5154e188…e8e`).
 //! - `freococo/myanmar_asr` is a multi-file PyTorch reference entry; upstream
 //!   publishes no single-file checksum, so per-file `sha256` values are `None`
 //!   (never fabricated). Installs still compute and store the actual digest.
 //!
 //! # License notes
 //!
-//! - `omniasr-burmese-gguf`: CC BY-NC 4.0 (non-commercial only, placeholder)
-//! - `whisper-small-myanmar-onnx`: Apache-2.0 (placeholder)
-//! - `seamless-m4t-v2-large`: CC BY-NC 4.0 (non-commercial only, placeholder)
 //! - `thura2/freococo-myanmar-asr-onnx`: Apache-2.0 (verified)
 //! - `freococo/myanmar_asr`: Apache-2.0 (verified)
 //!
@@ -83,7 +81,7 @@ pub struct ModelCatalogEntry {
     pub size_bytes: u64,
     /// Verified SHA-256 of the primary weights file, when upstream publishes it.
     pub sha256: Option<String>,
-    /// Upstream repository/page URL (also where placeholder files will live).
+    /// Upstream repository/page URL for the entry.
     pub download_url: String,
     /// File name of the primary weights file.
     pub filename: String,
@@ -250,69 +248,6 @@ pub struct HfModelUpdateOutcome {
 
 static CATALOG: LazyLock<Vec<ModelCatalogEntry>> = LazyLock::new(|| {
     vec![
-        ModelCatalogEntry {
-            model_id: "omniasr-burmese-gguf".to_string(),
-            display_name: "OmniASR Burmese (GGUF Q4, fast tier)".to_string(),
-            backend: ModelBackend::Gguf,
-            license: "CC BY-NC 4.0".to_string(),
-            size_bytes: 1_100_000_000,
-            sha256: None,
-            download_url: "https://huggingface.co/athanscribe/omniasr-burmese-gguf".to_string(),
-            filename: "omniasr-burmese-q4.gguf".to_string(),
-            vocab_filename: None,
-            files: vec![CatalogFile {
-                filename: "omniasr-burmese-q4.gguf".to_string(),
-                download_url: "https://huggingface.co/athanscribe/omniasr-burmese-gguf/resolve/main/omniasr-burmese-q4.gguf".to_string(),
-                size_bytes: 1_100_000_000,
-                sha256: None,
-                role: CatalogFileRole::Weights,
-            }],
-            language: "my".to_string(),
-            description: "Fastest tier: quantized GGUF weights for quick drafts and long recordings on CPU. Catalog URL and size are placeholders — verify upstream before downloading.".to_string(),
-            notes: Some("Placeholder catalog entry: repository URL, file name and size are not yet verified against an upstream release.".to_string()),
-        },
-        ModelCatalogEntry {
-            model_id: "whisper-small-myanmar-onnx".to_string(),
-            display_name: "Whisper Small Burmese fine-tune (balanced tier)".to_string(),
-            backend: ModelBackend::Onnx,
-            license: "Apache-2.0".to_string(),
-            size_bytes: 480_000_000,
-            sha256: None,
-            download_url: "https://huggingface.co/athanscribe/whisper-small-myanmar-onnx".to_string(),
-            filename: "whisper-small-myanmar.onnx".to_string(),
-            vocab_filename: None,
-            files: vec![CatalogFile {
-                filename: "whisper-small-myanmar.onnx".to_string(),
-                download_url: "https://huggingface.co/athanscribe/whisper-small-myanmar-onnx/resolve/main/whisper-small-myanmar.onnx".to_string(),
-                size_bytes: 480_000_000,
-                sha256: None,
-                role: CatalogFileRole::Weights,
-            }],
-            language: "my".to_string(),
-            description: "Balanced tier: Whisper small fine-tuned for Burmese, exported to ONNX. Catalog URL and size are placeholders — verify upstream before downloading.".to_string(),
-            notes: Some("Placeholder catalog entry: repository URL, file name and size are not yet verified against an upstream release.".to_string()),
-        },
-        ModelCatalogEntry {
-            model_id: "seamless-m4t-v2-large".to_string(),
-            display_name: "SeamlessM4T v2 Large (high accuracy research tier)".to_string(),
-            backend: ModelBackend::Seamless,
-            license: "CC BY-NC 4.0".to_string(),
-            size_bytes: 9_200_000_000,
-            sha256: None,
-            download_url: "https://huggingface.co/facebook/seamless-m4t-v2-large".to_string(),
-            filename: "model.safetensors".to_string(),
-            vocab_filename: None,
-            files: vec![CatalogFile {
-                filename: "model.safetensors".to_string(),
-                download_url: "https://huggingface.co/facebook/seamless-m4t-v2-large/resolve/main/model.safetensors".to_string(),
-                size_bytes: 9_200_000_000,
-                sha256: None,
-                role: CatalogFileRole::Weights,
-            }],
-            language: "my".to_string(),
-            description: "Highest accuracy research tier via the optional Python sidecar; multi-gigabyte download. Catalog URL and size are placeholders — verify upstream before downloading.".to_string(),
-            notes: Some("Placeholder catalog entry: repository URL, file name and size are not yet verified. The upstream repository has several files; only the weights file is listed here.".to_string()),
-        },
         ModelCatalogEntry {
             model_id: "thura2/freococo-myanmar-asr-onnx".to_string(),
             display_name: "Freococo Myanmar ASR (ONNX, verified)".to_string(),
@@ -1027,6 +962,9 @@ pub async fn download_model(
 /// Insert or refresh all catalog models in the SQLite `models` table.
 ///
 /// Existing install state (`installed`, `model_path`, `vocab_path`) is preserved.
+/// Stale uninstalled `catalog` rows that are no longer in [`catalog`] (for
+/// example placeholder tiers removed in a later version) are deleted so
+/// upgraded databases do not keep dead download rows.
 pub fn register_catalog(db: &Database) -> Result<()> {
     // One transaction so the catalog is never half-registered and the write
     // waits for any concurrent background writer instead of failing busy.
@@ -1066,6 +1004,16 @@ pub fn register_catalog(db: &Database) -> Result<()> {
                 ],
             )?;
         }
+        // Remove stale uninstalled catalog rows no longer present in the
+        // curated catalog; installed rows and non-catalog models are kept.
+        let id_placeholders = vec!["?"; catalog().len()].join(", ");
+        conn.execute(
+            &format!(
+                "DELETE FROM models
+                 WHERE source_kind = 'catalog' AND installed = 0 AND id NOT IN ({id_placeholders})"
+            ),
+            rusqlite::params_from_iter(catalog().iter().map(|entry| entry.model_id.as_str())),
+        )?;
         Ok(())
     })
 }
@@ -2974,38 +2922,57 @@ mod tests {
     }
 
     #[test]
-    fn catalog_contains_required_tiers_and_verified_freococo_entries() {
+    fn catalog_contains_only_verified_freococo_entries() {
         let entries = catalog();
-        assert_eq!(entries.len(), 5);
+        assert_eq!(entries.len(), 2);
 
         let backends: Vec<ModelBackend> = entries.iter().map(|e| e.backend).collect();
-        for expected in [
-            ModelBackend::Gguf,
-            ModelBackend::Onnx,
-            ModelBackend::Seamless,
-            ModelBackend::CustomSidecar,
-        ] {
+        for expected in [ModelBackend::Onnx, ModelBackend::CustomSidecar] {
             assert!(backends.contains(&expected), "missing backend {expected:?}");
         }
 
         let mut ids: Vec<&str> = entries.iter().map(|e| e.model_id.as_str()).collect();
         ids.sort_unstable();
-        ids.dedup();
-        assert_eq!(ids.len(), entries.len(), "model ids must be unique");
+        assert_eq!(
+            ids,
+            ["freococo/myanmar_asr", "thura2/freococo-myanmar-asr-onnx"]
+        );
 
         for entry in entries {
             assert!(entry.size_bytes > 0, "{} has no size", entry.model_id);
             assert!(!entry.license.is_empty());
             assert!(entry.download_url.starts_with("https://"));
+            assert!(
+                !entry.download_url.contains("huggingface.co/athanscribe/"),
+                "{} still points at an unverified placeholder repo",
+                entry.model_id
+            );
             assert!(!entry.filename.is_empty());
             assert_eq!(entry.language, "my");
+            let description = format!(
+                "{} {}",
+                entry.description,
+                entry.notes.as_deref().unwrap_or("")
+            );
+            assert!(
+                !description.to_lowercase().contains("placeholder"),
+                "{} still carries placeholder copy",
+                entry.model_id
+            );
             assert_eq!(
                 entry.files.iter().map(|f| f.size_bytes).sum::<u64>(),
                 entry.size_bytes,
                 "{} size_bytes must match its file sizes",
                 entry.model_id
             );
-            assert_eq!(entry.files.iter().filter(|f| f.role == CatalogFileRole::Weights).count(), 1);
+            assert_eq!(
+                entry
+                    .files
+                    .iter()
+                    .filter(|f| f.role == CatalogFileRole::Weights)
+                    .count(),
+                1
+            );
             let primary = entry.primary_file().expect("primary file");
             assert_eq!(primary.filename, entry.filename);
             assert_eq!(primary.sha256, entry.sha256);
@@ -3019,6 +2986,18 @@ mod tests {
                     assert_eq!(sha.len(), 64, "{} sha256 length", file.filename);
                 }
             }
+        }
+
+        // Unverified placeholder tiers are not part of the active catalog.
+        for removed in [
+            "omniasr-burmese-gguf",
+            "whisper-small-myanmar-onnx",
+            "seamless-m4t-v2-large",
+        ] {
+            assert!(
+                find_model(removed).is_none(),
+                "{removed} must not be listed"
+            );
         }
 
         // Verified thura2 / freococo ONNX entry.
@@ -3614,6 +3593,87 @@ mod tests {
             Some(local_vocab.to_string_lossy().as_ref())
         );
         assert_eq!(after.sha256.as_deref(), Some("a".repeat(64).as_str()));
+    }
+
+    fn insert_model_fixture(
+        conn: &rusqlite::Connection,
+        id: &str,
+        name: &str,
+        backend: &str,
+        license: &str,
+        installed: bool,
+        source_kind: &str,
+    ) -> Result<()> {
+        conn.execute(
+            "INSERT INTO models
+                (id, name, language, version, path, description, backend, license, size_bytes, sha256,
+                 installed, created_at, source_kind)
+             VALUES (?1, ?2, 'my', NULL, NULL, NULL, ?3, ?4, 1, NULL, ?5, 1, ?6)",
+            params![
+                id,
+                name,
+                backend,
+                license,
+                i64::from(installed),
+                source_kind
+            ],
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn register_catalog_prunes_stale_uninstalled_catalog_rows() {
+        let db = Database::open_in_memory().expect("open");
+        db.with_transaction(|conn| {
+            insert_model_fixture(
+                conn,
+                "omniasr-burmese-gguf",
+                "OmniASR",
+                "gguf",
+                "CC BY-NC 4.0",
+                false,
+                "catalog",
+            )?;
+            insert_model_fixture(
+                conn,
+                "thura2/freococo-myanmar-asr-onnx",
+                "Old name",
+                "onnx",
+                "Apache-2.0",
+                true,
+                "catalog",
+            )?;
+            insert_model_fixture(
+                conn,
+                "local-user-model",
+                "User model",
+                "onnx",
+                "User-provided",
+                true,
+                "local_file",
+            )?;
+            Ok(())
+        })
+        .expect("seed stale rows");
+
+        register_catalog(&db).expect("register catalog");
+
+        assert!(
+            matches!(
+                db.get_model("omniasr-burmese-gguf"),
+                Err(CoreError::NotFound(_))
+            ),
+            "stale uninstalled placeholder catalog row should be removed"
+        );
+        let refreshed = db
+            .get_model("thura2/freococo-myanmar-asr-onnx")
+            .expect("verified entry kept");
+        assert!(refreshed.installed, "install state is preserved");
+        assert_eq!(refreshed.name, "Freococo Myanmar ASR (ONNX, verified)");
+        assert!(
+            db.get_model("local-user-model").is_ok(),
+            "custom rows are kept"
+        );
     }
 
     fn seed_installed_model(
