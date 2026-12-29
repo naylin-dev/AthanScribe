@@ -6,6 +6,7 @@ const read = (path) => readFile(new URL(`../${path}`, import.meta.url), "utf8");
 
 const releaseWorkflow = await read(".github/workflows/release.yml");
 const ciWorkflow = await read(".github/workflows/ci.yml");
+const rustVersionAction = await read(".github/actions/verify-rust-version/action.yml");
 const developmentDocs = await read("docs/development.md");
 const tauriManifest = await read("src-tauri/Cargo.toml");
 const coreManifest = await read("crates/athanscribe-core/Cargo.toml");
@@ -109,12 +110,22 @@ test("CI and release workflows verify a Rust toolchain of at least 1.94", () => 
     if (refs.includes("master")) {
       assert.match(workflow, /toolchain: "?1\.(9[4-9]|[1-9][0-9]{2})/);
     }
-    const versionCheck = stepContaining(workflow, "rustc --version");
-    assert.ok(versionCheck, `${name} must assert the installed Rust version`);
-    assert.match(versionCheck, /-lt 94/);
-    assert.match(versionCheck, /::error::/);
-    assert.match(versionCheck, /exit\s+1/);
+    assert.match(
+      workflow,
+      /uses: \.\/\.github\/actions\/verify-rust-version/,
+      `${name} must run the shared Rust version check`,
+    );
+    assert.ok(
+      !workflow.includes("rustc --version"),
+      `${name} must not duplicate the Rust version check inline`,
+    );
   }
+  assert.match(rustVersionAction, /using: composite/);
+  const versionCheck = stepContaining(rustVersionAction, "rustc --version");
+  assert.ok(versionCheck, "the shared Rust version action must assert the installed version");
+  assert.match(versionCheck, /-lt 94/);
+  assert.match(versionCheck, /::error::/);
+  assert.match(versionCheck, /exit\s+1/);
 });
 
 test("manifests declare the 1.94 minimum Rust version", () => {

@@ -1,0 +1,23 @@
+name: Verify Rust meets minimum version
+description: >-
+  Asserts the installed Rust toolchain is at least the 1.94 minimum declared in
+  the Cargo manifests (required by the updater plugin).
+
+runs:
+  using: composite
+  steps:
+    # `stable` is installed by the calling workflow, then asserted to be at
+    # least the 1.94 minimum declared in the Cargo manifests (required by the
+    # updater plugin).
+    - name: Verify Rust meets minimum version (1.94)
+      shell: bash
+      run: |
+        version=$(rustc --version | cut -d' ' -f2)
+        major=${version%%.*}
+        minor=${version#*.}
+        minor=${minor%%.*}
+        if [ "$major" -lt 1 ] || { [ "$major" -eq 1 ] && [ "$minor" -lt 94 ]; }; then
+          echo "::error::Rust $version is older than the required minimum 1.94"
+          exit 1
+        fi
+        echo "rustc $version meets the 1.94 minimum"
