@@ -119,7 +119,7 @@ export function selectedHfFiles(
  * Explain why the current selection cannot be added, or `null` when it can.
  *
  * Mirrors the validation in `register_hf_download_model` in
- * `crates/athanscribe-core/src/models_manager.rs`; keep both in sync.
+ * `crates/athanscribe-core/src/models_manager/hf_download.rs`; keep both in sync.
  */
 export function hfSelectionReason(
   inspection: HfRepoInspection,

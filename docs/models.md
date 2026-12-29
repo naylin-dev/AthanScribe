@@ -104,7 +104,7 @@ recovery precaution, not a downgrade fix.
 
 ## Model catalog & licenses
 
-The catalog in `crates/athanscribe-core/src/models_manager.rs` lists two
+The catalog in `crates/athanscribe-core/src/models_manager/catalog.rs` lists two
 **verified** entries checked against upstream releases (exact file sizes and
 SHA-256). Unverified placeholder tiers (OmniASR GGUF, Whisper Small ONNX and
 SeamlessM4T v2) are not in the active catalog as of the v0.1.1 batch, so no

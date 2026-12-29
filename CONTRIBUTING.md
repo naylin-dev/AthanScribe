@@ -63,7 +63,7 @@ prerequisites above to exercise the full suite.
 
 ## Model catalog rules
 
-Changes to `crates/athanscribe-core/src/models_manager.rs` must keep the
+Changes to `crates/athanscribe-core/src/models_manager/catalog.rs` must keep the
 catalog trustworthy:
 
 - Verify the upstream **download URL**, **size** and **SHA-256** against the

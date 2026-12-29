@@ -1,7 +1,7 @@
 # AthanScribe v0.1.1 — real-weight smoke test checklist
 
-Run this manually before tagging `v0.1.1`. Versions stay at `0.1.0` until the
-whole batch is ready; do not tag or publish from this checklist.
+Run this manually before tagging `v0.1.1`. Version manifests are bumped to
+`0.1.1` for the v0.1.1 batch; do not tag or publish from this checklist.
 
 Prerequisites: `ffmpeg` and `ffprobe` on `PATH`; the app's data directory
 (`$HOME/Library/Application Support/org.athanscribe.app` on macOS) or the
