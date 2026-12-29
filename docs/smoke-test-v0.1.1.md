@@ -71,6 +71,20 @@ Manual UI checks still to run (unchecked):
   head -n 12 ~/Desktop/transcript.srt
   python3 -m json.tool ~/Desktop/transcript.json > /dev/null && echo "json ok"
   ```
+  Core-level export check recorded on this Mac (2026-12-29): the real stored
+  transcript of job `94274d0c-1080-4182-b6e6-d1e45e4500f7` (run
+  `abe47af9-dd5f-424d-a594-1e192e8efbb1`, 20.544 s, `raw_text` 892 chars) was
+  exported through `export_to_file` for all four formats, plus a Zawgyi SRT:
+  - SRT: starts `1` / `00:00:00,000 --> 00:00:20,544`, lines wrapped at 42 chars.
+  - TXT: header carries Job/Run/Model ID/Duration/Encoding, then
+    `[00:00:00,000 --> 00:00:20,544] Speaker 1: …`.
+  - JSON: `python3 -m json.tool` passes; segment keeps `raw_text` unchanged
+    (`display_text == raw_text`, `edited_text: null`, `speaker: "Speaker 1"`).
+  - DOCX: valid zip (24,557 B) with `word/document.xml` containing the
+    transcript text, job/run metadata and `Noto Sans Myanmar` font slots.
+  - Zawgyi SRT differs byte-wise from the Unicode SRT while preserving length
+    and cue timing.
+  The GUI `Export…` dialog itself was not clicked; that remains unchecked.
 
 ## 2. Qwen3-ASR — `llama-server`
 
@@ -201,12 +215,25 @@ run.
   ```sh
   find "$HOME/Library/Application Support/org.athanscribe.app/models" -name '*.part'
   ```
-- [ ] Inspect the data directory after relaunch:
+- [x] Inspect the data directory after relaunch (recorded on this Mac,
+  2026-12-29 14:58, after launching a `0.1.1` build over the existing data
+  directory):
   ```sh
   ls -la "$HOME/Library/Application Support/org.athanscribe.app/models"
   sqlite3 "$HOME/Library/Application Support/org.athanscribe.app/athanscribe.db" \
     "select id, source_kind, installed from models; select id, status from jobs order by created_at desc limit 5;"
   ```
+  - Models folder holds only `thura2-freococo-myanmar-asr-onnx/`
+    (`freococo.onnx`, `vocab.json`); `find … -name '*.part'` returns nothing.
+  - `models` rows after startup: `thura2/freococo-myanmar-asr-onnx|catalog|1`,
+    `freococo/myanmar_asr|catalog|0`,
+    `hf-be884c26-7d2b-4371-8866-6360cf6fbb54|hf_download|0`. The stale
+    `omniasr-burmese-gguf`, `whisper-small-myanmar-onnx` and
+    `seamless-m4t-v2-large` catalog rows present in this database before the
+    upgrade were pruned on startup, while the uninstalled catalog row and the
+    uninstalled `hf_download` row were kept.
+  - Latest jobs shown: `completed`, `cancelled`, `completed`, `failed`,
+    `failed` (no job left in a running state).
 
 ## Sign-off
 
