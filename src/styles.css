@@ -2767,6 +2767,84 @@ textarea {
   white-space: pre-line;
 }
 
+.update-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.update-progress-row {
+  display: flex;
+  justify-content: center;
+}
+
+.update-progress-percent {
+  font-size: 12px;
+  color: var(--on-surface);
+}
+
+.update-progress-track {
+  height: 8px;
+  border-radius: var(--radius-full);
+  background: var(--surface-container-high);
+  overflow: hidden;
+}
+
+.update-progress-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--secondary);
+  transition: width var(--state-change);
+}
+
+.update-progress-bytes {
+  font-size: 12px;
+  color: var(--on-surface-variant);
+  text-align: center;
+}
+
+.update-blocked {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--warning-border);
+  background: var(--warning-tint-soft);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--on-surface);
+}
+
+.update-blocked-icon {
+  display: inline-flex;
+  margin-top: 2px;
+  flex-shrink: 0;
+  color: var(--warning);
+}
+
+.update-install-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.update-install-wrap[data-tip]:hover::after,
+.update-install-wrap[data-tip]:focus-within::after {
+  content: attr(data-tip);
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  width: 260px;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  background: var(--primary);
+  color: var(--on-primary);
+  font-family: var(--font-body);
+  font-size: 12px;
+  line-height: 16px;
+  z-index: 1;
+}
+
 .update-foot {
   justify-content: space-between;
   flex-wrap: wrap;

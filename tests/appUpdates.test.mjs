@@ -9,21 +9,32 @@ const { outputText } = ts.transpileModule(source, {
 });
 const {
   canCheckForUpdates,
+  canInstallUpdate,
+  downloadPercent,
+  failUpdate,
   formatVersion,
   initialUpdateState,
+  nextCheckState,
+  nextDownloadState,
+  postInstallStep,
   releaseNotesText,
   releasePageUrl,
   shouldRunLaunchCheck,
+  startCheck,
+  startDownload,
+  startInstall,
   statusCopy,
   updateBadge,
 } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`);
 
-const baseState = {
-  phase: "idle",
-  currentVersion: "1.4.2",
-  availableVersion: null,
-  notes: null,
-  error: null,
+const baseState = initialUpdateState("1.4.2");
+const idleWork = { transcriptionRunning: false, modelDownloadActive: false };
+const downloadedState = {
+  ...baseState,
+  phase: "downloaded",
+  availableVersion: "1.5.0",
+  downloadedBytes: 1200,
+  totalBytes: 1200,
 };
 
 test("initial state is unchecked and keeps the current version", () => {
@@ -33,6 +44,9 @@ test("initial state is unchecked and keeps the current version", () => {
   assert.equal(state.availableVersion, null);
   assert.equal(state.notes, null);
   assert.equal(state.error, null);
+  assert.equal(state.errorOperation, null);
+  assert.equal(state.downloadedBytes, 0);
+  assert.equal(state.totalBytes, null);
   assert.equal(initialUpdateState(null).currentVersion, null);
 });
 
@@ -58,6 +72,15 @@ test("badge only shows for an available update", () => {
     visible: false,
     label: "",
   });
+  assert.deepEqual(updateBadge({ ...baseState, phase: "downloading" }), {
+    visible: false,
+    label: "",
+  });
+  assert.deepEqual(updateBadge(downloadedState), { visible: false, label: "" });
+  assert.deepEqual(updateBadge({ ...baseState, phase: "installing" }), {
+    visible: false,
+    label: "",
+  });
   assert.deepEqual(
     updateBadge({ ...baseState, phase: "available", availableVersion: "1.5.0" }),
     { visible: true, label: "Update available" },
@@ -73,18 +96,9 @@ test("release page targets the tagged release when a version is known", () => {
     releasePageUrl("v1.5.0"),
     "https://github.com/naylin-dev/AthanScribe/releases/tag/v1.5.0",
   );
-  assert.equal(
-    releasePageUrl(null),
-    "https://github.com/naylin-dev/AthanScribe/releases",
-  );
-  assert.equal(
-    releasePageUrl(""),
-    "https://github.com/naylin-dev/AthanScribe/releases",
-  );
-  assert.equal(
-    releasePageUrl("   "),
-    "https://github.com/naylin-dev/AthanScribe/releases",
-  );
+  assert.equal(releasePageUrl(null), "https://github.com/naylin-dev/AthanScribe/releases");
+  assert.equal(releasePageUrl(""), "https://github.com/naylin-dev/AthanScribe/releases");
+  assert.equal(releasePageUrl("   "), "https://github.com/naylin-dev/AthanScribe/releases");
 });
 
 test("launch check is skipped in development builds", () => {
@@ -92,21 +106,25 @@ test("launch check is skipped in development builds", () => {
   assert.equal(shouldRunLaunchCheck(false), true);
 });
 
-test("checking is blocked only while a check is in flight", () => {
+test("checking is blocked while a check, download or install is in flight", () => {
   assert.equal(canCheckForUpdates(baseState), true);
   assert.equal(canCheckForUpdates({ ...baseState, phase: "checking" }), false);
+  assert.equal(canCheckForUpdates({ ...baseState, phase: "downloading" }), false);
+  assert.equal(canCheckForUpdates({ ...baseState, phase: "installing" }), false);
   assert.equal(canCheckForUpdates({ ...baseState, phase: "up_to_date" }), true);
   assert.equal(canCheckForUpdates({ ...baseState, phase: "error" }), true);
   assert.equal(
     canCheckForUpdates({ ...baseState, phase: "available", availableVersion: "1.5.0" }),
     true,
   );
+  assert.equal(canCheckForUpdates(downloadedState), true);
 });
 
 test("status copy describes each phase in plain language", () => {
   assert.deepEqual(statusCopy(baseState), {
     title: "Updates have not been checked yet",
-    detail: "Check whether a newer version of AthanScribe is available. Nothing is downloaded automatically.",
+    detail:
+      "Check whether a newer version of AthanScribe is available. Nothing is downloaded automatically.",
   });
   assert.deepEqual(statusCopy({ ...baseState, phase: "checking" }), {
     title: "Checking for updates…",
@@ -127,18 +145,278 @@ test("status copy describes each phase in plain language", () => {
       detail: "A newer release of AthanScribe is ready to download.",
     },
   );
+  assert.deepEqual(
+    statusCopy({
+      ...baseState,
+      phase: "downloading",
+      availableVersion: "1.5.0",
+      downloadedBytes: 64,
+      totalBytes: 100,
+    }),
+    {
+      title: "Downloading v1.5.0…",
+      detail: "You can close and reopen this dialog without losing download progress.",
+    },
+  );
+  assert.deepEqual(statusCopy({ ...baseState, phase: "downloading" }), {
+    title: "Downloading update…",
+    detail: "You can close and reopen this dialog without losing download progress.",
+  });
+  assert.deepEqual(statusCopy(downloadedState), {
+    title: "v1.5.0 is downloaded and ready",
+    detail: "Install now to update AthanScribe. The app will close and reopen automatically.",
+  });
+  assert.deepEqual(statusCopy({ ...baseState, phase: "downloaded" }), {
+    title: "Update is downloaded and ready",
+    detail: "Install now to update AthanScribe. The app will close and reopen automatically.",
+  });
+  assert.deepEqual(
+    statusCopy({ ...baseState, phase: "installing", availableVersion: "1.5.0" }),
+    {
+      title: "Installing v1.5.0…",
+      detail: "AthanScribe will close and restart automatically when installation completes.",
+    },
+  );
   assert.deepEqual(statusCopy({ ...baseState, phase: "error", error: "network unreachable" }), {
     title: "Update check failed",
     detail: "network unreachable",
   });
   assert.deepEqual(statusCopy({ ...baseState, phase: "error" }), {
     title: "Update check failed",
-    detail: "Could not check for updates. Try again or download the release manually from the release page.",
+    detail:
+      "Could not check for updates. Try again or download the release manually from the release page.",
   });
+  assert.deepEqual(
+    statusCopy({
+      ...baseState,
+      phase: "error",
+      errorOperation: "download",
+      availableVersion: "1.5.0",
+    }),
+    {
+      title: "Update download failed",
+      detail:
+        "Could not download v1.5.0. Try again or download the release manually from the release page.",
+    },
+  );
+  assert.deepEqual(
+    statusCopy({
+      ...baseState,
+      phase: "error",
+      errorOperation: "install",
+      availableVersion: "1.5.0",
+    }),
+    {
+      title: "Update install failed",
+      detail:
+        "Could not install v1.5.0. Try again or download the release manually from the release page.",
+    },
+  );
+  assert.deepEqual(
+    statusCopy({
+      ...baseState,
+      phase: "error",
+      errorOperation: "download",
+      error: "connection interrupted",
+    }),
+    { title: "Update download failed", detail: "connection interrupted" },
+  );
 });
 
 test("release notes fall back when a release has none", () => {
   assert.equal(releaseNotesText("  Faster decoding\n- Fixes  "), "Faster decoding\n- Fixes");
   assert.equal(releaseNotesText(""), "No release notes were provided for this release.");
   assert.equal(releaseNotesText(null), "No release notes were provided for this release.");
+});
+
+test("download percentage is omitted when the total is unknown", () => {
+  assert.equal(downloadPercent(0, null), null);
+  assert.equal(downloadPercent(100, null), null);
+  assert.equal(downloadPercent(100, 0), null);
+  assert.equal(downloadPercent(100, -50), null);
+  assert.equal(downloadPercent(0, 200), 0);
+  assert.equal(downloadPercent(50, 200), 25);
+  assert.equal(downloadPercent(64, 100), 64);
+  assert.equal(downloadPercent(1, 3), 33);
+  assert.equal(downloadPercent(150, 100), 100);
+  assert.equal(downloadPercent(-10, 100), 0);
+});
+
+test("check transitions only run when a check is allowed", () => {
+  const started = startCheck(baseState);
+  assert.equal(started.phase, "checking");
+  assert.equal(started.error, null);
+  assert.equal(started.errorOperation, null);
+
+  const busy = { ...baseState, phase: "downloading", downloadedBytes: 50 };
+  assert.deepEqual(startCheck(busy), busy);
+
+  const available = nextCheckState(started, { version: "1.5.0", notes: "Fixes" });
+  assert.equal(available.phase, "available");
+  assert.equal(available.availableVersion, "1.5.0");
+  assert.equal(available.notes, "Fixes");
+  assert.equal(available.downloadedBytes, 0);
+  assert.equal(available.totalBytes, null);
+  assert.equal(available.error, null);
+  assert.equal(available.errorOperation, null);
+
+  const current = nextCheckState(started, null);
+  assert.equal(current.phase, "up_to_date");
+  assert.equal(current.availableVersion, null);
+  assert.equal(current.notes, null);
+});
+
+test("download transitions reset progress, accumulate chunks and mark completion", () => {
+  const available = { ...baseState, phase: "available", availableVersion: "1.5.0" };
+  const downloading = startDownload(available);
+  assert.equal(downloading.phase, "downloading");
+  assert.equal(downloading.downloadedBytes, 0);
+  assert.equal(downloading.totalBytes, null);
+  assert.equal(downloading.error, null);
+
+  const fromCheckError = startDownload({
+    ...baseState,
+    phase: "error",
+    errorOperation: "check",
+    availableVersion: "1.5.0",
+  });
+  assert.equal(fromCheckError.phase, "error");
+
+  const fromDownloadError = startDownload({
+    ...baseState,
+    phase: "error",
+    errorOperation: "download",
+    availableVersion: "1.5.0",
+    downloadedBytes: 80,
+    totalBytes: 200,
+  });
+  assert.equal(fromDownloadError.phase, "downloading");
+  assert.equal(fromDownloadError.downloadedBytes, 0);
+  assert.equal(fromDownloadError.totalBytes, null);
+
+  const started = nextDownloadState(downloading, { kind: "started", contentLength: 2000 });
+  assert.equal(started.totalBytes, 2000);
+  assert.equal(started.downloadedBytes, 0);
+
+  const unknownTotal = nextDownloadState(downloading, { kind: "started", contentLength: null });
+  assert.equal(unknownTotal.totalBytes, null);
+
+  const chunk1 = nextDownloadState(started, { kind: "progress", chunkLength: 500 });
+  const chunk2 = nextDownloadState(chunk1, { kind: "progress", chunkLength: 700 });
+  assert.equal(chunk2.downloadedBytes, 1200);
+  assert.equal(chunk2.totalBytes, 2000);
+  assert.equal(downloadPercent(chunk2.downloadedBytes, chunk2.totalBytes), 60);
+
+  const finished = nextDownloadState(chunk2, { kind: "finished" });
+  assert.equal(finished.phase, "downloaded");
+  assert.equal(finished.downloadedBytes, 1200);
+  assert.equal(finished.totalBytes, 2000);
+
+  const late = nextDownloadState(finished, { kind: "progress", chunkLength: 100 });
+  assert.equal(late, finished);
+
+  const ignored = nextDownloadState(available, { kind: "progress", chunkLength: 100 });
+  assert.equal(ignored, available);
+});
+
+test("failure states keep the target version and record the failed operation", () => {
+  const downloading = {
+    ...baseState,
+    phase: "downloading",
+    availableVersion: "1.5.0",
+    downloadedBytes: 500,
+    totalBytes: 2000,
+  };
+  const failedDownload = failUpdate(downloading, "download", "connection interrupted");
+  assert.equal(failedDownload.phase, "error");
+  assert.equal(failedDownload.error, "connection interrupted");
+  assert.equal(failedDownload.errorOperation, "download");
+  assert.equal(failedDownload.availableVersion, "1.5.0");
+  assert.equal(failedDownload.downloadedBytes, 500);
+
+  const failedCheck = failUpdate({ ...baseState, phase: "checking" }, "check", "offline");
+  assert.equal(failedCheck.errorOperation, "check");
+
+  const failedInstall = failUpdate(downloadedState, "install", "installer failed");
+  assert.equal(failedInstall.phase, "error");
+  assert.equal(failedInstall.errorOperation, "install");
+  assert.equal(failedInstall.downloadedBytes, 1200);
+});
+
+test("install transitions only start from a downloaded or failed-install state", () => {
+  const installing = startInstall(downloadedState);
+  assert.equal(installing.phase, "installing");
+  assert.equal(installing.error, null);
+  assert.equal(installing.errorOperation, null);
+
+  const retryInstall = startInstall({
+    ...downloadedState,
+    phase: "error",
+    errorOperation: "install",
+    error: "installer failed",
+  });
+  assert.equal(retryInstall.phase, "installing");
+  assert.equal(retryInstall.error, null);
+
+  const available = { ...baseState, phase: "available", availableVersion: "1.5.0" };
+  assert.deepEqual(startInstall(available), available);
+
+  const downloadError = {
+    ...baseState,
+    phase: "error",
+    errorOperation: "download",
+    availableVersion: "1.5.0",
+  };
+  assert.deepEqual(startInstall(downloadError), downloadError);
+});
+
+test("install eligibility blocks active work with an explanatory reason", () => {
+  assert.deepEqual(canInstallUpdate(downloadedState, idleWork), {
+    allowed: true,
+    reason: null,
+  });
+  assert.deepEqual(
+    canInstallUpdate(
+      { ...baseState, phase: "available", availableVersion: "1.5.0" },
+      idleWork,
+    ),
+    { allowed: false, reason: "The update has not finished downloading." },
+  );
+  assert.deepEqual(canInstallUpdate({ ...baseState, phase: "installing" }, idleWork), {
+    allowed: false,
+    reason: "Installation is already in progress.",
+  });
+  assert.deepEqual(
+    canInstallUpdate(downloadedState, { transcriptionRunning: true, modelDownloadActive: false }),
+    {
+      allowed: false,
+      reason: "A transcription job is running and must finish or be cancelled before installing.",
+    },
+  );
+  assert.deepEqual(
+    canInstallUpdate(downloadedState, { transcriptionRunning: true, modelDownloadActive: true }),
+    {
+      allowed: false,
+      reason: "A transcription job is running and must finish or be cancelled before installing.",
+    },
+  );
+  assert.deepEqual(
+    canInstallUpdate(downloadedState, { transcriptionRunning: false, modelDownloadActive: true }),
+    {
+      allowed: false,
+      reason: "A model download is in progress and must finish before installing.",
+    },
+  );
+});
+
+test("post-install step expects exit on Windows and relaunch elsewhere", () => {
+  assert.equal(
+    postInstallStep("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"),
+    "expect-exit",
+  );
+  assert.equal(postInstallStep("Win32"), "expect-exit");
+  assert.equal(postInstallStep("MacIntel"), "relaunch");
+  assert.equal(postInstallStep("Mozilla/5.0 (X11; Linux x86_64)"), "relaunch");
+  assert.equal(postInstallStep(""), "relaunch");
+  assert.equal(postInstallStep(null), "relaunch");
 });

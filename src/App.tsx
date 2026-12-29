@@ -11,7 +11,7 @@ import ModelsView from "./components/ModelsView";
 import Toast, { type ToastData } from "./components/Toast";
 import TranscriptEditor from "./components/TranscriptEditor";
 import UpdatePanel from "./components/UpdatePanel";
-import { updateBadge } from "./appUpdates";
+import { canInstallUpdate, updateBadge } from "./appUpdates";
 import { useAppUpdates } from "./useAppUpdates";
 import { resolveStartOutcome } from "./jobStart";
 import { updateStatesById } from "./modelUpdates";
@@ -597,6 +597,11 @@ export default function App() {
   const installedModels = models.filter((model) => model.installed).length;
   const activeModelIds = Object.values(activeModelJobs);
   const running = Boolean(activeJobId);
+  const modelDownloadActive = Object.values(downloading).some(Boolean) || updatingModelId !== null;
+  const installCheck = canInstallUpdate(appUpdates.state, {
+    transcriptionRunning: running,
+    modelDownloadActive,
+  });
 
   return (
     <div className="app-shell">
@@ -793,8 +798,12 @@ export default function App() {
       {updatesOpen && (
         <UpdatePanel
           state={appUpdates.state}
+          installBlockedReason={installCheck.reason}
           onClose={() => setUpdatesOpen(false)}
           onCheck={() => void appUpdates.checkForUpdates()}
+          onDownload={() => void appUpdates.downloadUpdate()}
+          onInstall={() => void appUpdates.installUpdate()}
+          onRetry={() => void appUpdates.retry()}
           onOpenReleasePage={() => void appUpdates.openReleasePage()}
         />
       )}

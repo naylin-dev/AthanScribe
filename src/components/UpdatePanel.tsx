@@ -1,5 +1,7 @@
+import { formatBytes } from "../api";
 import {
   canCheckForUpdates,
+  downloadPercent,
   formatVersion,
   releaseNotesText,
   statusCopy,
@@ -10,8 +12,12 @@ import Icon, { type IconName } from "./Icon";
 
 interface Props {
   state: UpdateState;
+  installBlockedReason: string | null;
   onClose: () => void;
   onCheck: () => void;
+  onDownload: () => void;
+  onInstall: () => void;
+  onRetry: () => void;
   onOpenReleasePage: () => void;
 }
 
@@ -20,14 +26,42 @@ const PHASE_ICON: Record<UpdatePhase, IconName> = {
   checking: "loader",
   up_to_date: "checkCircle",
   available: "download",
+  downloading: "download",
+  downloaded: "checkCircle",
+  installing: "loader",
   error: "xCircle",
 };
 
-export default function UpdatePanel({ state, onClose, onCheck, onOpenReleasePage }: Props) {
+export default function UpdatePanel({
+  state,
+  installBlockedReason,
+  onClose,
+  onCheck,
+  onDownload,
+  onInstall,
+  onRetry,
+  onOpenReleasePage,
+}: Props) {
   const copy = statusCopy(state);
   const checking = state.phase === "checking";
+  const installing = state.phase === "installing";
   const canCheck = canCheckForUpdates(state);
   const currentVersion = formatVersion(state.currentVersion) || "unknown";
+  const installBlocked = state.phase === "downloaded" && installBlockedReason !== null;
+  const detail = installBlocked ? "Install is paused until active work finishes." : copy.detail;
+  const percent = downloadPercent(state.downloadedBytes, state.totalBytes);
+  const downloadedText = state.downloadedBytes > 0 ? formatBytes(state.downloadedBytes) : "0 B";
+  const progressText =
+    state.totalBytes && state.totalBytes > 0
+      ? `${downloadedText} of ${formatBytes(state.totalBytes)}`
+      : `${downloadedText} downloaded`;
+  const showNotes = state.phase === "available" || state.phase === "downloaded";
+  const showCheckLink =
+    state.phase === "up_to_date" ||
+    state.phase === "available" ||
+    state.phase === "downloading" ||
+    state.phase === "downloaded" ||
+    state.phase === "installing";
 
   return (
     <div
@@ -58,15 +92,49 @@ export default function UpdatePanel({ state, onClose, onCheck, onOpenReleasePage
         <div className="modal-body update-body">
           <div className={`update-status update-status-${state.phase}`}>
             <span className="update-status-icon" aria-hidden="true">
-              <Icon name={PHASE_ICON[state.phase]} size={22} className={checking ? "spin" : ""} />
+              <Icon
+                name={PHASE_ICON[state.phase]}
+                size={22}
+                className={checking || installing ? "spin" : ""}
+              />
             </span>
             <div className="update-status-text" aria-live="polite">
               <p className="update-status-title">{copy.title}</p>
-              <p className="update-status-detail">{copy.detail}</p>
+              <p className="update-status-detail">{detail}</p>
             </div>
           </div>
 
-          {state.phase === "available" && (
+          {state.phase === "downloading" && (
+            <div className="update-progress">
+              <div className="update-progress-row">
+                <span className="update-progress-percent mono">
+                  {percent === null ? "…" : `${percent}%`}
+                </span>
+              </div>
+              <div
+                className="update-progress-track"
+                role="progressbar"
+                aria-label="Update download progress"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={percent ?? undefined}
+              >
+                <div className="update-progress-fill" style={{ width: `${percent ?? 0}%` }} />
+              </div>
+              <p className="update-progress-bytes mono">{progressText}</p>
+            </div>
+          )}
+
+          {installBlocked && installBlockedReason && (
+            <div className="update-blocked" id="update-install-blocked">
+              <span className="update-blocked-icon" aria-hidden="true">
+                <Icon name="clock" size={15} />
+              </span>
+              <span>{installBlockedReason}</span>
+            </div>
+          )}
+
+          {showNotes && (
             <section className="update-notes-section">
               <h3 className="form-section-title">Release notes</h3>
               <div className="update-notes" tabIndex={0}>
@@ -78,7 +146,7 @@ export default function UpdatePanel({ state, onClose, onCheck, onOpenReleasePage
 
         <div className="modal-foot update-foot">
           <div className="update-foot-links">
-            {(state.phase === "up_to_date" || state.phase === "available") && (
+            {showCheckLink && (
               <button
                 type="button"
                 className="update-link"
@@ -119,12 +187,44 @@ export default function UpdatePanel({ state, onClose, onCheck, onOpenReleasePage
               <button type="button" className="btn btn-primary" onClick={onClose}>
                 Close
               </button>
+            ) : state.phase === "available" ? (
+              <>
+                <button type="button" className="btn btn-secondary" onClick={onClose}>
+                  Close
+                </button>
+                <button type="button" className="btn btn-primary" onClick={onDownload}>
+                  <Icon name="download" size={15} />
+                  Download
+                </button>
+              </>
+            ) : state.phase === "downloaded" ? (
+              <>
+                <button type="button" className="btn btn-secondary" onClick={onClose}>
+                  Close
+                </button>
+                <span
+                  className="update-install-wrap"
+                  title={installBlockedReason ?? undefined}
+                  data-tip={installBlockedReason ?? undefined}
+                >
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={onInstall}
+                    disabled={installBlocked}
+                    aria-describedby={installBlocked ? "update-install-blocked" : undefined}
+                  >
+                    <Icon name="download" size={15} />
+                    Install and restart
+                  </button>
+                </span>
+              </>
             ) : state.phase === "error" ? (
               <>
                 <button type="button" className="btn btn-secondary" onClick={onClose}>
                   Close
                 </button>
-                <button type="button" className="btn btn-primary" onClick={onCheck}>
+                <button type="button" className="btn btn-primary" onClick={onRetry}>
                   <Icon name="refresh" size={15} />
                   Retry
                 </button>

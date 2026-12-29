@@ -1,13 +1,43 @@
 const RELEASES_PAGE_URL = "https://github.com/naylin-dev/AthanScribe/releases";
 
-export type UpdatePhase = "idle" | "checking" | "up_to_date" | "available" | "error";
+export type UpdatePhase =
+  | "idle"
+  | "checking"
+  | "up_to_date"
+  | "available"
+  | "downloading"
+  | "downloaded"
+  | "installing"
+  | "error";
+
+export type UpdateErrorOperation = "check" | "download" | "install";
+
+export type PostInstallStep = "relaunch" | "expect-exit";
 
 export interface UpdateState {
   phase: UpdatePhase;
   currentVersion: string | null;
   availableVersion: string | null;
   notes: string | null;
+  downloadedBytes: number;
+  totalBytes: number | null;
   error: string | null;
+  errorOperation: UpdateErrorOperation | null;
+}
+
+export interface UpdateRelease {
+  version: string;
+  notes: string | null;
+}
+
+export type DownloadChunk =
+  | { kind: "started"; contentLength: number | null }
+  | { kind: "progress"; chunkLength: number }
+  | { kind: "finished" };
+
+export interface ActiveWork {
+  transcriptionRunning: boolean;
+  modelDownloadActive: boolean;
 }
 
 /** Fresh state for a session that has not checked for updates yet. */
@@ -17,7 +47,10 @@ export function initialUpdateState(currentVersion: string | null): UpdateState {
     currentVersion,
     availableVersion: null,
     notes: null,
+    downloadedBytes: 0,
+    totalBytes: null,
     error: null,
+    errorOperation: null,
   };
 }
 
@@ -43,7 +76,11 @@ export function updateBadge(state: UpdateState): { visible: boolean; label: stri
 
 /** Whether a manual check can start right now. */
 export function canCheckForUpdates(state: UpdateState): boolean {
-  return state.phase !== "checking";
+  return (
+    state.phase !== "checking" &&
+    state.phase !== "downloading" &&
+    state.phase !== "installing"
+  );
 }
 
 /** GitHub release page for a known version, else the releases index. */
@@ -51,6 +88,132 @@ export function releasePageUrl(version: string | null | undefined): string {
   const trimmed = (version ?? "").trim().replace(/^v/i, "");
   if (!trimmed) return RELEASES_PAGE_URL;
   return `${RELEASES_PAGE_URL}/tag/v${encodeURIComponent(trimmed)}`;
+}
+
+/** Begin a check when the current phase allows one. */
+export function startCheck(state: UpdateState): UpdateState {
+  if (!canCheckForUpdates(state)) return state;
+  return { ...state, phase: "checking", error: null, errorOperation: null };
+}
+
+/** Apply a finished check: a release is available, or the app is current. */
+export function nextCheckState(state: UpdateState, release: UpdateRelease | null): UpdateState {
+  if (!release) {
+    return {
+      ...state,
+      phase: "up_to_date",
+      availableVersion: null,
+      notes: null,
+      downloadedBytes: 0,
+      totalBytes: null,
+      error: null,
+      errorOperation: null,
+    };
+  }
+  return {
+    ...state,
+    phase: "available",
+    availableVersion: release.version,
+    notes: release.notes,
+    downloadedBytes: 0,
+    totalBytes: null,
+    error: null,
+    errorOperation: null,
+  };
+}
+
+/** Begin downloading from an available update or a failed download. */
+export function startDownload(state: UpdateState): UpdateState {
+  const retryingDownload = state.phase === "error" && state.errorOperation === "download";
+  if (state.phase !== "available" && !retryingDownload) return state;
+  return {
+    ...state,
+    phase: "downloading",
+    downloadedBytes: 0,
+    totalBytes: null,
+    error: null,
+    errorOperation: null,
+  };
+}
+
+/** Apply one chunk event from the updater download stream. */
+export function nextDownloadState(state: UpdateState, chunk: DownloadChunk): UpdateState {
+  if (state.phase !== "downloading") return state;
+  switch (chunk.kind) {
+    case "started":
+      return {
+        ...state,
+        downloadedBytes: 0,
+        totalBytes:
+          chunk.contentLength !== null && chunk.contentLength > 0 ? chunk.contentLength : null,
+      };
+    case "progress":
+      return {
+        ...state,
+        downloadedBytes: state.downloadedBytes + Math.max(0, chunk.chunkLength),
+      };
+    case "finished":
+      return { ...state, phase: "downloaded" };
+    default:
+      return state;
+  }
+}
+
+/** Record a check, download or install failure while keeping the target version. */
+export function failUpdate(
+  state: UpdateState,
+  operation: UpdateErrorOperation,
+  message: string,
+): UpdateState {
+  return { ...state, phase: "error", error: message, errorOperation: operation };
+}
+
+/** Begin installing from a downloaded update or a failed install. */
+export function startInstall(state: UpdateState): UpdateState {
+  const retryingInstall = state.phase === "error" && state.errorOperation === "install";
+  if (state.phase !== "downloaded" && !retryingInstall) return state;
+  return { ...state, phase: "installing", error: null, errorOperation: null };
+}
+
+/** Download completion percentage, or null while the total size is unknown. */
+export function downloadPercent(
+  downloadedBytes: number,
+  totalBytes: number | null,
+): number | null {
+  if (totalBytes === null || totalBytes <= 0) return null;
+  const ratio = (Math.max(0, downloadedBytes) / totalBytes) * 100;
+  return Math.min(100, Math.floor(ratio));
+}
+
+/** Whether Install and restart can run right now, with a reason when blocked. */
+export function canInstallUpdate(
+  state: UpdateState,
+  work: ActiveWork,
+): { allowed: boolean; reason: string | null } {
+  if (state.phase === "installing") {
+    return { allowed: false, reason: "Installation is already in progress." };
+  }
+  if (state.phase !== "downloaded") {
+    return { allowed: false, reason: "The update has not finished downloading." };
+  }
+  if (work.transcriptionRunning) {
+    return {
+      allowed: false,
+      reason: "A transcription job is running and must finish or be cancelled before installing.",
+    };
+  }
+  if (work.modelDownloadActive) {
+    return {
+      allowed: false,
+      reason: "A model download is in progress and must finish before installing.",
+    };
+  }
+  return { allowed: true, reason: null };
+}
+
+/** How the app finishes an install on the current platform. */
+export function postInstallStep(platform: string | null | undefined): PostInstallStep {
+  return /win/i.test(platform ?? "") ? "expect-exit" : "relaunch";
 }
 
 /** Headline and supporting text for the current update phase. */
@@ -77,13 +240,53 @@ export function statusCopy(state: UpdateState): { title: string; detail: string 
         detail: "A newer release of AthanScribe is ready to download.",
       };
     }
-    case "error":
+    case "downloading": {
+      const target = formatVersion(state.availableVersion);
       return {
-        title: "Update check failed",
-        detail:
-          state.error ??
-          "Could not check for updates. Try again or download the release manually from the release page.",
+        title: target ? `Downloading ${target}…` : "Downloading update…",
+        detail: "You can close and reopen this dialog without losing download progress.",
       };
+    }
+    case "downloaded": {
+      const target = formatVersion(state.availableVersion);
+      return {
+        title: target ? `${target} is downloaded and ready` : "Update is downloaded and ready",
+        detail: "Install now to update AthanScribe. The app will close and reopen automatically.",
+      };
+    }
+    case "installing": {
+      const target = formatVersion(state.availableVersion);
+      return {
+        title: target ? `Installing ${target}…` : "Installing update…",
+        detail: "AthanScribe will close and restart automatically when installation completes.",
+      };
+    }
+    case "error": {
+      const target = formatVersion(state.availableVersion) || "the update";
+      switch (state.errorOperation) {
+        case "download":
+          return {
+            title: "Update download failed",
+            detail:
+              state.error ??
+              `Could not download ${target}. Try again or download the release manually from the release page.`,
+          };
+        case "install":
+          return {
+            title: "Update install failed",
+            detail:
+              state.error ??
+              `Could not install ${target}. Try again or download the release manually from the release page.`,
+          };
+        default:
+          return {
+            title: "Update check failed",
+            detail:
+              state.error ??
+              "Could not check for updates. Try again or download the release manually from the release page.",
+          };
+      }
+    }
     case "idle":
     default:
       return {
