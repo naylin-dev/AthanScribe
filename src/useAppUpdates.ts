@@ -5,6 +5,7 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 
 import { errorMessage } from "./api";
+import type { ToastData } from "./components/Toast";
 import {
   canCheckForUpdates,
   canInstallUpdate,
@@ -26,8 +27,6 @@ import {
   type DownloadChunk,
   type UpdateState,
 } from "./appUpdates";
-
-type UpdateNotify = (kind: "success" | "error" | "info", message: string, title?: string) => void;
 
 // A hung update request must not leave Check now disabled indefinitely.
 const CHECK_TIMEOUT_MS = 30_000;
@@ -55,7 +54,10 @@ function currentPlatform(): Platform | null {
  * Owns the update session above the panel: the update handle, download
  * progress and install state survive closing and reopening the dialog.
  */
-export function useAppUpdates(currentVersion: string | null, notify: UpdateNotify): AppUpdates {
+export function useAppUpdates(
+  currentVersion: string | null,
+  notify: (kind: ToastData["kind"], message: string, title?: string) => void,
+): AppUpdates {
   const [state, setState] = useState<UpdateState>(() => initialUpdateState(currentVersion));
   const stateRef = useRef(state);
   const updateRef = useRef<Update | null>(null);
