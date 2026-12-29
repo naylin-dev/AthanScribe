@@ -1,6 +1,6 @@
 # AthanScribe
 
-မင်္ဂလာပါ — သင့်အသံကို စာသားအဖြစ်၊ သင့်စက်ပေါ်မှာတင်။
+သင့်အသံ၊ သင့်စက်၊ သင့်ကိုယ်ပိုင် စာသား။
 
 [![CI](https://github.com/naylin-dev/AthanScribe/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/naylin-dev/AthanScribe/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/badge/release-v0.1.0-blue?style=flat-square)](https://github.com/naylin-dev/AthanScribe/releases/tag/v0.1.0)
