@@ -623,7 +623,7 @@ export default function App() {
                     ? `Version ${info.version} — update available, open software updates`
                     : `Version ${info.version} — open software updates`
                 }
-                title={updatePillBadge.visible ? "Update available" : "Check for updates"}
+                title={updatePillBadge.label || "Check for updates"}
               >
                 v{info.version}
                 {updatePillBadge.visible && (
