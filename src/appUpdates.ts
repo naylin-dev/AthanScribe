@@ -81,7 +81,11 @@ export function launchToast(version: string | null | undefined): {
   };
 }
 
-/** Badge shown on the header version pill when an update is available. */
+/**
+ * Badge shown on the header version pill only in the "available" phase. Once
+ * the user starts downloading, the panel itself communicates the pending
+ * install, so the badge stays hidden.
+ */
 export function updateBadge(state: UpdateState): { visible: boolean; label: string } {
   if (state.phase === "available") {
     return { visible: true, label: "Update available" };

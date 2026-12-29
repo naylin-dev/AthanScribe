@@ -63,7 +63,7 @@ test("version labels keep a single leading v", () => {
   assert.equal(formatVersion(null), "");
 });
 
-test("badge only shows for an available update", () => {
+test("badge shows only in the available phase", () => {
   assert.deepEqual(updateBadge(baseState), { visible: false, label: "" });
   assert.deepEqual(updateBadge({ ...baseState, phase: "checking" }), {
     visible: false,
