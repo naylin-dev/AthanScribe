@@ -188,6 +188,7 @@ export default function App() {
 
   const appUpdates = useAppUpdates(info?.version ?? null, notify);
   const updatePillBadge = updateBadge(appUpdates.state);
+  const installInProgress = appUpdates.state.phase === "installing";
 
   useEffect(() => {
     void appUpdates.runLaunchCheck();
@@ -411,7 +412,7 @@ export default function App() {
   };
 
   const handleStartJob = async () => {
-    if (!audioPath) return;
+    if (!audioPath || installInProgress) return;
     setStarting(true);
     try {
       const modelId = modelChoice === "mock" ? null : modelChoice;
@@ -565,6 +566,7 @@ export default function App() {
   };
 
   const handleDownloadModel = async (modelId: string) => {
+    if (installInProgress) return;
     setDownloading((prev) => ({ ...prev, [modelId]: true }));
     setDownloadProgress((prev) => {
       const next = { ...prev };
@@ -714,6 +716,7 @@ export default function App() {
                 backendTools={backendTools}
                 starting={starting}
                 locked={running}
+                installLocked={installInProgress}
                 onPick={() => void handlePickAudio()}
                 onClear={() => {
                   setAudioPath(null);
@@ -772,6 +775,7 @@ export default function App() {
               activeModelIds={activeModelIds}
               backendTools={backendTools}
               updatingModelId={updatingModelId}
+              installInProgress={installInProgress}
               onUpdatingChange={setUpdatingModelId}
               onDownload={(modelId) => void handleDownloadModel(modelId)}
               onCancel={(modelId) => void handleCancelDownload(modelId)}
