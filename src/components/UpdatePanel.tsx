@@ -60,7 +60,7 @@ export default function UpdatePanel({ state, onClose, onCheck, onOpenReleasePage
             <span className="update-status-icon" aria-hidden="true">
               <Icon name={PHASE_ICON[state.phase]} size={22} className={checking ? "spin" : ""} />
             </span>
-            <div className="update-status-text">
+            <div className="update-status-text" aria-live="polite">
               <p className="update-status-title">{copy.title}</p>
               <p className="update-status-detail">{copy.detail}</p>
             </div>
