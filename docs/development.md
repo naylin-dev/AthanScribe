@@ -113,15 +113,22 @@ key to sign the release that introduces the new public key.
    the `version()` constant and its test in `crates/athanscribe-core/src/lib.rs`,
    `Cargo.lock`, the release badge and download paragraph in `README.md`, and
    the manual-dispatch default tag in `.github/workflows/release.yml`.
-2. Commit the bump, then push a tag (`git tag vX.Y.Z && git push origin vX.Y.Z`)
-   or run the Release workflow manually with the tag.
+2. Commit the bump, then either run the Release workflow manually with the tag
+   and the plain-text `notes` input (used for the draft release body and the
+   in-app update panel), or push a tag (`git tag vX.Y.Z && git push origin
+   vX.Y.Z`), which uses the default body.
 3. Wait for the macOS arm64, Windows and Linux builds. They attach the signed
    updater artifacts (`.app.tar.gz`, `.AppImage`, NSIS `setup.exe`, each with a
    `.sig`) and a `latest.json` index to a **draft** GitHub Release. The workflow
    never publishes the release itself.
-4. Review the draft's assets and release notes, then publish the draft. Only
-   after publishing does `releases/latest/download/latest.json` resolve, which
-   is when users start receiving the update.
+4. Review the draft's assets, then publish the draft. Only after publishing does
+   `releases/latest/download/latest.json` resolve, which is when users start
+   receiving the update. The in-app panel reads its release notes from the
+   `notes` field of `latest.json`, which is filled from the release body when
+   the workflow runs: set the `notes` input before a manual run, or update
+   `latest.json`'s `notes` field and replace that asset if you edit the draft's
+   release notes afterwards (editing the GitHub draft alone does not change the
+   manifest).
 5. Keep release notes plain text friendly: the update panel shows them as
    plain text with line breaks preserved, so short paragraphs and `-` bullets
    work best. Avoid Markdown tables, images, badges and raw HTML.

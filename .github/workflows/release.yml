@@ -7,6 +7,10 @@ on:
         description: "Release tag to create/update (for example v0.1.1)"
         required: true
         default: "v0.1.1"
+      notes:
+        description: "Plain-text release notes for the draft release and in-app updates"
+        required: false
+        default: "Desktop bundles built by the Release workflow. ffmpeg/ffprobe are not bundled; see README for runtime requirements and signing notes."
   push:
     tags:
       - "v*"
@@ -64,6 +68,8 @@ jobs:
             rust-targets: ""
 
     runs-on: ${{ matrix.platform }}
+    env:
+      RELEASE_NOTES: ${{ github.event_name == 'workflow_dispatch' && inputs.notes || 'Desktop bundles built by the Release workflow. ffmpeg/ffprobe are not bundled; see README for runtime requirements and signing notes.' }}
 
     steps:
       # SHA-256 object-format repository: checkout v6+ (v7 used here) inits
@@ -116,7 +122,7 @@ jobs:
         with:
           tagName: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
           releaseName: AthanScribe ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-          releaseBody: "Desktop bundles built by the Release workflow. ffmpeg/ffprobe are not bundled; see README for runtime requirements and signing notes."
+          releaseBody: ${{ env.RELEASE_NOTES }}
           releaseDraft: true
           prerelease: false
           includeUpdaterJson: true
