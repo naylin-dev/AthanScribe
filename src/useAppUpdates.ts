@@ -25,6 +25,9 @@ import {
 
 type UpdateNotify = (kind: "success" | "error" | "info", message: string, title?: string) => void;
 
+// A hung update request must not leave Check now disabled indefinitely.
+const CHECK_TIMEOUT_MS = 30_000;
+
 export interface AppUpdates {
   state: UpdateState;
   runLaunchCheck: () => Promise<void>;
@@ -78,7 +81,7 @@ export function useAppUpdates(currentVersion: string | null, notify: UpdateNotif
     checkBusyRef.current = true;
     setState((prev) => startCheck(prev));
     try {
-      const update = await check();
+      const update = await check({ timeout: CHECK_TIMEOUT_MS });
       if (update) {
         const release = { version: update.version, notes: update.body ?? null };
         replaceUpdate(update);

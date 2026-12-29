@@ -123,17 +123,17 @@ key to sign the release that introduces the new public key.
    after publishing does `releases/latest/download/latest.json` resolve, which
    is when users start receiving the update.
 5. Keep release notes plain text friendly: the update panel shows them as
-   pre-wrapped plain text, so short paragraphs and `-` bullets work best. Avoid
-   Markdown tables, images, badges and raw HTML.
+   plain text with line breaks preserved, so short paragraphs and `-` bullets
+   work best. Avoid Markdown tables, images, badges and raw HTML.
 
 ### Platform behavior and caveats
 
 - **First updater-enabled release:** 0.1.1 and earlier have no updater in them,
   so existing users must install the first updater-enabled release (for example
   0.1.2) manually once. Every release after that updates itself.
-- **Windows:** `latest.json` prefers the NSIS `setup.exe`
-  (`updaterJsonPreferNsis`), which installs passively with
-  `installMode: "passive"`; the MSI stays available for manual installs. The
+- **Windows:** the updater config sets `installMode: "passive"` for Windows
+  installs, and `latest.json` prefers the NSIS `setup.exe`
+  (`updaterJsonPreferNsis`); the MSI stays available for manual installs. The
   installer is not code-signed yet, so SmartScreen may warn.
 - **macOS:** bundles are unsigned. In-place replacement works for an app
   installed in `/Applications`; launching from `Downloads` or a mounted `.dmg`
