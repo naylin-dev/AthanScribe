@@ -602,7 +602,7 @@ export default function App() {
   const activeModelIds = Object.values(activeModelJobs);
   const running = Boolean(activeJobId);
   const modelDownloadActive = Object.values(downloading).some(Boolean) || updatingModelId !== null;
-  const activeWork = { transcriptionRunning: running, modelDownloadActive };
+  const activeWork = { transcriptionRunning: running || starting, modelDownloadActive };
   const installCheck = canInstallUpdate(appUpdates.state, activeWork);
   const installBlockedReason = canStartInstall(appUpdates.state) ? installCheck.reason : null;
 
