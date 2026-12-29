@@ -212,5 +212,5 @@ run.
 
 Record date, OS/arch, model files (name + size + SHA-256) and the clip used
 for each backend; attach transcript/export outputs or note where they were
-saved. Only after all four sections pass should the combined `v0.1.1` batch
-bump the versions and cut a release.
+saved. The manifest version bump to `0.1.1` is already done; only after all
+four sections pass should the combined `v0.1.1` batch be tagged and released.

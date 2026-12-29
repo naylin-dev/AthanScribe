@@ -1211,17 +1211,18 @@ for raw in sys.stdin:
         let token = CancelToken::new();
         let canceller = token.clone();
         let probe = request_file.clone();
+        let (cancel_tx, cancel_rx) = std::sync::mpsc::channel();
         tokio::spawn(async move {
             let deadline = std::time::Instant::now() + Duration::from_secs(10);
             while std::time::Instant::now() < deadline && !probe.exists() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
+            let _ = cancel_tx.send(std::time::Instant::now());
             canceller.cancel();
         });
 
         let config = PipelineConfig::new("my").with_chunk_config(chunk_config);
         let (sink, _rx) = ProgressSink::channel();
-        let started = std::time::Instant::now();
         let err = run_pipeline(
             &db,
             &job.id,
@@ -1235,13 +1236,19 @@ for raw in sys.stdin:
         )
         .await
         .expect_err("must cancel");
-        let elapsed = started.elapsed();
+        let cancel_started = cancel_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("cancel timestamp");
+        let cancel_elapsed = cancel_started.elapsed();
 
         assert!(
             matches!(err, CoreError::Cancelled),
             "unexpected error: {err:?}"
         );
-        assert!(elapsed < Duration::from_secs(5), "cancel took {elapsed:?}");
+        assert!(
+            cancel_elapsed < Duration::from_secs(5),
+            "cancel took {cancel_elapsed:?}"
+        );
         assert!(
             request_file.exists(),
             "worker never received the chunk request before cancel"

@@ -251,6 +251,19 @@ async fn build_transcriber(
     model_id: Option<&str>,
     sidecar_script: &Path,
 ) -> Result<Box<dyn Transcriber>, CoreError> {
+    let script_override = std::env::var("ATHANSCRIBE_SIDECAR_SCRIPT")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .map(PathBuf::from);
+    build_transcriber_with_script_override(db, model_id, sidecar_script, script_override).await
+}
+
+async fn build_transcriber_with_script_override(
+    db: &Database,
+    model_id: Option<&str>,
+    sidecar_script: &Path,
+    script_override: Option<PathBuf>,
+) -> Result<Box<dyn Transcriber>, CoreError> {
     let Some(model_id) = model_id else {
         return Ok(Box::new(MockTranscriber::new()));
     };
@@ -272,10 +285,6 @@ async fn build_transcriber(
             ))
         })?;
 
-    let script_override = std::env::var("ATHANSCRIBE_SIDECAR_SCRIPT")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .map(PathBuf::from);
     let backend = model.backend.unwrap_or(ModelBackend::Seamless);
 
     if backend == ModelBackend::CustomSidecar && script_override.is_none() {
@@ -1149,23 +1158,16 @@ mod tests {
             },
         )
         .expect("register custom sidecar model");
-        let previous = std::env::var_os("ATHANSCRIBE_SIDECAR_SCRIPT");
-        // SAFETY: this is the only test that mutates ATHANSCRIBE_SIDECAR_SCRIPT
-        // and it restores the previous value before returning.
-        unsafe { std::env::remove_var("ATHANSCRIBE_SIDECAR_SCRIPT") };
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("runtime");
-        let result = runtime.block_on(build_transcriber(
+        let result = runtime.block_on(build_transcriber_with_script_override(
             &db,
             Some(&model.id),
             Path::new("/unused/sidecar.py"),
+            None,
         ));
-        if let Some(previous) = previous {
-            // SAFETY: see above.
-            unsafe { std::env::set_var("ATHANSCRIBE_SIDECAR_SCRIPT", previous) };
-        }
         let err = result.err().expect("custom_sidecar without script fails");
         let message = err.to_string();
         assert!(message.contains("custom_sidecar"), "{message}");
