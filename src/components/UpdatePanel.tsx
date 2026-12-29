@@ -68,12 +68,7 @@ export default function UpdatePanel({
       ? `${downloadedText} of ${formatBytes(state.totalBytes)}`
       : `${downloadedText} downloaded`;
   const showNotes = state.phase === "available" || state.phase === "downloaded";
-  const showCheckLink =
-    state.phase === "up_to_date" ||
-    state.phase === "available" ||
-    state.phase === "downloading" ||
-    state.phase === "downloaded" ||
-    state.phase === "installing";
+  const showCheckLink = canCheck && state.phase !== "idle" && state.phase !== "checking";
 
   return (
     <div
