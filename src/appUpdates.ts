@@ -55,11 +55,16 @@ export function initialUpdateState(currentVersion: string | null): UpdateState {
   };
 }
 
+/** Trim whitespace and strip a single leading `v`/`V` from a version string. */
+function normalizeVersion(version: string | null | undefined): string {
+  return (version ?? "").trim().replace(/^v/i, "");
+}
+
 /** Display form of a version string, with a single leading `v`. */
 export function formatVersion(version: string | null | undefined): string {
-  const trimmed = (version ?? "").trim();
+  const trimmed = normalizeVersion(version);
   if (!trimmed) return "";
-  return `v${trimmed.replace(/^v/i, "")}`;
+  return `v${trimmed}`;
 }
 
 /** Whether the launch check should run for this build mode. */
@@ -104,7 +109,7 @@ export function canCheckForUpdates(state: UpdateState): boolean {
 
 /** GitHub release page for a known version, else the releases index. */
 export function releasePageUrl(version: string | null | undefined): string {
-  const trimmed = (version ?? "").trim().replace(/^v/i, "");
+  const trimmed = normalizeVersion(version);
   if (!trimmed) return RELEASES_PAGE_URL;
   return `${RELEASES_PAGE_URL}/tag/v${encodeURIComponent(trimmed)}`;
 }
@@ -280,7 +285,7 @@ export function statusCopy(state: UpdateState): { title: string; detail: string 
       };
     }
     case "available": {
-      const available = (state.availableVersion ?? "").trim().replace(/^v/i, "");
+      const available = normalizeVersion(state.availableVersion);
       return {
         title: available ? `Version ${available} is available` : "A newer version is available",
         detail: "A newer release of AthanScribe is ready to download.",
