@@ -1072,12 +1072,14 @@ mod tests {
     /// then answers each chunk request with that chunk's span and a text
     /// naming it.
     const PIPELINE_WORKER_STUB: &str = r#"
-import argparse, json, os, sys
+import argparse, json, os, sys, time
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--worker", action="store_true")
 parser.add_argument("--starts-file", default=None)
 parser.add_argument("--pid-file", default=None)
+parser.add_argument("--delay", type=float, default=0)
+parser.add_argument("--request-file", default=None)
 args, _ = parser.parse_known_args()
 
 if args.starts_file:
@@ -1093,6 +1095,11 @@ for raw in sys.stdin:
     if not raw:
         continue
     req = json.loads(raw)
+    if args.request_file:
+        with open(args.request_file, "a", encoding="utf-8") as fh:
+            fh.write("request\n")
+    if args.delay:
+        time.sleep(args.delay)
     idx = req["chunk_index"]
     print(json.dumps({"chunk_index": idx, "segments": [{
         "start_ms": req["start_ms"], "end_ms": req["end_ms"],
@@ -1173,6 +1180,95 @@ for raw in sys.stdin:
                 .map(|status| status.success())
                 .unwrap_or(false);
             assert!(!alive, "sidecar worker {pid} still running after the job");
+        }
+    }
+
+    #[tokio::test]
+    async fn pipeline_sidecar_worker_cancel_marks_job_cancelled_and_reaps_worker() {
+        if !ffmpeg_available() || !python_available() {
+            eprintln!("skipping: ffmpeg/ffprobe or python3 not installed");
+            return;
+        }
+        let (work, chunk_config) = pipeline_fixture();
+        let source = work.path().join("source.wav");
+        let db = Database::open_in_memory().expect("db");
+        let job = db
+            .create_job(source.to_string_lossy().as_ref())
+            .expect("job");
+        let run = db.create_run(&job.id, None).expect("run");
+        let script = work.path().join("pipeline_worker_cancel.py");
+        std::fs::write(&script, PIPELINE_WORKER_STUB).expect("script");
+        let pid_file = work.path().join("pid.txt");
+        let request_file = work.path().join("requests.txt");
+
+        let transcriber = crate::asr::PythonSidecarTranscriber::new("python3", &script)
+            .with_arg("--delay")
+            .with_arg("30")
+            .with_arg("--pid-file")
+            .with_arg(pid_file.to_string_lossy())
+            .with_arg("--request-file")
+            .with_arg(request_file.to_string_lossy());
+        let token = CancelToken::new();
+        let canceller = token.clone();
+        let probe = request_file.clone();
+        tokio::spawn(async move {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while std::time::Instant::now() < deadline && !probe.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            canceller.cancel();
+        });
+
+        let config = PipelineConfig::new("my").with_chunk_config(chunk_config);
+        let (sink, _rx) = ProgressSink::channel();
+        let started = std::time::Instant::now();
+        let err = run_pipeline(
+            &db,
+            &job.id,
+            &run.id,
+            &source,
+            &transcriber,
+            &config,
+            &work.path().join("run-work"),
+            Some(&token),
+            &sink,
+        )
+        .await
+        .expect_err("must cancel");
+        let elapsed = started.elapsed();
+
+        assert!(
+            matches!(err, CoreError::Cancelled),
+            "unexpected error: {err:?}"
+        );
+        assert!(elapsed < Duration::from_secs(5), "cancel took {elapsed:?}");
+        assert!(
+            request_file.exists(),
+            "worker never received the chunk request before cancel"
+        );
+        assert_eq!(
+            db.get_job(&job.id).expect("job").status,
+            JobStatus::Cancelled
+        );
+        assert_eq!(
+            db.get_run(&run.id).expect("run").status,
+            RunStatus::Cancelled
+        );
+        assert!(db.list_segments(&run.id).expect("segments").is_empty());
+        #[cfg(unix)]
+        if let Some(pid) = std::fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|text| text.trim().parse::<u32>().ok())
+        {
+            let alive = std::process::Command::new("kill")
+                .arg("-0")
+                .arg(pid.to_string())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|status| status.success())
+                .unwrap_or(false);
+            assert!(!alive, "sidecar worker {pid} still running after cancel");
         }
     }
 

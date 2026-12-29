@@ -280,7 +280,8 @@ async fn build_transcriber(
 
     if backend == ModelBackend::CustomSidecar && script_override.is_none() {
         return Err(CoreError::Model(format!(
-            "model `{}` uses the custom_sidecar backend but no sidecar script is configured;              set ATHANSCRIBE_SIDECAR_SCRIPT to a script that implements the AthanScribe JSON protocol",
+            "model `{}` uses the custom_sidecar backend but no sidecar script is configured; \
+             set ATHANSCRIBE_SIDECAR_SCRIPT to a script that implements the AthanScribe JSON protocol",
             model.name
         )));
     }
@@ -1125,6 +1126,51 @@ mod tests {
             matches!(err, CoreError::Model(ref message) if message.contains("projector file")),
             "got {err:?}"
         );
+    }
+
+    #[test]
+    fn custom_sidecar_without_script_reports_actionable_error() {
+        let work =
+            athanscribe_core::TempWorkDir::new("athanscribe-cmd-custom-sidecar").expect("temp dir");
+        let db = Database::open(work.path().join("athanscribe.db")).expect("db");
+        let weights = work.path().join("model.bin");
+        std::fs::write(&weights, b"weights").expect("model file");
+        let model = register_custom_model_core(
+            &db,
+            &CustomModelSpec {
+                name: "My Custom Sidecar".to_string(),
+                backend: ModelBackend::CustomSidecar,
+                source_kind: ModelSourceKind::LocalFile,
+                model_path: weights.to_string_lossy().to_string(),
+                vocab_path: None,
+                projector_path: None,
+                extra_args: None,
+                language: None,
+            },
+        )
+        .expect("register custom sidecar model");
+        let previous = std::env::var_os("ATHANSCRIBE_SIDECAR_SCRIPT");
+        // SAFETY: this is the only test that mutates ATHANSCRIBE_SIDECAR_SCRIPT
+        // and it restores the previous value before returning.
+        unsafe { std::env::remove_var("ATHANSCRIBE_SIDECAR_SCRIPT") };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let result = runtime.block_on(build_transcriber(
+            &db,
+            Some(&model.id),
+            Path::new("/unused/sidecar.py"),
+        ));
+        if let Some(previous) = previous {
+            // SAFETY: see above.
+            unsafe { std::env::set_var("ATHANSCRIBE_SIDECAR_SCRIPT", previous) };
+        }
+        let err = result.err().expect("custom_sidecar without script fails");
+        let message = err.to_string();
+        assert!(message.contains("custom_sidecar"), "{message}");
+        assert!(message.contains("ATHANSCRIBE_SIDECAR_SCRIPT"), "{message}");
+        assert!(message.contains("configured; set"), "{message}");
     }
 
     #[test]

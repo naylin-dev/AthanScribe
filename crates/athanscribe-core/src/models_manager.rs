@@ -3645,6 +3645,15 @@ mod tests {
             )?;
             insert_model_fixture(
                 conn,
+                "hf-test-model",
+                "HF model",
+                "qwen3_asr",
+                "Apache-2.0",
+                false,
+                "hf_download",
+            )?;
+            insert_model_fixture(
+                conn,
                 "local-user-model",
                 "User model",
                 "onnx",
@@ -3670,6 +3679,10 @@ mod tests {
             .expect("verified entry kept");
         assert!(refreshed.installed, "install state is preserved");
         assert_eq!(refreshed.name, "Freococo Myanmar ASR (ONNX, verified)");
+        let hf = db
+            .get_model("hf-test-model")
+            .expect("uninstalled hf_download row kept");
+        assert_eq!(hf.source_kind, ModelSourceKind::HfDownload);
         assert!(
             db.get_model("local-user-model").is_ok(),
             "custom rows are kept"
