@@ -10,6 +10,7 @@ const { outputText } = ts.transpileModule(source, {
 const {
   canCheckForUpdates,
   canInstallUpdate,
+  completeDownload,
   downloadPercent,
   failUpdate,
   formatVersion,
@@ -307,13 +308,16 @@ test("download transitions reset progress, accumulate chunks and mark completion
   assert.equal(chunk2.totalBytes, 2000);
   assert.equal(downloadPercent(chunk2.downloadedBytes, chunk2.totalBytes), 60);
 
-  const finished = nextDownloadState(chunk2, { kind: "finished" });
-  assert.equal(finished.phase, "downloaded");
-  assert.equal(finished.downloadedBytes, 1200);
-  assert.equal(finished.totalBytes, 2000);
+  const completed = completeDownload(chunk2);
+  assert.equal(completed.phase, "downloaded");
+  assert.equal(completed.downloadedBytes, 1200);
+  assert.equal(completed.totalBytes, 2000);
 
-  const late = nextDownloadState(finished, { kind: "progress", chunkLength: 100 });
-  assert.equal(late, finished);
+  const late = nextDownloadState(completed, { kind: "progress", chunkLength: 100 });
+  assert.equal(late, completed);
+
+  const completedWhenIdle = completeDownload(available);
+  assert.equal(completedWhenIdle, available);
 
   const ignored = nextDownloadState(available, { kind: "progress", chunkLength: 100 });
   assert.equal(ignored, available);

@@ -32,8 +32,7 @@ export interface UpdateRelease {
 
 export type DownloadChunk =
   | { kind: "started"; contentLength: number | null }
-  | { kind: "progress"; chunkLength: number }
-  | { kind: "finished" };
+  | { kind: "progress"; chunkLength: number };
 
 export interface ActiveWork {
   transcriptionRunning: boolean;
@@ -152,11 +151,18 @@ export function nextDownloadState(state: UpdateState, chunk: DownloadChunk): Upd
         ...state,
         downloadedBytes: state.downloadedBytes + Math.max(0, chunk.chunkLength),
       };
-    case "finished":
-      return { ...state, phase: "downloaded" };
     default:
       return state;
   }
+}
+
+/**
+ * Mark the download complete once the download call itself resolves, which is
+ * when the verified bytes are actually installed-ready.
+ */
+export function completeDownload(state: UpdateState): UpdateState {
+  if (state.phase !== "downloading") return state;
+  return { ...state, phase: "downloaded" };
 }
 
 /** Record a check, download or install failure while keeping the target version. */

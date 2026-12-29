@@ -6,6 +6,7 @@ import { check, type Update } from "@tauri-apps/plugin-updater";
 import { errorMessage } from "./api";
 import {
   canCheckForUpdates,
+  completeDownload,
   failUpdate,
   initialUpdateState,
   nextCheckState,
@@ -109,18 +110,16 @@ export function useAppUpdates(currentVersion: string | null, notify: UpdateNotif
     setState((prev) => startDownload(prev));
     try {
       await update.download((event) => {
+        // Completion is driven by the download promise resolving, after the
+        // plugin has verified the bytes and stored them for install.
+        if (event.event === "Finished") return;
         const chunk: DownloadChunk =
           event.event === "Started"
             ? { kind: "started", contentLength: event.data.contentLength ?? null }
-            : event.event === "Progress"
-              ? { kind: "progress", chunkLength: event.data.chunkLength }
-              : { kind: "finished" };
+            : { kind: "progress", chunkLength: event.data.chunkLength };
         setState((prev) => nextDownloadState(prev, chunk));
       });
-      // Safety net in case the stream resolves without a Finished event.
-      setState((prev) =>
-        prev.phase === "downloading" ? nextDownloadState(prev, { kind: "finished" }) : prev,
-      );
+      setState((prev) => completeDownload(prev));
     } catch (error) {
       setState((prev) => failUpdate(prev, "download", errorMessage(error)));
     } finally {
