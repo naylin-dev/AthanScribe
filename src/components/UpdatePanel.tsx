@@ -44,6 +44,39 @@ function CloseButton({ primary = false, onClose }: { primary?: boolean; onClose:
   );
 }
 
+function BlockedInstallButton({
+  reason,
+  blocked,
+  onClick,
+  icon,
+  label,
+}: {
+  reason: string | null;
+  blocked: boolean;
+  onClick: () => void;
+  icon: IconName;
+  label: string;
+}) {
+  return (
+    <span
+      className="update-install-wrap"
+      title={reason ?? undefined}
+      data-tip={reason ?? undefined}
+    >
+      <button
+        type="button"
+        className="btn btn-primary"
+        onClick={onClick}
+        disabled={blocked}
+        aria-describedby={blocked ? "update-install-blocked" : undefined}
+      >
+        <Icon name={icon} size={15} />
+        {label}
+      </button>
+    </span>
+  );
+}
+
 export default function UpdatePanel({
   state,
   installBlockedReason,
@@ -204,43 +237,25 @@ export default function UpdatePanel({
             ) : state.phase === "downloaded" ? (
               <>
                 <CloseButton onClose={onClose} />
-                <span
-                  className="update-install-wrap"
-                  title={installBlockedReason ?? undefined}
-                  data-tip={installBlockedReason ?? undefined}
-                >
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={onInstall}
-                    disabled={installBlocked}
-                    aria-describedby={installBlocked ? "update-install-blocked" : undefined}
-                  >
-                    <Icon name="download" size={15} />
-                    Install and restart
-                  </button>
-                </span>
+                <BlockedInstallButton
+                  reason={installBlockedReason}
+                  blocked={installBlocked}
+                  onClick={onInstall}
+                  icon="download"
+                  label="Install and restart"
+                />
               </>
             ) : state.phase === "error" ? (
               <>
                 <CloseButton onClose={onClose} />
                 {state.errorOperation === "install" ? (
-                  <span
-                    className="update-install-wrap"
-                    title={installBlockedReason ?? undefined}
-                    data-tip={installBlockedReason ?? undefined}
-                  >
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      onClick={onRetry}
-                      disabled={installBlocked}
-                      aria-describedby={installBlocked ? "update-install-blocked" : undefined}
-                    >
-                      <Icon name="refresh" size={15} />
-                      Retry
-                    </button>
-                  </span>
+                  <BlockedInstallButton
+                    reason={installBlockedReason}
+                    blocked={installBlocked}
+                    onClick={onRetry}
+                    icon="refresh"
+                    label="Retry"
+                  />
                 ) : (
                   <button type="button" className="btn btn-primary" onClick={onRetry}>
                     <Icon name="refresh" size={15} />
