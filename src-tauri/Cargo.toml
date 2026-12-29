@@ -16,6 +16,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2.13.1", features = [] }
 serde = { version = "1", features = ["derive"] }
+# Required at compile time by tauri::generate_context! for the `plugins` block in tauri.conf.json.
 serde_json = "1"
 athanscribe-core = { path = "../crates/athanscribe-core" }
 tauri-plugin-dialog = "2"
