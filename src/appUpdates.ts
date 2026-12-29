@@ -135,10 +135,17 @@ export function nextCheckState(state: UpdateState, release: UpdateRelease | null
   };
 }
 
+/** Whether a download can start: an available update or a failed download retry. */
+export function canStartDownload(state: UpdateState): boolean {
+  return (
+    state.phase === "available" ||
+    (state.phase === "error" && state.errorOperation === "download")
+  );
+}
+
 /** Begin downloading from an available update or a failed download. */
 export function startDownload(state: UpdateState): UpdateState {
-  const retryingDownload = state.phase === "error" && state.errorOperation === "download";
-  if (state.phase !== "available" && !retryingDownload) return state;
+  if (!canStartDownload(state)) return state;
   return {
     ...state,
     phase: "downloading",
@@ -188,10 +195,17 @@ export function failUpdate(
   return { ...state, phase: "error", error: message, errorOperation: operation };
 }
 
+/** Whether an install can start: a downloaded update or a failed install retry. */
+export function canStartInstall(state: UpdateState): boolean {
+  return (
+    state.phase === "downloaded" ||
+    (state.phase === "error" && state.errorOperation === "install")
+  );
+}
+
 /** Begin installing from a downloaded update or a failed install. */
 export function startInstall(state: UpdateState): UpdateState {
-  const retryingInstall = state.phase === "error" && state.errorOperation === "install";
-  if (state.phase !== "downloaded" && !retryingInstall) return state;
+  if (!canStartInstall(state)) return state;
   return { ...state, phase: "installing", error: null, errorOperation: null };
 }
 
@@ -219,10 +233,7 @@ export function canInstallUpdate(
   if (state.phase === "installing") {
     return { allowed: false, reason: "Installation is already in progress." };
   }
-  const installEligible =
-    state.phase === "downloaded" ||
-    (state.phase === "error" && state.errorOperation === "install");
-  if (!installEligible) {
+  if (!canStartInstall(state)) {
     return { allowed: false, reason: "The update has not finished downloading." };
   }
   if (work.transcriptionRunning) {

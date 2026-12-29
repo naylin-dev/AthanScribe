@@ -7,6 +7,7 @@ import { errorMessage } from "./api";
 import {
   canCheckForUpdates,
   canInstallUpdate,
+  canStartDownload,
   completeDownload,
   failUpdate,
   initialUpdateState,
@@ -121,10 +122,7 @@ export function useAppUpdates(currentVersion: string | null, notify: UpdateNotif
   const downloadUpdate = useCallback(async () => {
     if (downloadBusyRef.current) return;
     const current = stateRef.current;
-    const allowed =
-      current.phase === "available" ||
-      (current.phase === "error" && current.errorOperation === "download");
-    if (!allowed) return;
+    if (!canStartDownload(current)) return;
     const update = updateRef.current;
     if (!update) {
       setState((prev) =>

@@ -11,7 +11,7 @@ import ModelsView from "./components/ModelsView";
 import Toast, { type ToastData } from "./components/Toast";
 import TranscriptEditor from "./components/TranscriptEditor";
 import UpdatePanel from "./components/UpdatePanel";
-import { canInstallUpdate, updateBadge } from "./appUpdates";
+import { canInstallUpdate, canStartInstall, updateBadge } from "./appUpdates";
 import { useAppUpdates } from "./useAppUpdates";
 import { resolveStartOutcome } from "./jobStart";
 import { updateStatesById } from "./modelUpdates";
@@ -604,10 +604,7 @@ export default function App() {
   const modelDownloadActive = Object.values(downloading).some(Boolean) || updatingModelId !== null;
   const activeWork = { transcriptionRunning: running, modelDownloadActive };
   const installCheck = canInstallUpdate(appUpdates.state, activeWork);
-  const installEligible =
-    appUpdates.state.phase === "downloaded" ||
-    (appUpdates.state.phase === "error" && appUpdates.state.errorOperation === "install");
-  const installBlockedReason = installEligible ? installCheck.reason : null;
+  const installBlockedReason = canStartInstall(appUpdates.state) ? installCheck.reason : null;
 
   return (
     <div className="app-shell">

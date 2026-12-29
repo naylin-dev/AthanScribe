@@ -10,6 +10,8 @@ const { outputText } = ts.transpileModule(source, {
 const {
   canCheckForUpdates,
   canInstallUpdate,
+  canStartDownload,
+  canStartInstall,
   completeDownload,
   downloadPercent,
   failUpdate,
@@ -264,6 +266,36 @@ test("download percentage is omitted when the total is unknown", () => {
   assert.equal(downloadPercent(1, 3), 33);
   assert.equal(downloadPercent(150, 100), 100);
   assert.equal(downloadPercent(-10, 100), 0);
+});
+
+test("download and install eligibility predicates share the retry rules", () => {
+  const available = { ...baseState, phase: "available", availableVersion: "1.5.0" };
+  const downloadError = {
+    ...baseState,
+    phase: "error",
+    errorOperation: "download",
+    availableVersion: "1.5.0",
+  };
+  const checkError = { ...baseState, phase: "error", errorOperation: "check" };
+  const installError = {
+    ...downloadedState,
+    phase: "error",
+    errorOperation: "install",
+  };
+
+  assert.equal(canStartDownload(available), true);
+  assert.equal(canStartDownload(downloadError), true);
+  assert.equal(canStartDownload(baseState), false);
+  assert.equal(canStartDownload(downloadedState), false);
+  assert.equal(canStartDownload(installError), false);
+  assert.equal(canStartDownload(checkError), false);
+
+  assert.equal(canStartInstall(downloadedState), true);
+  assert.equal(canStartInstall(installError), true);
+  assert.equal(canStartInstall(baseState), false);
+  assert.equal(canStartInstall(available), false);
+  assert.equal(canStartInstall(downloadError), false);
+  assert.equal(canStartInstall(checkError), false);
 });
 
 test("check transitions only run when a check is allowed", () => {
