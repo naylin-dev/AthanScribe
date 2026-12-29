@@ -61,7 +61,7 @@ export function useAppUpdates(
   const [state, setState] = useState<UpdateState>(() => initialUpdateState(currentVersion));
   const stateRef = useRef(state);
   const updateRef = useRef<Update | null>(null);
-  const installedRef = useRef(false);
+  const installSucceededRef = useRef(false);
   const checkBusyRef = useRef(false);
   const downloadBusyRef = useRef(false);
   const installBusyRef = useRef(false);
@@ -96,12 +96,12 @@ export function useAppUpdates(
       if (update) {
         const release = { version: update.version, notes: update.body ?? null };
         replaceUpdate(update);
-        installedRef.current = false;
+        installSucceededRef.current = false;
         setState((prev) => nextCheckState(prev, release));
         return release;
       }
       replaceUpdate(null);
-      installedRef.current = false;
+      installSucceededRef.current = false;
       setState((prev) => nextCheckState(prev, null));
       return null;
     } catch (error) {
@@ -139,7 +139,7 @@ export function useAppUpdates(
       return;
     }
     downloadBusyRef.current = true;
-    installedRef.current = false;
+    installSucceededRef.current = false;
     setState((prev) => startDownload(prev));
     try {
       await update.download((event) => {
@@ -167,7 +167,7 @@ export function useAppUpdates(
     installBusyRef.current = true;
     setState((prev) => startInstall(prev));
     try {
-      if (installedRef.current) {
+      if (installSucceededRef.current) {
         // Install already succeeded; only the restart step failed last time.
         await relaunch();
       } else {
@@ -176,7 +176,7 @@ export function useAppUpdates(
           throw new Error("The downloaded update is no longer available. Check again.");
         }
         await update.install();
-        installedRef.current = true;
+        installSucceededRef.current = true;
         // Windows exits the app while installing; macOS/Linux need a relaunch.
         if (postInstallStep(currentPlatform()) === "relaunch") {
           await relaunch();
