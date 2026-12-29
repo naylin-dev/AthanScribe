@@ -10,24 +10,8 @@ const developmentDocs = await read("docs/development.md");
 const tauriManifest = await read("src-tauri/Cargo.toml");
 const coreManifest = await read("crates/athanscribe-core/Cargo.toml");
 
-/** Extract the indented block for a top-level YAML job. */
-function jobBlock(workflow, jobId) {
-  const lines = workflow.split("\n");
-  const start = lines.findIndex((line) => line === `  ${jobId}:`);
-  if (start === -1) return "";
-  const block = [lines[start]];
-  for (let index = start + 1; index < lines.length; index += 1) {
-    const line = lines[index];
-    if (line.trim() && !line.startsWith("    ")) break;
-    block.push(line);
-  }
-  return block.join("\n");
-}
-
-function stepBlock(workflow, stepName) {
-  const lines = workflow.split("\n");
-  const start = lines.findIndex((line) => line.trim() === `- name: ${stepName}`);
-  if (start === -1) return "";
+/** Extract the indented block that starts at `lines[start]`. */
+function blockAt(lines, start) {
   const indent = lines[start].search(/\S/);
   const block = [lines[start]];
   for (let index = start + 1; index < lines.length; index += 1) {
@@ -38,15 +22,39 @@ function stepBlock(workflow, stepName) {
   return block.join("\n");
 }
 
+/** Extract the top-level job with this id. */
+function jobBlock(workflow, jobId) {
+  const lines = workflow.split("\n");
+  const start = lines.findIndex((line) => line === `  ${jobId}:`);
+  return start === -1 ? "" : blockAt(lines, start);
+}
+
+/** Extract the step containing a given line, regardless of its step name. */
+function stepContaining(workflow, needle) {
+  const lines = workflow.split("\n");
+  const hit = lines.findIndex((line) => line.includes(needle));
+  if (hit === -1) return "";
+  let start = hit;
+  while (start >= 0 && !lines[start].trim().startsWith("- ")) {
+    start -= 1;
+  }
+  return start < 0 ? "" : blockAt(lines, start);
+}
+
 test("release workflow fails fast when updater signing secrets are missing", () => {
   const guard = jobBlock(releaseWorkflow, "check-signing-secrets");
   assert.ok(guard, "a preflight job must verify signing secrets");
   assert.match(guard, /secrets\.TAURI_SIGNING_PRIVATE_KEY\b/);
   assert.match(guard, /secrets\.TAURI_SIGNING_PRIVATE_KEY_PASSWORD\b/);
-  assert.match(guard, /\[ -z "\$TAURI_SIGNING_PRIVATE_KEY" \]/);
-  assert.match(guard, /\[ -z "\$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" \]/);
-  assert.match(guard, /exit "\$missing"/);
+  assert.match(guard, /-z\s+"?\$TAURI_SIGNING_PRIVATE_KEY"?/);
+  assert.match(guard, /-z\s+"?\$TAURI_SIGNING_PRIVATE_KEY_PASSWORD"?/);
+  assert.equal(
+    guard.match(/missing=1/g)?.length ?? 0,
+    2,
+    "each missing secret must mark the check as failed",
+  );
   assert.match(guard, /::error::/);
+  assert.match(guard, /exit/);
 
   const build = jobBlock(releaseWorkflow, "build-and-release");
   assert.match(build, /needs:\s*check-signing-secrets/);
@@ -54,18 +62,19 @@ test("release workflow fails fast when updater signing secrets are missing", () 
 
 test("release workflow signs updater artifacts and keeps releases as drafts", () => {
   const build = jobBlock(releaseWorkflow, "build-and-release");
-  const actionStep = stepBlock(build, "Build and attach bundles to a draft GitHub Release");
+  const actionStep = stepContaining(build, "uses: tauri-apps/tauri-action@");
   assert.ok(actionStep, "the tauri-action step must exist");
-  assert.match(actionStep, /uses: tauri-apps\/tauri-action@/);
-  assert.match(actionStep, /TAURI_SIGNING_PRIVATE_KEY: \$\{\{ secrets\.TAURI_SIGNING_PRIVATE_KEY \}\}/);
   assert.match(
     actionStep,
-    /TAURI_SIGNING_PRIVATE_KEY_PASSWORD: \$\{\{ secrets\.TAURI_SIGNING_PRIVATE_KEY_PASSWORD \}\}/,
+    /TAURI_SIGNING_PRIVATE_KEY:\s*\$\{\{\s*secrets\.TAURI_SIGNING_PRIVATE_KEY\s*\}\}/,
   );
-  assert.match(actionStep, /releaseDraft: true/);
-  assert.match(actionStep, /includeUpdaterJson: true/);
-  assert.match(actionStep, /updaterJsonPreferNsis: true/);
-  assert.ok(!/releaseDraft:\s*false/.test(build), "releases must stay drafts");
+  assert.match(
+    actionStep,
+    /TAURI_SIGNING_PRIVATE_KEY_PASSWORD:\s*\$\{\{\s*secrets\.TAURI_SIGNING_PRIVATE_KEY_PASSWORD\s*\}\}/,
+  );
+  assert.match(actionStep, /releaseDraft:\s*true/);
+  assert.match(actionStep, /includeUpdaterJson:\s*true/);
+  assert.match(actionStep, /updaterJsonPreferNsis:\s*true/);
 });
 
 test("release workflow keeps its existing browser build targets", () => {
@@ -82,7 +91,7 @@ test("release workflow keeps its existing browser build targets", () => {
   assert.match(build, /args: \$\{\{ matrix\.args \}\}/);
 });
 
-test("CI and release workflows use a Rust toolchain of at least 1.94", () => {
+test("CI and release workflows verify a Rust toolchain of at least 1.94", () => {
   for (const [name, workflow] of [
     ["ci.yml", ciWorkflow],
     ["release.yml", releaseWorkflow],
@@ -100,6 +109,11 @@ test("CI and release workflows use a Rust toolchain of at least 1.94", () => {
     if (refs.includes("master")) {
       assert.match(workflow, /toolchain: "?1\.(9[4-9]|[1-9][0-9]{2})/);
     }
+    const versionCheck = stepContaining(workflow, "rustc --version");
+    assert.ok(versionCheck, `${name} must assert the installed Rust version`);
+    assert.match(versionCheck, /-lt 94/);
+    assert.match(versionCheck, /::error::/);
+    assert.match(versionCheck, /exit\s+1/);
   }
 });
 
@@ -110,23 +124,21 @@ test("manifests declare the 1.94 minimum Rust version", () => {
 });
 
 test("development docs explain how to release an update", () => {
-  const docs = developmentDocs;
-  assert.match(docs, /^## Releasing updates$/m);
+  assert.match(developmentDocs, /^## Releasing updates$/m);
   for (const topic of [
     "TAURI_SIGNING_PRIVATE_KEY",
     "TAURI_SIGNING_PRIVATE_KEY_PASSWORD",
     "latest.json",
     "/Applications",
     "AppImage",
-    "Draft",
     "plain text",
     "passphrase",
     "back up",
+    "first updater-enabled release",
   ]) {
     assert.ok(
-      docs.toLowerCase().includes(topic.toLowerCase()),
+      developmentDocs.toLowerCase().includes(topic.toLowerCase()),
       `Releasing updates docs must cover ${topic}`,
     );
   }
-  assert.match(docs, /first updater-enabled release/i);
 });

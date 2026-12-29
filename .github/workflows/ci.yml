@@ -38,11 +38,24 @@ jobs:
             libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
             patchelf libxdo-dev pkg-config ffmpeg
 
-      # Rust `stable` is always newer than the 1.94 minimum declared in the
-      # Cargo manifests; the updater plugin requires 1.94+.
+      # `stable` is installed, then asserted to be at least the 1.94 minimum
+      # declared in the Cargo manifests (required by the updater plugin).
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+
+      - name: Verify Rust meets minimum version (1.94)
+        shell: bash
+        run: |
+          version=$(rustc --version | cut -d' ' -f2)
+          major=${version%%.*}
+          minor=${version#*.}
+          minor=${minor%%.*}
+          if [ "$major" -lt 1 ] || { [ "$major" -eq 1 ] && [ "$minor" -lt 94 ]; }; then
+            echo "::error::Rust $version is older than the required minimum 1.94"
+            exit 1
+          fi
+          echo "rustc $version meets the 1.94 minimum"
       - uses: Swatinem/rust-cache@v2
 
       - name: Check workspace
