@@ -439,6 +439,71 @@ mod tests {
     }
 
     #[test]
+    fn initialize_prunes_stale_catalog_rows_and_keeps_user_models() {
+        let work = athanscribe_core::TempWorkDir::new("athanscribe-state-prune").expect("temp dir");
+        let app_data = work.path().to_path_buf();
+        {
+            let db = Database::open(app_data.join("athanscribe.db")).expect("seed db");
+            db.with_transaction(|conn| {
+                conn.execute(
+                    "INSERT INTO models
+                        (id, name, language, version, path, description, backend, license, size_bytes, sha256,
+                         installed, created_at, source_kind)
+                     VALUES ('omniasr-burmese-gguf', 'OmniASR', 'my', NULL, NULL, 'placeholder', 'gguf',
+                             'CC BY-NC 4.0', 1100000000, NULL, 0, 1, 'catalog')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .expect("seed stale catalog row");
+
+            let mut hf = athanscribe_core::ModelMetadata::new("HF user model", "my");
+            hf.id = "hf-user-row".to_string();
+            hf.source_kind = athanscribe_core::ModelSourceKind::HfDownload;
+            hf.backend = Some(athanscribe_core::ModelBackend::Qwen3Asr);
+            db.save_model(&hf).expect("save hf row");
+
+            let mut custom = athanscribe_core::ModelMetadata::new("Custom user model", "my");
+            custom.id = "custom-user-row".to_string();
+            custom.source_kind = athanscribe_core::ModelSourceKind::LocalFile;
+            custom.backend = Some(athanscribe_core::ModelBackend::Onnx);
+            custom.installed = true;
+            db.save_model(&custom).expect("save custom row");
+
+            let mut installed =
+                athanscribe_core::ModelMetadata::new("Installed catalog model", "my");
+            installed.id = "installed-user-row".to_string();
+            installed.source_kind = athanscribe_core::ModelSourceKind::Catalog;
+            installed.backend = Some(athanscribe_core::ModelBackend::Onnx);
+            installed.installed = true;
+            db.save_model(&installed).expect("save installed row");
+        }
+
+        let state = AppState::initialize(app_data).expect("initialize");
+        assert!(
+            state
+                .db_op(|db| Ok(db.get_model("omniasr-burmese-gguf").is_err()))
+                .expect("query stale row"),
+            "stale placeholder catalog row is pruned on startup"
+        );
+        let hf = state
+            .db_op(|db| db.get_model("hf-user-row"))
+            .expect("hf_download row kept");
+        assert_eq!(
+            hf.source_kind,
+            athanscribe_core::ModelSourceKind::HfDownload
+        );
+        assert!(
+            state.db_op(|db| db.get_model("custom-user-row")).is_ok(),
+            "custom row kept"
+        );
+        let installed = state
+            .db_op(|db| db.get_model("installed-user-row"))
+            .expect("installed catalog row kept");
+        assert!(installed.installed);
+    }
+
+    #[test]
     fn initialize_refuses_a_second_instance_sharing_app_data() {
         let work = athanscribe_core::TempWorkDir::new("athanscribe-state-lock").expect("temp dir");
         let app_data = work.path().to_path_buf();

@@ -251,6 +251,19 @@ async fn build_transcriber(
     model_id: Option<&str>,
     sidecar_script: &Path,
 ) -> Result<Box<dyn Transcriber>, CoreError> {
+    let script_override = std::env::var("ATHANSCRIBE_SIDECAR_SCRIPT")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .map(PathBuf::from);
+    build_transcriber_with_script_override(db, model_id, sidecar_script, script_override).await
+}
+
+async fn build_transcriber_with_script_override(
+    db: &Database,
+    model_id: Option<&str>,
+    sidecar_script: &Path,
+    script_override: Option<PathBuf>,
+) -> Result<Box<dyn Transcriber>, CoreError> {
     let Some(model_id) = model_id else {
         return Ok(Box::new(MockTranscriber::new()));
     };
@@ -272,15 +285,12 @@ async fn build_transcriber(
             ))
         })?;
 
-    let script_override = std::env::var("ATHANSCRIBE_SIDECAR_SCRIPT")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .map(PathBuf::from);
     let backend = model.backend.unwrap_or(ModelBackend::Seamless);
 
     if backend == ModelBackend::CustomSidecar && script_override.is_none() {
         return Err(CoreError::Model(format!(
-            "model `{}` uses the custom_sidecar backend but no sidecar script is configured;              set ATHANSCRIBE_SIDECAR_SCRIPT to a script that implements the AthanScribe JSON protocol",
+            "model `{}` uses the custom_sidecar backend but no sidecar script is configured; \
+             set ATHANSCRIBE_SIDECAR_SCRIPT to a script that implements the AthanScribe JSON protocol",
             model.name
         )));
     }
@@ -1125,6 +1135,44 @@ mod tests {
             matches!(err, CoreError::Model(ref message) if message.contains("projector file")),
             "got {err:?}"
         );
+    }
+
+    #[test]
+    fn custom_sidecar_without_script_reports_actionable_error() {
+        let work =
+            athanscribe_core::TempWorkDir::new("athanscribe-cmd-custom-sidecar").expect("temp dir");
+        let db = Database::open(work.path().join("athanscribe.db")).expect("db");
+        let weights = work.path().join("model.bin");
+        std::fs::write(&weights, b"weights").expect("model file");
+        let model = register_custom_model_core(
+            &db,
+            &CustomModelSpec {
+                name: "My Custom Sidecar".to_string(),
+                backend: ModelBackend::CustomSidecar,
+                source_kind: ModelSourceKind::LocalFile,
+                model_path: weights.to_string_lossy().to_string(),
+                vocab_path: None,
+                projector_path: None,
+                extra_args: None,
+                language: None,
+            },
+        )
+        .expect("register custom sidecar model");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let result = runtime.block_on(build_transcriber_with_script_override(
+            &db,
+            Some(&model.id),
+            Path::new("/unused/sidecar.py"),
+            None,
+        ));
+        let err = result.err().expect("custom_sidecar without script fails");
+        let message = err.to_string();
+        assert!(message.contains("custom_sidecar"), "{message}");
+        assert!(message.contains("ATHANSCRIBE_SIDECAR_SCRIPT"), "{message}");
+        assert!(message.contains("configured; set"), "{message}");
     }
 
     #[test]
