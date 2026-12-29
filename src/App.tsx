@@ -190,6 +190,10 @@ export default function App() {
   const updatePillBadge = updateBadge(appUpdates.state);
 
   useEffect(() => {
+    void appUpdates.runLaunchCheck();
+  }, [appUpdates.runLaunchCheck]);
+
+  useEffect(() => {
     selectedJobIdRef.current = selectedJobId;
   }, [selectedJobId]);
 

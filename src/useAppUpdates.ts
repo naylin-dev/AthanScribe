@@ -9,11 +9,13 @@ import {
   completeDownload,
   failUpdate,
   initialUpdateState,
+  launchToast,
   nextCheckState,
   nextDownloadState,
   postInstallStep,
   releasePageUrl,
   retryOperation,
+  shouldRunLaunchCheck,
   startCheck,
   startDownload,
   startInstall,
@@ -25,6 +27,7 @@ type UpdateNotify = (kind: "success" | "error" | "info", message: string, title?
 
 export interface AppUpdates {
   state: UpdateState;
+  runLaunchCheck: () => Promise<void>;
   checkForUpdates: () => Promise<void>;
   downloadUpdate: () => Promise<void>;
   installUpdate: () => Promise<void>;
@@ -48,6 +51,7 @@ export function useAppUpdates(currentVersion: string | null, notify: UpdateNotif
   const checkBusyRef = useRef(false);
   const downloadBusyRef = useRef(false);
   const installBusyRef = useRef(false);
+  const launchCheckStartedRef = useRef(false);
 
   useEffect(() => {
     stateRef.current = state;
@@ -69,28 +73,42 @@ export function useAppUpdates(currentVersion: string | null, notify: UpdateNotif
     }
   }, []);
 
-  const checkForUpdates = useCallback(async () => {
-    if (checkBusyRef.current || !canCheckForUpdates(stateRef.current)) return;
-    checkBusyRef.current = true;
-    setState((prev) => startCheck(prev));
-    try {
-      const update = await check();
-      if (update) {
-        const release = { version: update.version, notes: update.body ?? null };
-        replaceUpdate(update);
-        installedRef.current = false;
-        setState((prev) => nextCheckState(prev, release));
-      } else {
-        replaceUpdate(null);
-        installedRef.current = false;
-        setState((prev) => nextCheckState(prev, null));
+  const checkForUpdates = useCallback(
+    async (options?: { announce?: boolean }) => {
+      if (checkBusyRef.current || !canCheckForUpdates(stateRef.current)) return;
+      checkBusyRef.current = true;
+      setState((prev) => startCheck(prev));
+      try {
+        const update = await check();
+        if (update) {
+          const release = { version: update.version, notes: update.body ?? null };
+          replaceUpdate(update);
+          installedRef.current = false;
+          setState((prev) => nextCheckState(prev, release));
+          if (options?.announce) {
+            const toast = launchToast(update.version);
+            notify("info", toast.message, toast.title);
+          }
+        } else {
+          replaceUpdate(null);
+          installedRef.current = false;
+          setState((prev) => nextCheckState(prev, null));
+        }
+      } catch (error) {
+        setState((prev) => failUpdate(prev, "check", errorMessage(error)));
+      } finally {
+        checkBusyRef.current = false;
       }
-    } catch (error) {
-      setState((prev) => failUpdate(prev, "check", errorMessage(error)));
-    } finally {
-      checkBusyRef.current = false;
-    }
-  }, [replaceUpdate]);
+    },
+    [notify, replaceUpdate],
+  );
+
+  const runLaunchCheck = useCallback(async () => {
+    if (launchCheckStartedRef.current) return;
+    launchCheckStartedRef.current = true;
+    if (!shouldRunLaunchCheck(import.meta.env.DEV)) return;
+    await checkForUpdates({ announce: true });
+  }, [checkForUpdates]);
 
   const downloadUpdate = useCallback(async () => {
     if (downloadBusyRef.current) return;
@@ -179,5 +197,13 @@ export function useAppUpdates(currentVersion: string | null, notify: UpdateNotif
     }
   }, [notify, state.availableVersion]);
 
-  return { state, checkForUpdates, downloadUpdate, installUpdate, retry, openReleasePage };
+  return {
+    state,
+    runLaunchCheck,
+    checkForUpdates: checkForUpdates,
+    downloadUpdate,
+    installUpdate,
+    retry,
+    openReleasePage,
+  };
 }

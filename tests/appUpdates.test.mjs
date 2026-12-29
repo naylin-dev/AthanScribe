@@ -15,6 +15,7 @@ const {
   failUpdate,
   formatVersion,
   initialUpdateState,
+  launchToast,
   nextCheckState,
   nextDownloadState,
   postInstallStep,
@@ -106,6 +107,27 @@ test("release page targets the tagged release when a version is known", () => {
 test("launch check is skipped in development builds", () => {
   assert.equal(shouldRunLaunchCheck(true), false);
   assert.equal(shouldRunLaunchCheck(false), true);
+});
+
+test("launch toast names the version found at launch", () => {
+  assert.deepEqual(launchToast("1.5.0"), {
+    title: "Update available",
+    message: "v1.5.0 is ready to download. Open the version pill in the header to see what changed.",
+  });
+  assert.deepEqual(launchToast("v1.5.0"), {
+    title: "Update available",
+    message: "v1.5.0 is ready to download. Open the version pill in the header to see what changed.",
+  });
+  assert.deepEqual(launchToast(null), {
+    title: "Update available",
+    message:
+      "A newer version is ready to download. Open the version pill in the header to see what changed.",
+  });
+  assert.deepEqual(launchToast(""), {
+    title: "Update available",
+    message:
+      "A newer version is ready to download. Open the version pill in the header to see what changed.",
+  });
 });
 
 test("checking is blocked while a check, download or install is in flight", () => {

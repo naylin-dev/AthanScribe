@@ -65,6 +65,20 @@ export function shouldRunLaunchCheck(isDev: boolean): boolean {
   return !isDev;
 }
 
+/** Info toast announced when the launch check finds a newer release. */
+export function launchToast(version: string | null | undefined): {
+  title: string;
+  message: string;
+} {
+  const label = formatVersion(version);
+  return {
+    title: "Update available",
+    message: label
+      ? `${label} is ready to download. Open the version pill in the header to see what changed.`
+      : "A newer version is ready to download. Open the version pill in the header to see what changed.",
+  };
+}
+
 /** Badge shown on the header version pill when an update is available. */
 export function updateBadge(state: UpdateState): { visible: boolean; label: string } {
   if (state.phase === "available") {
