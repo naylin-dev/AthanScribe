@@ -602,12 +602,12 @@ export default function App() {
   const activeModelIds = Object.values(activeModelJobs);
   const running = Boolean(activeJobId);
   const modelDownloadActive = Object.values(downloading).some(Boolean) || updatingModelId !== null;
-  const installCheck = canInstallUpdate(appUpdates.state, {
-    transcriptionRunning: running,
-    modelDownloadActive,
-  });
-  const installBlockedReason =
-    appUpdates.state.phase === "downloaded" ? installCheck.reason : null;
+  const activeWork = { transcriptionRunning: running, modelDownloadActive };
+  const installCheck = canInstallUpdate(appUpdates.state, activeWork);
+  const installEligible =
+    appUpdates.state.phase === "downloaded" ||
+    (appUpdates.state.phase === "error" && appUpdates.state.errorOperation === "install");
+  const installBlockedReason = installEligible ? installCheck.reason : null;
 
   return (
     <div className="app-shell">
@@ -808,8 +808,8 @@ export default function App() {
           onClose={() => setUpdatesOpen(false)}
           onCheck={() => void appUpdates.checkForUpdates()}
           onDownload={() => void appUpdates.downloadUpdate()}
-          onInstall={() => void appUpdates.installUpdate()}
-          onRetry={() => void appUpdates.retry()}
+          onInstall={() => void appUpdates.installUpdate(activeWork)}
+          onRetry={() => void appUpdates.retry(activeWork)}
           onOpenReleasePage={() => void appUpdates.openReleasePage()}
         />
       )}

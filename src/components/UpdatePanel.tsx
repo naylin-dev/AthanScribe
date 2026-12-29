@@ -60,7 +60,10 @@ export default function UpdatePanel({
   const canCheck = canCheckForUpdates(state);
   const currentVersion = formatVersion(state.currentVersion) || "unknown";
   const installBlocked = installBlockedReason !== null;
-  const detail = installBlocked ? "Install is paused until active work finishes." : copy.detail;
+  const detail =
+    state.phase === "downloaded" && installBlocked
+      ? "Install is paused until active work finishes."
+      : copy.detail;
   const percent = downloadPercent(state.downloadedBytes, state.totalBytes);
   const downloadedText = state.downloadedBytes > 0 ? formatBytes(state.downloadedBytes) : "0 B";
   const progressText =
@@ -221,10 +224,29 @@ export default function UpdatePanel({
             ) : state.phase === "error" ? (
               <>
                 <CloseButton onClose={onClose} />
-                <button type="button" className="btn btn-primary" onClick={onRetry}>
-                  <Icon name="refresh" size={15} />
-                  Retry
-                </button>
+                {state.errorOperation === "install" ? (
+                  <span
+                    className="update-install-wrap"
+                    title={installBlockedReason ?? undefined}
+                    data-tip={installBlockedReason ?? undefined}
+                  >
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={onRetry}
+                      disabled={installBlocked}
+                      aria-describedby={installBlocked ? "update-install-blocked" : undefined}
+                    >
+                      <Icon name="refresh" size={15} />
+                      Retry
+                    </button>
+                  </span>
+                ) : (
+                  <button type="button" className="btn btn-primary" onClick={onRetry}>
+                    <Icon name="refresh" size={15} />
+                    Retry
+                  </button>
+                )}
               </>
             ) : (
               <CloseButton onClose={onClose} />

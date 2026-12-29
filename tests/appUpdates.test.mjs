@@ -453,6 +453,40 @@ test("install eligibility blocks active work with an explanatory reason", () => 
       reason: "A model download is in progress and must finish before installing.",
     },
   );
+
+  const installError = {
+    ...downloadedState,
+    phase: "error",
+    errorOperation: "install",
+    error: "installer failed",
+  };
+  assert.deepEqual(canInstallUpdate(installError, idleWork), {
+    allowed: true,
+    reason: null,
+  });
+  assert.deepEqual(
+    canInstallUpdate(installError, { transcriptionRunning: true, modelDownloadActive: false }),
+    {
+      allowed: false,
+      reason: "A transcription job is running and must finish or be cancelled before installing.",
+    },
+  );
+  assert.deepEqual(
+    canInstallUpdate(installError, { transcriptionRunning: false, modelDownloadActive: true }),
+    {
+      allowed: false,
+      reason: "A model download is in progress and must finish before installing.",
+    },
+  );
+  for (const operation of ["check", "download"]) {
+    assert.deepEqual(
+      canInstallUpdate(
+        { ...baseState, phase: "error", errorOperation: operation, availableVersion: "1.5.0" },
+        idleWork,
+      ),
+      { allowed: false, reason: "The update has not finished downloading." },
+    );
+  }
 });
 
 test("post-install step expects exit on Windows and relaunch elsewhere", () => {

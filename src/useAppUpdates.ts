@@ -6,6 +6,7 @@ import { check, type Update } from "@tauri-apps/plugin-updater";
 import { errorMessage } from "./api";
 import {
   canCheckForUpdates,
+  canInstallUpdate,
   completeDownload,
   failUpdate,
   initialUpdateState,
@@ -19,6 +20,7 @@ import {
   startCheck,
   startDownload,
   startInstall,
+  type ActiveWork,
   type DownloadChunk,
   type UpdateState,
 } from "./appUpdates";
@@ -33,8 +35,8 @@ export interface AppUpdates {
   runLaunchCheck: () => Promise<void>;
   checkForUpdates: () => Promise<void>;
   downloadUpdate: () => Promise<void>;
-  installUpdate: () => Promise<void>;
-  retry: () => Promise<void>;
+  installUpdate: (work: ActiveWork) => Promise<void>;
+  retry: (work: ActiveWork) => Promise<void>;
   openReleasePage: () => Promise<void>;
 }
 
@@ -152,13 +154,10 @@ export function useAppUpdates(currentVersion: string | null, notify: UpdateNotif
     }
   }, []);
 
-  const installUpdate = useCallback(async () => {
+  const installUpdate = useCallback(async (work: ActiveWork) => {
     if (installBusyRef.current) return;
     const current = stateRef.current;
-    const allowed =
-      current.phase === "downloaded" ||
-      (current.phase === "error" && current.errorOperation === "install");
-    if (!allowed) return;
+    if (!canInstallUpdate(current, work).allowed) return;
     installBusyRef.current = true;
     setState((prev) => startInstall(prev));
     try {
@@ -184,16 +183,19 @@ export function useAppUpdates(currentVersion: string | null, notify: UpdateNotif
     }
   }, []);
 
-  const retry = useCallback(async () => {
-    const operation = retryOperation(stateRef.current);
-    if (operation === "download") {
-      await downloadUpdate();
-    } else if (operation === "install") {
-      await installUpdate();
-    } else if (operation === "check") {
-      await checkForUpdates();
-    }
-  }, [checkForUpdates, downloadUpdate, installUpdate]);
+  const retry = useCallback(
+    async (work: ActiveWork) => {
+      const operation = retryOperation(stateRef.current);
+      if (operation === "download") {
+        await downloadUpdate();
+      } else if (operation === "install") {
+        await installUpdate(work);
+      } else if (operation === "check") {
+        await checkForUpdates();
+      }
+    },
+    [checkForUpdates, downloadUpdate, installUpdate],
+  );
 
   const openReleasePage = useCallback(async () => {
     try {

@@ -219,7 +219,10 @@ export function canInstallUpdate(
   if (state.phase === "installing") {
     return { allowed: false, reason: "Installation is already in progress." };
   }
-  if (state.phase !== "downloaded") {
+  const installEligible =
+    state.phase === "downloaded" ||
+    (state.phase === "error" && state.errorOperation === "install");
+  if (!installEligible) {
     return { allowed: false, reason: "The update has not finished downloading." };
   }
   if (work.transcriptionRunning) {
