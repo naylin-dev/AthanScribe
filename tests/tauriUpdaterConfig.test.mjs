@@ -51,16 +51,12 @@ test("capabilities grant updater, relaunch and a scoped release-page opener", ()
   const opener = permissionEntry("opener:allow-open-url");
   assert.ok(opener && typeof opener === "object", "opener:allow-open-url must carry a scope");
   const urls = opener.allow.map((entry) => entry.url);
-  assert.ok(
-    urls.includes("https://github.com/naylin-dev/AthanScribe/releases"),
-    "the releases page itself must be openable when no version is known",
-  );
-  assert.ok(
-    urls.includes("https://github.com/naylin-dev/AthanScribe/releases/**"),
-    "tagged release pages must be openable",
-  );
-  assert.ok(
-    urls.every((url) => url.startsWith("https://github.com/naylin-dev/AthanScribe/releases")),
-    "opener scope must stay limited to the repository releases pages",
+  assert.deepEqual(
+    [...urls].sort(),
+    [
+      "https://github.com/naylin-dev/AthanScribe/releases",
+      "https://github.com/naylin-dev/AthanScribe/releases/**",
+    ].sort(),
+    "opener scope must be exactly the releases page and its tagged releases",
   );
 });
