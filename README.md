@@ -69,9 +69,14 @@ Requires Rust 1.94+, Node 20+ (22 recommended), Tauri v2 OS dependencies, and
 
 ```sh
 npm ci
-npm run tauri dev      # launch the desktop app
-npm run tauri build    # produce a bundle for the current platform
+npm run tauri dev                  # launch the desktop app
+npm run tauri build -- --no-sign   # local bundle; skips updater signing
 ```
+
+Release bundles sign updater artifacts with `TAURI_SIGNING_PRIVATE_KEY` and
+`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; for a signed local build set those secrets
+(see [Releasing updates](docs/development.md#releasing-updates)), otherwise use
+`--no-sign` as shown above.
 
 See [Development](docs/development.md) for requirements per OS and all
 verification commands.

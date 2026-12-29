@@ -45,6 +45,12 @@ cargo run -p athanscribe-cli
 Before opening a pull request, run the local verification commands in
 [CONTRIBUTING](../CONTRIBUTING.md#local-verification).
 
+For local packaging, use `npm run tauri build -- --no-sign`: the base Tauri
+configuration creates updater artifacts, so a plain `npm run tauri build`
+requires `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
+(see [Releasing updates](#releasing-updates)). Release builds keep signing
+mandatory through the preflight secret check.
+
 ## GitHub Actions
 
 - `.github/workflows/ci.yml` — on push/PR: installs Linux Tauri v2 + ffmpeg
