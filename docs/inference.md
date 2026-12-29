@@ -105,6 +105,13 @@ and Qwen3-ASR llama.cpp models):
 | `gguf` (GGUF) | whisper.cpp | `whisper-cli` on `PATH` or `ATHANSCRIBE_WHISPER_CLI` |
 | `custom_sidecar` | Your own script | `ATHANSCRIBE_SIDECAR_SCRIPT` implementing the JSON protocol |
 
+**Python version compatibility:** the sidecar ONNX CTC path was smoke-tested
+with **Python 3.12**, `numpy 2.6.0`, `onnxruntime 1.32.0` and `soundfile
+0.14.0`. Newer system Pythons (for example **Python 3.15**) may not have
+prebuilt `onnxruntime` wheels yet, so use a Python 3.12 virtual environment
+for sidecar backends. Native `thura2/freococo-myanmar-asr-onnx` needs no
+Python — it runs in-process in Rust via `ort` (`OnnxCtcTranscriber`).
+
 The sidecar accepts optional `--vocab <path>` (vocabulary/tokenizer file) and
 ignores unknown extra arguments, so custom wrappers and future flags stay
 compatible. Custom scripts set through `ATHANSCRIBE_SIDECAR_SCRIPT` run the

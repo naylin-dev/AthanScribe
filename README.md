@@ -109,6 +109,13 @@ setting and updates live when it changes.
   ML packages must be installed separately; the release workflow builds
   unsigned bundles into **draft** GitHub Releases by default — see
   [Development](docs/development.md#github-actions).
+- **Python sidecar compatibility**: the ONNX sidecar path was smoke-tested
+  with **Python 3.12** (`numpy 2.6.0`, `onnxruntime 1.32.0`, `soundfile
+  0.14.0`). Newer system Pythons (for example **Python 3.15**) may not have
+  prebuilt `onnxruntime` wheels yet, so install sidecar packages in a Python
+  3.12 virtual environment. `thura2/freococo-myanmar-asr-onnx` needs no
+  Python — it runs natively in-process via `ort` — see [Local
+  inference](docs/inference.md#runtime-requirements).
 
 ## Documentation
 
