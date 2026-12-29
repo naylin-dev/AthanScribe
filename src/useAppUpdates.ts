@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { platform, type Platform } from "@tauri-apps/plugin-os";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 
@@ -41,8 +42,13 @@ export interface AppUpdates {
   openReleasePage: () => Promise<void>;
 }
 
-function currentPlatform(): string {
-  return typeof navigator === "undefined" ? "" : navigator.userAgent;
+function currentPlatform(): Platform | null {
+  try {
+    return platform();
+  } catch {
+    // Outside the Tauri shell the plugin internals are absent; fall back to relaunch.
+    return null;
+  }
 }
 
 /**

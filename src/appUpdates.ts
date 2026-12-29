@@ -1,3 +1,5 @@
+import type { Platform } from "@tauri-apps/plugin-os";
+
 const RELEASES_PAGE_URL = "https://github.com/naylin-dev/AthanScribe/releases";
 
 export type UpdatePhase =
@@ -252,8 +254,8 @@ export function canInstallUpdate(
 }
 
 /** How the app finishes an install on the current platform. */
-export function postInstallStep(platform: string | null | undefined): PostInstallStep {
-  return /win/i.test(platform ?? "") ? "expect-exit" : "relaunch";
+export function postInstallStep(platform: Platform | null | undefined): PostInstallStep {
+  return platform === "windows" ? "expect-exit" : "relaunch";
 }
 
 /** Headline and supporting text for the current update phase. */

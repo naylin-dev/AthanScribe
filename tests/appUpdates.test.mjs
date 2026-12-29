@@ -522,13 +522,12 @@ test("install eligibility blocks active work with an explanatory reason", () => 
 });
 
 test("post-install step expects exit on Windows and relaunch elsewhere", () => {
-  assert.equal(
-    postInstallStep("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"),
-    "expect-exit",
-  );
-  assert.equal(postInstallStep("Win32"), "expect-exit");
-  assert.equal(postInstallStep("MacIntel"), "relaunch");
-  assert.equal(postInstallStep("Mozilla/5.0 (X11; Linux x86_64)"), "relaunch");
+  assert.equal(postInstallStep("windows"), "expect-exit");
+  assert.equal(postInstallStep("macos"), "relaunch");
+  assert.equal(postInstallStep("linux"), "relaunch");
+  assert.equal(postInstallStep("freebsd"), "relaunch");
+  assert.equal(postInstallStep("darwin"), "relaunch");
   assert.equal(postInstallStep(""), "relaunch");
   assert.equal(postInstallStep(null), "relaunch");
+  assert.equal(postInstallStep(undefined), "relaunch");
 });
