@@ -154,6 +154,8 @@ export default function App() {
   const [jobs, setJobs] = useState<TranscriptionJob[]>([]);
   const [jobsLoading, setJobsLoading] = useState(false);
   const [models, setModels] = useState<ModelMetadata[]>([]);
+  const [modelsLoading, setModelsLoading] = useState(false);
+  const [modelsError, setModelsError] = useState<string | null>(null);
   const [modelUpdates, setModelUpdates] = useState<Record<string, HfModelUpdateState>>({});
   const updateCheckSeqRef = useRef(0);
 
@@ -240,10 +242,16 @@ export default function App() {
   }, [notify]);
 
   const refreshModels = useCallback(async () => {
+    setModelsLoading(true);
     try {
       setModels(await api.listModels());
+      setModelsError(null);
     } catch (error) {
-      notify("error", errorMessage(error), "Could not load models");
+      const message = errorMessage(error);
+      setModelsError(message);
+      notify("error", message, "Could not load models");
+    } finally {
+      setModelsLoading(false);
     }
   }, [notify]);
 
@@ -769,6 +777,8 @@ export default function App() {
           <div className="page">
             <ModelsView
               models={models}
+              loading={modelsLoading}
+              error={modelsError}
               updates={modelUpdates}
               progress={downloadProgress}
               downloading={downloading}

@@ -31,6 +31,8 @@ import type { ToastData } from "./Toast";
 
 interface Props {
   models: ModelMetadata[];
+  loading: boolean;
+  error: string | null;
   updates: Record<string, HfModelUpdateState>;
   progress: Record<string, DownloadProgress>;
   downloading: Record<string, boolean>;
@@ -86,6 +88,8 @@ interface DialogAction {
 
 export default function ModelsView({
   models,
+  loading,
+  error,
   updates,
   progress,
   downloading,
@@ -465,9 +469,9 @@ export default function ModelsView({
           </p>
         </div>
         <div className="page-actions">
-          <button type="button" className="btn btn-secondary" onClick={onRefresh}>
-            <Icon name="refresh" size={15} />
-            Refresh
+          <button type="button" className="btn btn-secondary" onClick={onRefresh} disabled={loading}>
+            <Icon name="refresh" size={15} className={loading ? "spin" : undefined} />
+            {loading ? "Refreshing…" : "Refresh"}
           </button>
           <button
             type="button"
@@ -522,7 +526,27 @@ export default function ModelsView({
 
       <h2 className="section-title">Model catalog &amp; installed weights</h2>
 
-      {models.length === 0 ? (
+      {error ? (
+        <div className="empty-card" role="alert">
+          <span className="empty-icon">
+            <Icon name="alertTriangle" size={22} />
+          </span>
+          <h3>Could not load models</h3>
+          <p>{error}</p>
+          <button type="button" className="btn btn-secondary" onClick={onRefresh} disabled={loading}>
+            <Icon name="refresh" size={15} className={loading ? "spin" : undefined} />
+            {loading ? "Retrying…" : "Retry"}
+          </button>
+        </div>
+      ) : loading && models.length === 0 ? (
+        <div className="empty-card" role="status">
+          <span className="empty-icon">
+            <Icon name="hourglass" size={22} />
+          </span>
+          <h3>Loading models…</h3>
+          <p>Reading the local model catalog and installed weights.</p>
+        </div>
+      ) : models.length === 0 ? (
         <div className="empty-card">
           <span className="empty-icon">
             <Icon name="cube" size={22} />
