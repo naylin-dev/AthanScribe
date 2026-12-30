@@ -74,6 +74,7 @@ telling the user what to install; the desktop app shows that message.
 """
 
 import argparse
+import contextlib
 import importlib.util
 import inspect
 import json
@@ -498,14 +499,18 @@ def load_custom_sidecar(args):
     if spec is None or spec.loader is None:
         fail(f"Could not load `{script_path}` as a Python module.")
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     try:
-        spec.loader.exec_module(module)
+        with contextlib.redirect_stdout(sys.stderr):
+            spec.loader.exec_module(module)
     except ImportError as exc:
+        sys.modules.pop(spec.name, None)
         fail(
             "The custom_sidecar model needs its Python packages (`torch`, `torchaudio`, "
             f"`numpy` and `safetensors`; see `{os.path.join(model_dir, 'requirements.txt')}`): {exc}"
         )
     except Exception as exc:  # noqa: BLE001 - surfaced to the UI
+        sys.modules.pop(spec.name, None)
         fail(f"Could not load `{script_path}`: {exc}")
 
     asr_class = find_custom_asr_class(module)
@@ -523,13 +528,15 @@ def load_custom_sidecar(args):
     if "device" in parameters:
         init_kwargs["device"] = "cpu"
     try:
-        asr = asr_class(**init_kwargs)
+        with contextlib.redirect_stdout(sys.stderr):
+            asr = asr_class(**init_kwargs)
     except Exception as exc:  # noqa: BLE001 - surfaced to the UI
         fail(f"Could not load the custom_sidecar model from `{model_dir}`: {exc}")
 
     def transcribe(chunk):
         try:
-            text = asr.transcribe(chunk["audio"])
+            with contextlib.redirect_stdout(sys.stderr):
+                text = asr.transcribe(chunk["audio"])
         except Exception as exc:  # noqa: BLE001 - surfaced to the UI
             raise BackendError(f"custom_sidecar transcription failed: {exc}") from exc
         text = (text or "").strip()
