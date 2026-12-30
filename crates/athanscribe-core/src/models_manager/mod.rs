@@ -16,6 +16,8 @@
 //! # License notes
 //!
 //! - `thura2/freococo-myanmar-asr-onnx` (ONNX export of `freococo/myanmar_asr`): Apache-2.0 (verified)
+//! - `telegrammessenger/tinyasr-my` (TinyASR Burmese INT4 model with Silero VAD): Apache-2.0 (verified),
+//!   trained primarily on YODAS v3 (CC BY 3.0); Silero VAD is MIT
 //!
 //! Licenses are recorded verbatim from upstream and surfaced in the Models
 //! tab; re-verify them before redistribution or commercial use.
@@ -30,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
+use crate::asr::TINYASR_VAD_FILENAME;
 use crate::audio::CancelToken;
 use crate::db::{Database, delete_model_on, get_model_on, save_model_on};
 use crate::error::{CoreError, Result};
@@ -204,6 +207,20 @@ pub async fn verify_installed_model(metadata: &ModelMetadata) -> Result<()> {
             return Err(CoreError::Model(format!(
                 "projector file for `{}` is missing at `{}`; re-register or restore the file",
                 metadata.name, projector
+            )));
+        }
+    }
+
+    if metadata.backend == Some(ModelBackend::TinyAsr) {
+        let vad_path = Path::new(model_path)
+            .parent()
+            .map(|dir| dir.join(TINYASR_VAD_FILENAME))
+            .unwrap_or_else(|| PathBuf::from(TINYASR_VAD_FILENAME));
+        if !vad_path.is_file() {
+            return Err(CoreError::Model(format!(
+                "Silero VAD file for `{}` is missing at `{}`; download or restore the file",
+                metadata.name,
+                vad_path.display()
             )));
         }
     }

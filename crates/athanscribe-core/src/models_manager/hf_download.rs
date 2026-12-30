@@ -893,6 +893,12 @@ fn validate_hf_download_spec(spec: &HfDownloadModelSpec) -> Result<ValidatedHfSe
                 ));
             }
         }
+        ModelBackend::TinyAsr => {
+            return Err(CoreError::InvalidConfig(
+                "Hugging Face downloads do not support the tiny_asr backend in this version; TinyASR catalog entries pair a .tzf.gz model with a sibling silero_vad.onnx.gz"
+                    .to_string(),
+            ));
+        }
         ModelBackend::Seamless | ModelBackend::CustomSidecar => {
             return Err(CoreError::InvalidConfig(
                 "Hugging Face downloads support the gguf, onnx and qwen3_asr backends in this version"
