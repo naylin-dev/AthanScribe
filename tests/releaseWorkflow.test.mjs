@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 import test from "node:test";
 
 const read = (path) => readFile(new URL(`../${path}`, import.meta.url), "utf8");
@@ -40,6 +43,111 @@ function stepContaining(workflow, needle) {
     start -= 1;
   }
   return start < 0 ? "" : blockAt(lines, start);
+}
+
+/** Extract the `run: |` shell script of a workflow step. */
+function runScriptOf(step) {
+  const lines = step.split("\n");
+  const start = lines.findIndex((line) => line.trim() === "run: |");
+  if (start === -1) return "";
+  const scriptLines = lines.slice(start + 1);
+  const indents = scriptLines.filter((line) => line.trim()).map((line) => line.search(/\S/));
+  if (indents.length === 0) return "";
+  const indent = Math.min(...indents);
+  return scriptLines.map((line) => (line.trim() ? line.slice(indent) : "")).join("\n");
+}
+
+const targetPreflightScript = runScriptOf(
+  stepContaining(releaseWorkflow, "Verify release target commit"),
+);
+assert.ok(targetPreflightScript.includes("draft_json"), "preflight script must be extractable");
+
+const STUB_GH = `#!/usr/bin/env node
+const args = process.argv.slice(2);
+const apiIndex = args.indexOf("api");
+if (apiIndex === -1) {
+  process.stderr.write("unsupported gh invocation\\n");
+  process.exit(2);
+}
+const rest = args.slice(apiIndex + 1);
+const url = rest[0] ?? "";
+const jqExpr = rest.includes("--jq") ? rest[rest.indexOf("--jq") + 1] : null;
+const fail = (message, code = 1) => {
+  process.stderr.write(message + "\\n");
+  process.exit(code);
+};
+const releaseRaw = process.env.STUB_RELEASE ?? "";
+if (url.includes("/releases?") || url.includes("/releases/tags/")) {
+  if (process.env.STUB_FAIL_LIST === "1") fail("gh: server error (HTTP 500)");
+  if (!releaseRaw) {
+    if (url.includes("/releases/tags/")) fail("gh: Not Found (HTTP 404)");
+    process.stdout.write("[]\\n");
+    process.exit(0);
+  }
+  const release = JSON.parse(releaseRaw);
+  process.stdout.write(JSON.stringify(url.includes("/releases?") ? [release] : release) + "\\n");
+  process.exit(0);
+}
+if (url.includes("/git/ref/tags/")) {
+  if (!process.env.STUB_TAG_REF) fail("missing STUB_TAG_REF fixture");
+  process.stdout.write(process.env.STUB_TAG_REF + "\\n");
+  process.exit(0);
+}
+if (url.includes("/git/tags/")) {
+  if (!process.env.STUB_ANNOTATED_TAG) fail("missing STUB_ANNOTATED_TAG fixture");
+  process.stdout.write(process.env.STUB_ANNOTATED_TAG + "\\n");
+  process.exit(0);
+}
+if (url.includes("/commits/")) {
+  const sha = process.env.STUB_COMMIT_SHA ?? "";
+  if (jqExpr === ".sha") {
+    process.stdout.write(sha + "\\n");
+  } else {
+    process.stdout.write(JSON.stringify({ sha }) + "\\n");
+  }
+  process.exit(0);
+}
+fail("unexpected gh api url: " + url);
+`;
+
+async function runPreflight(envOverrides = {}) {
+  const root = await mkdtemp(join(tmpdir(), "athanscribe-release-preflight-"));
+  const binDir = join(root, "bin");
+  const runnerTemp = join(root, "runner-temp");
+  await mkdir(binDir);
+  await mkdir(runnerTemp);
+  const stubPath = join(binDir, "gh");
+  await writeFile(stubPath, STUB_GH);
+  await chmod(stubPath, 0o755);
+  const env = {
+    ...process.env,
+    PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}`,
+    GH_TOKEN: "stub-token",
+    GITHUB_REPOSITORY: "naylin-dev/AthanScribe",
+    GITHUB_SHA: "1111111111111111111111111111111111111111",
+    GITHUB_EVENT_NAME: "workflow_dispatch",
+    RELEASE_TAG: "v1.2.3",
+    RELEASE_NOTES: "Release notes",
+    RUNNER_TEMP: runnerTemp,
+    STUB_RELEASE: "",
+    STUB_TAG_REF: "",
+    STUB_ANNOTATED_TAG: "",
+    STUB_COMMIT_SHA: "",
+    STUB_FAIL_LIST: "",
+    ...envOverrides,
+  };
+  try {
+    const result = spawnSync("bash", ["-c", targetPreflightScript], {
+      env,
+      cwd: root,
+      encoding: "utf8",
+    });
+    const stdout = result.stdout ?? "";
+    const stderr = result.output ?? "";
+    return { status: result.status, output: stdout + stderr };
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 }
 
 test("release workflow fails fast when updater signing secrets are missing", () => {
@@ -221,4 +329,94 @@ test("development docs explain how to release an update", () => {
       `Releasing updates docs must cover ${topic}`,
     );
   }
+});
+
+const REPO_SHA = "1111111111111111111111111111111111111111";
+const OTHER_SHA = "2222222222222222222222222222222222222222";
+const TAG_OBJECT_SHA = "3333333333333333333333333333333333333333";
+
+function draftFixture(overrides = {}) {
+  return JSON.stringify({
+    tag_name: "v1.2.3",
+    draft: true,
+    target_commitish: "main",
+    body: "  Release notes  ",
+    ...overrides,
+  });
+}
+
+test("release preflight passes when no draft exists for the tag", async () => {
+  const result = await runPreflight();
+  assert.equal(result.status, 0, result.output);
+});
+
+test("release preflight passes for a matching draft and notes", async () => {
+  const result = await runPreflight({
+    STUB_RELEASE: draftFixture(),
+    STUB_COMMIT_SHA: REPO_SHA,
+  });
+  assert.equal(result.status, 0, result.output);
+});
+
+test("release preflight fails when the existing draft targets another commit", async () => {
+  const result = await runPreflight({
+    STUB_RELEASE: draftFixture(),
+    STUB_COMMIT_SHA: OTHER_SHA,
+  });
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /::error::Existing draft for v1\.2\.3 targets main \(2222/);
+  assert.match(result.output, /must target the checked-out commit before its artifacts are replaced/);
+});
+
+test("release preflight fails when the draft body differs from RELEASE_NOTES", async () => {
+  const result = await runPreflight({
+    STUB_RELEASE: draftFixture({ body: "Old notes" }),
+    STUB_COMMIT_SHA: REPO_SHA,
+    RELEASE_NOTES: "Release notes",
+  });
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /::error::Existing draft for v1\.2\.3 has different release notes/);
+  assert.match(result.output, /notes input/);
+});
+
+test("release preflight fails when the tag release is already published", async () => {
+  const result = await runPreflight({
+    STUB_RELEASE: draftFixture({ draft: false }),
+    STUB_COMMIT_SHA: REPO_SHA,
+  });
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /::error::Release v1\.2\.3 is already published/);
+});
+
+test("release preflight fails clearly when listing releases fails", async () => {
+  const result = await runPreflight({ STUB_FAIL_LIST: "1" });
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /::error::Could not list releases/);
+});
+
+test("release preflight passes for a lightweight push tag at GITHUB_SHA", async () => {
+  const result = await runPreflight({
+    GITHUB_EVENT_NAME: "push",
+    STUB_TAG_REF: JSON.stringify({ object: { type: "commit", sha: REPO_SHA } }),
+  });
+  assert.equal(result.status, 0, result.output);
+});
+
+test("release preflight passes for an annotated push tag at GITHUB_SHA", async () => {
+  const result = await runPreflight({
+    GITHUB_EVENT_NAME: "push",
+    STUB_TAG_REF: JSON.stringify({ object: { type: "tag", sha: TAG_OBJECT_SHA } }),
+    STUB_ANNOTATED_TAG: JSON.stringify({ object: { type: "commit", sha: REPO_SHA } }),
+  });
+  assert.equal(result.status, 0, result.output);
+});
+
+test("release preflight fails when the pushed tag points elsewhere", async () => {
+  const result = await runPreflight({
+    GITHUB_EVENT_NAME: "push",
+    STUB_TAG_REF: JSON.stringify({ object: { type: "commit", sha: OTHER_SHA } }),
+  });
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /::error::Tag v1\.2\.3 resolves to 2222/);
+  assert.match(result.output, /not the pushed commit 1111/);
 });
