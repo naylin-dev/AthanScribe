@@ -817,7 +817,12 @@ export default function ModelsView({
             </div>
 
             <div className="field">
-              <span className="field-label">Model source</span>
+              <label
+                className="field-label"
+                htmlFor={isHfSource ? "model-source-repo" : "model-source-path"}
+              >
+                Model source
+              </label>
               <div className="source-row">
                 <div className="segmented source-seg">
                   <button
@@ -846,6 +851,7 @@ export default function ModelsView({
                   <>
                     <input
                       type="text"
+                      id="model-source-repo"
                       className="mono source-input"
                       value={repoId}
                       placeholder="owner/repo"
@@ -871,6 +877,7 @@ export default function ModelsView({
                   <>
                     <input
                       type="text"
+                      id="model-source-path"
                       className="mono source-input"
                       value={modelPath}
                       placeholder={

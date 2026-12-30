@@ -287,11 +287,14 @@ export default function ExportModal({
           </section>
 
           <section className="form-section">
-            <h3 className="form-section-title">Destination file</h3>
+            <h3 id="export-destination-heading" className="form-section-title">
+              Destination file
+            </h3>
             <div className="dest-row">
               <input
                 type="text"
                 className="mono dest-input"
+                aria-labelledby="export-destination-heading"
                 value={path}
                 disabled={locked}
                 readOnly

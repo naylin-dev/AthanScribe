@@ -161,7 +161,11 @@ function SegmentRow({
 
       {editing ? (
         <div className="segment-edit">
+          <label className="field-label" htmlFor={`segment-edit-${segment.id}`}>
+            Segment text
+          </label>
           <textarea
+            id={`segment-edit-${segment.id}`}
             className="segment-textarea burmese"
             value={draft}
             rows={Math.min(8, Math.max(3, Math.ceil(draft.length / 68)))}
