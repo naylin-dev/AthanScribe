@@ -223,6 +223,18 @@ fn model_uses_repo_reference(source_kind: ModelSourceKind) -> bool {
     source_kind == ModelSourceKind::HfRepo
 }
 
+/// Whether a `custom_sidecar` model needs a user-supplied `ATHANSCRIBE_SIDECAR_SCRIPT`.
+///
+/// The bundled reference sidecar runs a catalog model folder's own
+/// `transcribe.py`/`model.py`; other custom models have no such folder and
+/// need a script override. The frontend mirrors this in `src/modelRuntime.ts`.
+fn custom_sidecar_needs_script(model: &ModelMetadata, has_script_override: bool) -> bool {
+    let backend = model.backend.unwrap_or(ModelBackend::Seamless);
+    backend == ModelBackend::CustomSidecar
+        && !has_script_override
+        && model.source_kind != ModelSourceKind::Catalog
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ModelRuntimeKind {
     NativeOnnxCtc,
@@ -287,7 +299,7 @@ async fn build_transcriber_with_script_override(
 
     let backend = model.backend.unwrap_or(ModelBackend::Seamless);
 
-    if backend == ModelBackend::CustomSidecar && script_override.is_none() {
+    if custom_sidecar_needs_script(&model, script_override.is_some()) {
         return Err(CoreError::Model(format!(
             "model `{}` uses the custom_sidecar backend but no sidecar script is configured; \
              set ATHANSCRIBE_SIDECAR_SCRIPT to a script that implements the AthanScribe JSON protocol",
@@ -1007,6 +1019,49 @@ mod tests {
                 "expected sidecar routing for {backend:?}/{kind:?}/{vocab:?}"
             );
         }
+    }
+
+    #[test]
+    fn custom_sidecar_routing_needs_a_script_only_for_non_catalog_models() {
+        // Keep in sync with tests/modelRuntime.test.mjs.
+        let custom = |kind: ModelSourceKind| {
+            model(
+                Some(ModelBackend::CustomSidecar),
+                kind,
+                Some("/models/vocab.json"),
+            )
+        };
+        assert!(custom_sidecar_needs_script(
+            &custom(ModelSourceKind::LocalFile),
+            false
+        ));
+        assert!(custom_sidecar_needs_script(
+            &custom(ModelSourceKind::LocalDir),
+            false
+        ));
+        assert!(custom_sidecar_needs_script(
+            &custom(ModelSourceKind::HfRepo),
+            false
+        ));
+        assert!(custom_sidecar_needs_script(
+            &custom(ModelSourceKind::HfDownload),
+            false
+        ));
+        assert!(!custom_sidecar_needs_script(
+            &custom(ModelSourceKind::Catalog),
+            false
+        ));
+        for kind in [ModelSourceKind::LocalFile, ModelSourceKind::Catalog] {
+            assert!(!custom_sidecar_needs_script(&custom(kind), true));
+        }
+        assert!(!custom_sidecar_needs_script(
+            &model(
+                Some(ModelBackend::Gguf),
+                ModelSourceKind::LocalFile,
+                None
+            ),
+            false
+        ));
     }
 
     #[test]

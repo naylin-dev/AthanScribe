@@ -122,7 +122,10 @@ actual SHA-256.
 `sha256` values are `None` (not fabricated); the installer still hashes what
 it downloads and re-verifies installed files before a run. The ONNX export is
 the runnable CPU path today and runs natively in-process (no Python needed);
-the PyTorch reference needs a custom sidecar wrapper (`ATHANSCRIBE_SIDECAR_SCRIPT`).
+the PyTorch reference runs through the bundled Python sidecar's
+`custom_sidecar` backend, which loads its `transcribe.py`/`model.py` and needs
+`torch`, `torchaudio`, `numpy` and `safetensors` installed for that Python
+(`ATHANSCRIBE_SIDECAR_SCRIPT` can replace it with a custom script).
 
 ONNX Runtime (via the `ort` crate, MIT OR Apache-2.0) is the only native ML
 dependency; it is compiled into the binary on macOS. Release packaging for

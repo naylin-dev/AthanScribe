@@ -62,12 +62,20 @@ Backends (optional third-party packages; install what you use)
   `--model`.
 - `gguf` (whisper.cpp GGUF): requires a `whisper-cli` binary (override with
   `ATHANSCRIBE_WHISPER_CLI`); runs it with `-oj` and parses its JSON output.
+- `custom_sidecar` (a model folder's own PyTorch reference script, such as the
+  catalog `freococo/myanmar_asr` download): `--model` points at the folder or
+  its weights file inside it; loads `transcribe.py`/`model.py` from that folder
+  and needs `torch`, `torchaudio`, `numpy` and `safetensors` (its
+  `requirements.txt`). `ATHANSCRIBE_SIDECAR_SCRIPT` overrides it with a
+  user-supplied script speaking the JSON protocol.
 
 If a backend's runtime is missing the script exits non-zero with a message
 telling the user what to install; the desktop app shows that message.
 """
 
 import argparse
+import importlib.util
+import inspect
 import json
 import os
 import shutil
@@ -444,6 +452,101 @@ def load_gguf(args):
     return transcribe
 
 
+def find_custom_asr_class(module):
+    """Pick the transcription class exported by a model's transcribe.py."""
+    preferred = getattr(module, "BurmeseASR", None)
+    if isinstance(preferred, type) and callable(getattr(preferred, "transcribe", None)):
+        return preferred
+    for value in vars(module).values():
+        if (
+            isinstance(value, type)
+            and value.__module__ == module.__name__
+            and callable(getattr(value, "transcribe", None))
+        ):
+            return value
+    return None
+
+
+def load_custom_sidecar(args):
+    """Run a model folder's own transcribe.py/model.py (PyTorch reference).
+
+    Catalog models such as `freococo/myanmar_asr` ship `transcribe.py` plus
+    support files next to the weights; `--model` is the weights file inside
+    that folder. The script's ASR class is loaded once with
+    `model_dir=<folder>` on CPU and each chunk goes to its `transcribe`.
+    """
+    model_path = args.model
+    model_dir = model_path if os.path.isdir(model_path) else os.path.dirname(model_path)
+    if not model_dir:
+        model_dir = "."
+    script_path = os.path.join(model_dir, "transcribe.py")
+    if not os.path.isfile(script_path):
+        fail(
+            "The custom_sidecar backend runs a model folder's own transcribe.py: "
+            f"no transcribe.py found in `{model_dir}`. Point --model at the model "
+            "folder or its weights file inside it, or set ATHANSCRIBE_SIDECAR_SCRIPT "
+            "to a custom script that implements the AthanScribe JSON protocol."
+        )
+    if not os.path.isfile(os.path.join(model_dir, "model.py")):
+        fail(
+            f"transcribe.py in `{model_dir}` imports model.py, but no model.py was found there."
+        )
+
+    if model_dir not in sys.path:
+        sys.path.insert(0, model_dir)
+    spec = importlib.util.spec_from_file_location("athanscribe_custom_transcribe", script_path)
+    if spec is None or spec.loader is None:
+        fail(f"Could not load `{script_path}` as a Python module.")
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except ImportError as exc:
+        fail(
+            "The custom_sidecar model needs its Python packages (`torch`, `torchaudio`, "
+            f"`numpy` and `safetensors`; see `{os.path.join(model_dir, 'requirements.txt')}`): {exc}"
+        )
+    except Exception as exc:  # noqa: BLE001 - surfaced to the UI
+        fail(f"Could not load `{script_path}`: {exc}")
+
+    asr_class = find_custom_asr_class(module)
+    if asr_class is None:
+        fail(
+            f"`{script_path}` has no transcription class with a `transcribe(audio_path)` "
+            "method; the custom_sidecar backend expects a model folder with an ASR class "
+            "(for example BurmeseASR in freococo/myanmar_asr)."
+        )
+
+    parameters = inspect.signature(asr_class).parameters
+    init_kwargs = {}
+    if "model_dir" in parameters:
+        init_kwargs["model_dir"] = model_dir
+    if "device" in parameters:
+        init_kwargs["device"] = "cpu"
+    try:
+        asr = asr_class(**init_kwargs)
+    except Exception as exc:  # noqa: BLE001 - surfaced to the UI
+        fail(f"Could not load the custom_sidecar model from `{model_dir}`: {exc}")
+
+    def transcribe(chunk):
+        try:
+            text = asr.transcribe(chunk["audio"])
+        except Exception as exc:  # noqa: BLE001 - surfaced to the UI
+            raise BackendError(f"custom_sidecar transcription failed: {exc}") from exc
+        text = (text or "").strip()
+        if not text:
+            return []
+        return [
+            {
+                "start_ms": chunk["start_ms"],
+                "end_ms": chunk["end_ms"],
+                "text": text,
+                "speaker": None,
+            }
+        ]
+
+    return transcribe
+
+
 def make_transcriber(args):
     """Load the selected backend once and return a per-chunk transcribe function."""
     if args.backend == "seamless":
@@ -454,11 +557,9 @@ def make_transcriber(args):
         return load_onnx_whisper(args)
     if args.backend == "gguf":
         return load_gguf(args)
-    fail(
-        "The reference sidecar has no built-in implementation for `--backend "
-        "custom_sidecar`. Point ATHANSCRIBE_SIDECAR_SCRIPT at your own script "
-        "that implements the AthanScribe JSON protocol."
-    )
+    if args.backend == "custom_sidecar":
+        return load_custom_sidecar(args)
+    fail(f"Unknown sidecar backend: {args.backend}")
 
 
 def run_worker(args):

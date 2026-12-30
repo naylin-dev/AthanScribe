@@ -173,8 +173,8 @@ static CATALOG: LazyLock<Vec<ModelCatalogEntry>> = LazyLock::new(|| {
                 },
             ],
             language: "my".to_string(),
-            description: "Multi-file PyTorch reference entry for freococo/myanmar_asr: 23.8M-parameter Conformer CTC trained from scratch on 1.66M Burmese utterances (Apache-2.0, 9.42% held-out SER). Ships weights, configs, vocab and the upstream transcribe.py/model.py for use with a custom sidecar.".to_string(),
-            notes: Some("Reference/sidecar entry: upstream publishes no single-file SHA-256, so per-file checksums are omitted (not fabricated) and verified at install time. Run it by pointing ATHANSCRIBE_SIDECAR_SCRIPT at a wrapper around the bundled transcribe.py/model.py with backend custom_sidecar. A larger training checkpoint (checkpoints/best_ser.pt, 285,607,057 bytes) is not included in this file list.".to_string()),
+            description: "Multi-file PyTorch reference entry for freococo/myanmar_asr: 23.8M-parameter Conformer CTC trained from scratch on 1.66M Burmese utterances (Apache-2.0, 9.42% held-out SER). Ships weights, configs, vocab and the upstream transcribe.py/model.py; the bundled Python sidecar runs them with PyTorch (torch, torchaudio, numpy, safetensors).".to_string(),
+            notes: Some("Reference/sidecar entry: upstream publishes no single-file SHA-256, so per-file checksums are omitted (not fabricated) and verified at install time. The bundled sidecar's custom_sidecar backend loads the model folder's transcribe.py/model.py on CPU, so install its requirements first (pip install -r requirements.txt, or pip install torch torchaudio numpy safetensors). ATHANSCRIBE_SIDECAR_SCRIPT still overrides it with a custom script. A larger training checkpoint (checkpoints/best_ser.pt, 285,607,057 bytes) is not included in this file list.".to_string()),
         },
     ]
 });

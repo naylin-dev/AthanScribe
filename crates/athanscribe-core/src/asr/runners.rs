@@ -916,6 +916,9 @@ mod tests {
         assert!(SIDECAR_SCRIPT.contains("hf_hub_download"));
         assert!(SIDECAR_SCRIPT.contains("seamless"));
         assert!(SIDECAR_SCRIPT.contains("gguf"));
+        assert!(SIDECAR_SCRIPT.contains("custom_sidecar"));
+        assert!(SIDECAR_SCRIPT.contains("load_custom_sidecar"));
+        assert!(SIDECAR_SCRIPT.contains("transcribe.py"));
     }
 
     #[tokio::test]

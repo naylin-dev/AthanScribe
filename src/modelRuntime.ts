@@ -118,5 +118,8 @@ function runtimeHint(model: ModelMetadata): string {
   if (model.backend === "gguf") {
     return "Runs through the Python sidecar (python3 + whisper.cpp `whisper-cli`).";
   }
+  if (model.backend === "custom_sidecar") {
+    return "Runs the model folder's own transcribe.py through the Python sidecar (python3 + PyTorch packages).";
+  }
   return "Runs through the Python sidecar (python3 + backend packages).";
 }
