@@ -120,9 +120,12 @@ key to sign the release that introduces the new public key.
    `Cargo.lock`, the release badge and download paragraph in `README.md`, and
    the manual-dispatch default tag in `.github/workflows/release.yml`.
 2. Commit the bump, then either run the Release workflow manually with the tag
-   and the plain-text `notes` input (used for the draft release body and the
-   in-app update panel), or push a tag (`git tag vX.Y.Z && git push origin
-   vX.Y.Z`), which uses the default body.
+   and the plain-text `notes` input, or push a tag (`git tag vX.Y.Z && git push
+   origin vX.Y.Z`), which uses the default body. `notes` only sets the draft
+   release body when the draft is first created; on a rerun against an existing
+   draft it must match that draft's body (outer whitespace ignored), or edit the
+   draft body to match before rerunning, otherwise the preflight check refuses
+   to replace the artifacts.
 3. Wait for the macOS arm64, Windows and Linux builds. They attach the signed
    updater artifacts (`.app.tar.gz`, `.AppImage`, NSIS `setup.exe`, each with a
    `.sig`) and a `latest.json` index to a **draft** GitHub Release. The workflow

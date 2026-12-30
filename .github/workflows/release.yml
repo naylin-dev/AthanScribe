@@ -18,6 +18,9 @@ on:
 permissions:
   contents: write
 
+env:
+  RELEASE_NOTES: ${{ github.event_name == 'workflow_dispatch' && inputs.notes || 'Desktop bundles built by the Release workflow. ffmpeg/ffprobe are not bundled; see README for runtime requirements and signing notes.' }}
+
 jobs:
   check-signing-secrets:
     name: Check updater signing secrets
@@ -101,6 +104,13 @@ jobs:
               echo "::error::Existing draft for ${RELEASE_TAG} targets ${target} (${target_sha}), but this run is from ${GITHUB_SHA}. The draft must target the checked-out commit before its artifacts are replaced; delete the draft or run from its commit."
               exit 1
             fi
+            draft_body=$(jq -r '.body // ""' "$draft_json")
+            draft_trimmed=$(printf '%s' "$draft_body" | jq -Rs 'gsub("^\\s+|\\s+$"; "")')
+            notes_trimmed=$(printf '%s' "$RELEASE_NOTES" | jq -Rs 'gsub("^\\s+|\\s+$"; "")')
+            if [ "$draft_trimmed" != "$notes_trimmed" ]; then
+              echo "::error::Existing draft for ${RELEASE_TAG} has different release notes than this run's notes. Pass the draft's exact text as the notes input, or edit the draft body to match before rerunning."
+              exit 1
+            fi
           fi
 
   build-and-release:
@@ -129,8 +139,6 @@ jobs:
             rust-targets: ""
 
     runs-on: ${{ matrix.platform }}
-    env:
-      RELEASE_NOTES: ${{ github.event_name == 'workflow_dispatch' && inputs.notes || 'Desktop bundles built by the Release workflow. ffmpeg/ffprobe are not bundled; see README for runtime requirements and signing notes.' }}
 
     steps:
       # SHA-256 object-format repository: checkout v6+ (v7 used here) inits

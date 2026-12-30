@@ -91,6 +91,39 @@ test("release workflow verifies the release target commit before uploading artif
   );
 });
 
+test("release workflow keeps draft notes consistent with updater manifest notes", () => {
+  assert.match(releaseWorkflow, /^env:\n  RELEASE_NOTES:/m);
+  const build = jobBlock(releaseWorkflow, "build-and-release");
+  assert.ok(
+    !/^\s+RELEASE_NOTES:/m.test(build),
+    "RELEASE_NOTES must be shared at workflow level rather than the build job",
+  );
+  assert.match(build, /releaseBody:\s*\$\{\{\s*env\.RELEASE_NOTES\s*\}\}/);
+
+  const job = jobBlock(releaseWorkflow, "check-release-target");
+  assert.match(job, /\.body/);
+  assert.match(job, /RELEASE_NOTES/);
+  assert.match(job, /gsub\(/);
+  assert.match(job, /notes input/);
+  assert.match(job, /edit the draft body/);
+  assert.match(job, /::error::/);
+  assert.match(job, /exit\s+1/);
+
+  const docsFlat = developmentDocs.replace(/\s+/g, " ");
+  assert.ok(
+    docsFlat.includes("only sets the draft release body when the draft is first created"),
+    "release docs must explain that notes only applies when the draft is created",
+  );
+  assert.ok(
+    docsFlat.includes("must match that draft's body"),
+    "release docs must require matching notes on reruns",
+  );
+  assert.ok(
+    docsFlat.includes("editing the GitHub draft alone does not change the manifest"),
+    "release docs must keep the draft-edit warning",
+  );
+});
+
 test("release workflow signs updater artifacts and keeps releases as drafts", () => {
   const build = jobBlock(releaseWorkflow, "build-and-release");
   const actionStep = stepContaining(build, "uses: tauri-apps/tauri-action@");
