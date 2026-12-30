@@ -99,14 +99,18 @@ model replacements: stale `.hf-…-update-*` staging folders are removed and a
 database record. This version's model list skips rows with unsupported future
 `source_kind`/`backend` values with a warning instead of failing the whole
 list. Older builds (including early pre-`0.1.0` builds) that predate
-`hf_download` and `qwen3_asr` cannot decode those enum values and fail to load
-their entire model list. Before downgrading to such a build, back up
-`athanscribe.db`, then either restore a pre-upgrade database snapshot or
-remove every incompatible registration in the newer app, including every
-downloaded Hugging Face (`hf_download`) model and any local `qwen3_asr` model.
-Uninstalling model files or merely backing up the current database does not
-make it readable by the older build; a backup of `athanscribe.db` is a
-recovery precaution, not a downgrade fix.
+`hf_download`, `qwen3_asr` and `tiny_asr` cannot decode those enum values and
+fail to load their entire model list. Before downgrading to such a build, back
+up `athanscribe.db` and restore a pre-upgrade database snapshot. Removing
+incompatible registrations in the newer app covers downloaded Hugging Face
+(`hf_download`) models and local `qwen3_asr` models, but it is not enough for
+the TinyASR catalog row: `telegrammessenger/tinyasr-my` is re-inserted on
+startup, catalog rows cannot be removed from the app, and uninstalling only
+keeps the row, so a build that cannot decode `tiny_asr` needs the snapshot
+fallback (or a manual SQLite deletion of that row). Uninstalling model files
+or merely backing up the current database does not make it readable by the
+older build; a backup of `athanscribe.db` is a recovery precaution, not a
+downgrade fix.
 
 ## Model catalog & licenses
 
