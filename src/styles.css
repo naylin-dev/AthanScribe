@@ -3000,9 +3000,10 @@ textarea {
     animation: none;
   }
 
-  .progress-fill,
-  .update-progress-fill {
-    transition: none;
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
   }
 
   .progress-fill.is-indeterminate {
