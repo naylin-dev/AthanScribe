@@ -1580,9 +1580,14 @@ textarea {
   padding: 2px 0 0;
 }
 
-.segment-text.can-edit {
+.segment-edit-trigger {
+  display: block;
+  width: 100%;
   min-height: 44px;
-  cursor: text;
+  border: none;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
 }
 
 .segment-edit {

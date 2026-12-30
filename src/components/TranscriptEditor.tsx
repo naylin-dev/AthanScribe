@@ -211,14 +211,21 @@ function SegmentRow({
         </div>
       ) : (
         <>
-          <p
-            className={`segment-text burmese ${canEdit ? "can-edit" : ""}`}
-            lang="my"
-            onClick={canEdit ? () => setEditing(true) : undefined}
-            title={canEdit ? "Click to edit" : undefined}
-          >
-            {viewedText || "-"}
-          </p>
+          {canEdit ? (
+            <button
+              type="button"
+              className="segment-text segment-edit-trigger burmese"
+              lang="my"
+              onClick={() => setEditing(true)}
+              title="Edit segment text"
+            >
+              {viewedText || "-"}
+            </button>
+          ) : (
+            <p className="segment-text burmese" lang="my">
+              {viewedText || "-"}
+            </p>
+          )}
           {showRaw && (
             <p className="segment-footnote">
               Viewing untouched raw model output (read-only). Turn off “View raw text” to edit.
