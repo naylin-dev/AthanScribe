@@ -107,10 +107,19 @@ incompatible registrations in the newer app covers downloaded Hugging Face
 the TinyASR catalog row: `telegrammessenger/tinyasr-my` is re-inserted on
 startup, catalog rows cannot be removed from the app, and uninstalling only
 keeps the row, so a build that cannot decode `tiny_asr` needs the snapshot
-fallback (or a manual SQLite deletion of that row). Uninstalling model files
-or merely backing up the current database does not make it readable by the
-older build; a backup of `athanscribe.db` is a recovery precaution, not a
-downgrade fix.
+fallback. Alternatively, with the app closed, open the database in `sqlite3`,
+enable foreign keys on that connection, and delete the catalog row so the
+schema's `ON DELETE SET NULL` clears any TinyASR `runs.model_id` references:
+
+```sql
+PRAGMA foreign_keys = ON;
+DELETE FROM models WHERE id = 'telegrammessenger/tinyasr-my';
+```
+
+Without `PRAGMA foreign_keys = ON;` the deletion leaves dangling
+`runs.model_id` references. Uninstalling model files or merely backing up the
+current database does not make it readable by the older build; a backup of
+`athanscribe.db` is a recovery precaution, not a downgrade fix.
 
 ## Model catalog & licenses
 
