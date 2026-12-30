@@ -623,6 +623,7 @@ export default function ModelsView({
                     <div
                       className="progress-track"
                       role="progressbar"
+                      aria-label={`${model.name} download progress`}
                       aria-valuemin={0}
                       aria-valuemax={100}
                       aria-valuenow={percent ?? 0}

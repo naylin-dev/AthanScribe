@@ -94,6 +94,7 @@ export default function JobProgressBar({ progress, canCancel, onCancel }: Props)
         <div
           className="progress-track"
           role="progressbar"
+          aria-label="Transcription job progress"
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={progress.stage === "preprocessing" ? undefined : percent}
