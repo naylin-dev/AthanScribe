@@ -6,14 +6,20 @@
  * an ONNX model with a non-empty `vocab_path` runs natively in-process through
  * the ONNX CTC runner for every source kind except the legacy `hf_repo` kind
  * (which is resolved by the Python sidecar); `qwen3_asr` models run locally
- * through llama.cpp (`llama-server`); every other model runs through the Python
- * sidecar. Models and the Transcribe engine hint both use these helpers so
- * their labels cannot diverge again.
+ * through llama.cpp (`llama-server`); `tiny_asr` models run natively through
+ * the in-process TinyASR runner with their sibling Silero VAD graph; every
+ * other model runs through the Python sidecar. Models and the Transcribe
+ * engine hint both use these helpers so their labels cannot diverge again.
  */
 import { backendToolHint } from "./backendTools";
 import type { BackendTools, ModelMetadata, ModelSourceKind } from "./types";
 
-export type ModelRuntime = "mock" | "native-onnx-ctc" | "llama-cpp" | "python-sidecar";
+export type ModelRuntime =
+  | "mock"
+  | "native-onnx-ctc"
+  | "native-tinyasr"
+  | "llama-cpp"
+  | "python-sidecar";
 
 type RuntimeModel = Pick<ModelMetadata, "backend" | "source_kind" | "vocab_path">;
 
@@ -27,6 +33,9 @@ export function modelRuntime(model: RuntimeModel | null): ModelRuntime {
   if (!model) return "mock";
   if (model.backend === "qwen3_asr") {
     return "llama-cpp";
+  }
+  if (model.backend === "tiny_asr") {
+    return "native-tinyasr";
   }
   if (model.backend === "onnx" && model.source_kind !== "hf_repo" && hasVocabFile(model)) {
     return "native-onnx-ctc";
@@ -81,6 +90,8 @@ export function modelRuntimeLabel(model: RuntimeModel | null): string {
       return "Custom sidecar";
     case "qwen3_asr":
       return "Qwen3-ASR GGUF · llama.cpp (no Python)";
+    case "tiny_asr":
+      return "TinyASR · native (no Python)";
     default:
       return "Unknown backend";
   }
@@ -108,6 +119,9 @@ function runtimeHint(model: ModelMetadata): string {
   }
   if (modelRuntime(model) === "native-onnx-ctc") {
     return "Native ONNX CTC runner with vocab.json; runs locally without Python.";
+  }
+  if (modelRuntime(model) === "native-tinyasr") {
+    return "Native TinyASR runner with its sibling Silero VAD graph; runs locally without Python.";
   }
   if (model.backend === "onnx" && model.source_kind === "hf_repo") {
     return "Hugging Face ONNX repo; runs through the Python sidecar (python3 resolves and runs it).";

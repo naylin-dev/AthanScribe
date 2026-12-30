@@ -371,6 +371,31 @@ test("Qwen3-ASR suggestions select one main and one projector and stay editable"
   assert.match(missingProjector.reason ?? "", /projector/);
 });
 
+test("TinyASR is explained as catalog-only for Hugging Face selections", () => {
+  const reason = hfSelectionReason(onnxInspection, "tiny_asr", ["freococo.onnx"]);
+  assert.match(reason ?? "", /TinyASR/);
+  assert.match(reason ?? "", /catalog-only/);
+
+  const tinyTaggedInspection = {
+    ...onnxInspection,
+    files: [
+      {
+        path: "model.gguf",
+        size_bytes: 100,
+        sha256: null,
+        role: "main",
+        backend: "tiny_asr",
+        enabled: true,
+        disabled_reason: null,
+      },
+    ],
+  };
+  assert.match(
+    hfSelectionReason(tinyTaggedInspection, "gguf", ["model.gguf"]) ?? "",
+    /TinyASR backend/,
+  );
+});
+
 test("buildHfDownloadSpec pins repo revision and selected files", () => {
   const ggufBuild = buildHfDownloadSpec({
     inspection: ggufInspection,

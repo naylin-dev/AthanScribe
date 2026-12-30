@@ -76,6 +76,8 @@ function backendLabel(backend: ModelBackend): string {
       return "Seamless (Python sidecar)";
     case "custom_sidecar":
       return "Custom sidecar script";
+    case "tiny_asr":
+      return "TinyASR";
   }
 }
 
@@ -500,9 +502,9 @@ export default function ModelsView({
             <h3>License &amp; catalog notice</h3>
             <p>
               The curated catalog only lists entries verified against upstream releases. The
-              catalog Freococo entry is Apache-2.0. Weights you add or download yourself may carry
-              non-commercial licenses such as <strong>CC BY-NC 4.0</strong> (for example SeamlessM4T
-              v2); re-check upstream licenses before commercial use.
+              catalog Freococo and TinyASR entries are Apache-2.0. Weights you add or download
+              yourself may carry non-commercial licenses such as <strong>CC BY-NC 4.0</strong>{" "}
+              (for example SeamlessM4T v2); re-check upstream licenses before commercial use.
             </p>
           </div>
         </div>
@@ -514,11 +516,12 @@ export default function ModelsView({
             <h3>Native ONNX vs Python sidecar</h3>
             <p>
               Local ONNX CTC models with a <code>vocab.json</code> run natively without Python, and
-              downloaded Hugging Face ONNX + vocab models run natively too. Qwen3-ASR GGUFs run
-              locally through llama.cpp (<code>llama-server</code>) with their projector file.
-              Legacy Hugging Face repo registrations use the Python sidecar even with a vocab file,
-              and Seamless, whisper.cpp GGUF, Whisper-ONNX, and custom-sidecar models require the
-              Python sidecar runtime.
+              downloaded Hugging Face ONNX + vocab models run natively too. The catalog TinyASR
+              model runs natively in-process with its sibling <code>silero_vad.onnx.gz</code>.
+              Qwen3-ASR GGUFs run locally through llama.cpp (<code>llama-server</code>) with their
+              projector file. Legacy Hugging Face repo registrations use the Python sidecar even
+              with a vocab file, and Seamless, whisper.cpp GGUF, Whisper-ONNX, and custom-sidecar
+              models require the Python sidecar runtime.
             </p>
           </div>
         </div>

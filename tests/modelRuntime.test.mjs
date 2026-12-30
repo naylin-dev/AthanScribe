@@ -91,6 +91,13 @@ const qwen3Asr = model({
   projector_path: "/models/mmproj.gguf",
   vocab_path: null,
 });
+const tinyAsr = model({
+  id: "model-14",
+  backend: "tiny_asr",
+  source_kind: "catalog",
+  model_path: "/models/telegrammessenger-tinyasr-my/my.tzf.gz",
+  vocab_path: null,
+});
 const seamless = model({ id: "model-8", backend: "seamless", vocab_path: null });
 const custom = model({ id: "model-9", backend: "custom_sidecar", vocab_path: null });
 
@@ -108,6 +115,7 @@ const shapes = [
   hfDownloadOnnxNoVocab,
   hfDownloadGguf,
   qwen3Asr,
+  tinyAsr,
 ];
 
 test("routing matches build_transcriber", () => {
@@ -122,6 +130,7 @@ test("routing matches build_transcriber", () => {
   assert.equal(modelRuntime(hfDownloadOnnxNoVocab), "python-sidecar");
   assert.equal(modelRuntime(hfDownloadGguf), "python-sidecar");
   assert.equal(modelRuntime(qwen3Asr), "llama-cpp");
+  assert.equal(modelRuntime(tinyAsr), "native-tinyasr");
   assert.equal(modelRuntime(gguf), "python-sidecar");
   assert.equal(modelRuntime(seamless), "python-sidecar");
   assert.equal(modelRuntime(custom), "python-sidecar");
@@ -131,13 +140,17 @@ test("labels never claim native for a model that runs through the sidecar", () =
   for (const shape of shapes) {
     const runtime = modelRuntime(shape);
     const label = modelRuntimeLabel(shape);
-    if (runtime === "native-onnx-ctc" || runtime === "llama-cpp") {
+    if (
+      runtime === "native-onnx-ctc" ||
+      runtime === "native-tinyasr" ||
+      runtime === "llama-cpp"
+    ) {
       assert.ok(label.includes("no Python"), label);
       assert.ok(!label.includes("sidecar"), label);
-      if (runtime === "native-onnx-ctc") {
-        assert.ok(label.includes("native"), label);
-      } else {
+      if (runtime === "llama-cpp") {
         assert.ok(label.includes("llama.cpp"), label);
+      } else {
+        assert.ok(label.includes("native"), label);
       }
     } else {
       assert.ok(
@@ -156,6 +169,7 @@ test("Hugging Face ONNX repo with a vocab file is labelled as the Python sidecar
   );
   assert.equal(modelRuntimeLabel(localOnnxWithVocab), "ONNX · native (no Python)");
   assert.equal(modelRuntimeLabel(localOnnxNoVocab), "ONNX · Python sidecar (no vocab.json)");
+  assert.equal(modelRuntimeLabel(tinyAsr), "TinyASR · native (no Python)");
   assert.equal(modelRuntimeLabel(null), "Mock transcriber");
 });
 
@@ -188,6 +202,12 @@ test("engine hint agrees with the runtime for both ONNX shapes", () => {
   assert.ok(qwen3Hint.includes("llama-server"), qwen3Hint);
   assert.ok(qwen3Hint.includes("no Python"), qwen3Hint);
 
+  const tinyHint = engineHint("model-14", models);
+  assert.ok(tinyHint.includes("TinyASR"), tinyHint);
+  assert.ok(tinyHint.includes("Silero VAD"), tinyHint);
+  assert.ok(tinyHint.includes("without Python"), tinyHint);
+  assert.ok(!tinyHint.includes("sidecar"), tinyHint);
+
   assert.ok(engineHint("mock", models).includes("Deterministic offline"));
   assert.equal(engineHint("missing-id", models), "");
 });
@@ -210,7 +230,7 @@ test("engine hint repeats a missing backend tool for the selected model only", (
     engineHint("model-13", models),
   );
 
-  for (const id of ["model-1", "model-5", "model-8", "model-9", "mock"]) {
+  for (const id of ["model-1", "model-5", "model-8", "model-9", "model-14", "mock"]) {
     const hint = engineHint(id, models, missingAll);
     assert.ok(!hint.includes("brew install"), `${id}: ${hint}`);
   }
