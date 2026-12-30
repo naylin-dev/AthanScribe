@@ -3,6 +3,7 @@ use super::hf_download::{
     check_hf_model_updates_at, repick_hf_download_model_at, update_hf_download_model_at,
 };
 use super::*;
+use crate::asr::TINYASR_VAD_FILENAME;
 use crate::audio::TempWorkDir;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -140,16 +141,22 @@ async fn serve_files(files: Vec<(String, Vec<u8>)>) -> (std::net::SocketAddr, to
 }
 
 #[test]
-fn catalog_contains_only_verified_freococo_entries() {
+fn catalog_contains_only_verified_entries() {
     let entries = catalog();
-    assert_eq!(entries.len(), 1);
+    assert_eq!(entries.len(), 2);
 
     let backends: Vec<ModelBackend> = entries.iter().map(|e| e.backend).collect();
-    assert_eq!(backends, [ModelBackend::Onnx]);
+    assert_eq!(backends, [ModelBackend::Onnx, ModelBackend::TinyAsr]);
 
     let mut ids: Vec<&str> = entries.iter().map(|e| e.model_id.as_str()).collect();
     ids.sort_unstable();
-    assert_eq!(ids, ["thura2/freococo-myanmar-asr-onnx"]);
+    assert_eq!(
+        ids,
+        [
+            "telegrammessenger/tinyasr-my",
+            "thura2/freococo-myanmar-asr-onnx"
+        ]
+    );
 
     for entry in entries {
         assert!(entry.size_bytes > 0, "{} has no size", entry.model_id);
@@ -235,6 +242,47 @@ fn catalog_contains_only_verified_freococo_entries() {
     let notes = onnx.notes.as_deref().unwrap_or("");
     assert!(notes.contains("Greedy CTC"), "{notes}");
     assert!(notes.contains("0.5 s"), "{notes}");
+
+    // Verified TinyASR Burmese entry with its sibling Silero VAD file.
+    let tinyasr = find_model("telegrammessenger/tinyasr-my").expect("tinyasr entry");
+    assert_eq!(tinyasr.backend, ModelBackend::TinyAsr);
+    assert_eq!(tinyasr.license, "Apache-2.0");
+    assert_eq!(tinyasr.size_bytes, 37_775_411);
+    assert_eq!(
+        tinyasr.sha256.as_deref(),
+        Some("d0deec7b8c745e5f66424c3b98e745d300b0c5f881372a040216dfcbdffda7ce")
+    );
+    let weights = tinyasr.primary_file().expect("tinyasr weights");
+    assert_eq!(weights.filename, "my.tzf.gz");
+    assert_eq!(weights.size_bytes, 35_838_550);
+    assert_eq!(
+        weights.sha256.as_deref(),
+        Some("d0deec7b8c745e5f66424c3b98e745d300b0c5f881372a040216dfcbdffda7ce")
+    );
+    assert_eq!(tinyasr.vocab_file(), None);
+    let vad = tinyasr
+        .files
+        .iter()
+        .find(|file| file.filename == TINYASR_VAD_FILENAME)
+        .expect("silero vad file");
+    assert_eq!(vad.role, CatalogFileRole::Support);
+    assert_eq!(vad.size_bytes, 1_936_861);
+    assert_eq!(
+        vad.sha256.as_deref(),
+        Some("4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13")
+    );
+    assert!(
+        tinyasr
+            .files
+            .iter()
+            .all(|file| file.download_url.contains("/resolve/main/models/")),
+        "TinyASR files live under the repository's models/ directory"
+    );
+    let tinyasr_notes = tinyasr.notes.as_deref().unwrap_or("");
+    assert!(tinyasr_notes.contains("YODAS v3"), "{tinyasr_notes}");
+    assert!(tinyasr_notes.contains("CC BY 3.0"), "{tinyasr_notes}");
+    assert!(tinyasr_notes.contains("Silero VAD"), "{tinyasr_notes}");
+    assert!(tinyasr_notes.contains("MIT"), "{tinyasr_notes}");
 
     // The PyTorch reference is not catalogued: it needs Python sidecar packages,
     // while the ONNX export above is the same weights and runs natively.
@@ -571,6 +619,70 @@ async fn verify_installed_model_checks_presence_and_checksum() {
     // file_sha256 matches the in-memory digest.
     let digest = file_sha256(&installed.path).await.expect("hash file");
     assert_eq!(digest, sha256_hex(&bytes));
+}
+
+#[tokio::test]
+async fn tinyasr_multifile_install_verifies_both_files_and_missing_vad_fails() {
+    let work = TempWorkDir::new("athanscribe-tinyasr-verify").expect("temp dir");
+    let model_bytes = payload(20_000);
+    let vad_bytes = payload(4_000);
+    let (addr, server) = serve_files(vec![
+        ("my.tzf.gz".to_string(), model_bytes.clone()),
+        (TINYASR_VAD_FILENAME.to_string(), vad_bytes.clone()),
+    ])
+    .await;
+    let base_url = format!("http://127.0.0.1:{}", addr.port());
+    let base = find_model("telegrammessenger/tinyasr-my").expect("tinyasr entry");
+    let entry = ModelCatalogEntry {
+        size_bytes: (model_bytes.len() + vad_bytes.len()) as u64,
+        sha256: Some(sha256_hex(&model_bytes)),
+        files: vec![
+            CatalogFile {
+                filename: "my.tzf.gz".to_string(),
+                download_url: format!("{base_url}/my.tzf.gz"),
+                size_bytes: model_bytes.len() as u64,
+                sha256: Some(sha256_hex(&model_bytes)),
+                role: CatalogFileRole::Weights,
+            },
+            CatalogFile {
+                filename: TINYASR_VAD_FILENAME.to_string(),
+                download_url: format!("{base_url}/{TINYASR_VAD_FILENAME}"),
+                size_bytes: vad_bytes.len() as u64,
+                sha256: Some(sha256_hex(&vad_bytes)),
+                role: CatalogFileRole::Support,
+            },
+        ],
+        ..base.clone()
+    };
+
+    let installed = tokio::time::timeout(
+        Duration::from_secs(20),
+        download_model(&entry, work.path(), None, None),
+    )
+    .await
+    .expect("timeout")
+    .expect("download");
+    server.await.expect("server");
+
+    let model_dir = model_install_dir(work.path(), &entry.model_id);
+    assert_eq!(
+        std::fs::read(model_dir.join("my.tzf.gz")).expect("model"),
+        model_bytes
+    );
+    let vad_path = model_dir.join(TINYASR_VAD_FILENAME);
+    assert_eq!(std::fs::read(&vad_path).expect("vad"), vad_bytes);
+    verify_installed_model(&installed.metadata)
+        .await
+        .expect("multi-file tinyasr install verifies");
+
+    std::fs::remove_file(&vad_path).expect("remove vad");
+    let err = verify_installed_model(&installed.metadata)
+        .await
+        .expect_err("missing VAD");
+    assert!(
+        matches!(err, CoreError::Model(ref message) if message.contains("Silero VAD")),
+        "unexpected error: {err:?}"
+    );
 }
 
 #[tokio::test]
@@ -1654,6 +1766,11 @@ fn hf_download_model_rejects_invalid_selections() {
         },
         HfDownloadModelSpec {
             backend: ModelBackend::Seamless,
+            ..base.clone()
+        },
+        HfDownloadModelSpec {
+            backend: ModelBackend::TinyAsr,
+            files: vec![hf_file("my.tzf.gz", 10, HfFileRole::Main)],
             ..base.clone()
         },
         HfDownloadModelSpec {

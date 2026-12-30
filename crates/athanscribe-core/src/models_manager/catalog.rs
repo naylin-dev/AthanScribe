@@ -104,6 +104,36 @@ static CATALOG: LazyLock<Vec<ModelCatalogEntry>> = LazyLock::new(|| {
             description: "Verified ONNX export of freococo/myanmar_asr: 23.8M-parameter Conformer CTC model with a 2,566-token Burmese syllable vocabulary (Apache-2.0). Runs natively in-process via ONNX Runtime (no Python needed).".to_string(),
             notes: Some("Greedy CTC syllable output: the ONNX graph takes 16 kHz mono float32 samples in -1..1 as [1, samples] (log-mel front end is inside the graph) and emits per-frame syllable ids. Decode by collapsing repeated ids, dropping blank id 0, then looking each id up in vocab.json. Clips shorter than 0.5 s produce an empty transcript, so keep chunk lengths at >= 0.5 s (the default 60 s chunks with 2 s overlap are fine).".to_string()),
         },
+        ModelCatalogEntry {
+            model_id: "telegrammessenger/tinyasr-my".to_string(),
+            display_name: "TinyASR Burmese (native, INT4)".to_string(),
+            backend: ModelBackend::TinyAsr,
+            license: "Apache-2.0".to_string(),
+            size_bytes: 37_775_411,
+            sha256: Some("d0deec7b8c745e5f66424c3b98e745d300b0c5f881372a040216dfcbdffda7ce".to_string()),
+            download_url: "https://huggingface.co/TelegramMessenger/TinyASR".to_string(),
+            filename: "my.tzf.gz".to_string(),
+            vocab_filename: None,
+            files: vec![
+                CatalogFile {
+                    filename: "my.tzf.gz".to_string(),
+                    download_url: "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/my.tzf.gz".to_string(),
+                    size_bytes: 35_838_550,
+                    sha256: Some("d0deec7b8c745e5f66424c3b98e745d300b0c5f881372a040216dfcbdffda7ce".to_string()),
+                    role: CatalogFileRole::Weights,
+                },
+                CatalogFile {
+                    filename: "silero_vad.onnx.gz".to_string(),
+                    download_url: "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/silero_vad.onnx.gz".to_string(),
+                    size_bytes: 1_936_861,
+                    sha256: Some("4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13".to_string()),
+                    role: CatalogFileRole::Support,
+                },
+            ],
+            language: "my".to_string(),
+            description: "TinyASR Burmese model: compact INT4 Zipformer2 transducer (~35.8 MiB gzipped) with word timestamps, punctuation, end-of-turn detection and built-in Silero VAD (Apache-2.0). Runs natively in-process in Rust with no Python needed.".to_string(),
+            notes: Some("Pair my.tzf.gz with its sibling silero_vad.onnx.gz (kept beside the model file); both are decompressed in memory and loaded through the tinyasr crate with full-context beam decoding (beam 4). Pretrained primarily on YODAS v3 (ESPnet, CC BY 3.0), a corpus of Creative Commons-licensed YouTube audio; voice activity detection uses Silero VAD (MIT).".to_string()),
+        },
     ]
 });
 
