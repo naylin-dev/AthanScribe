@@ -101,8 +101,12 @@ The updater keypair is stored outside the repository:
   commit it).
 - Public key: the matching public key block is committed as `plugins.updater.pubkey`
   in `src-tauri/tauri.conf.json`.
-- Passphrase: chosen when running
+- Passphrase: chosen when the key was created once with
   `npm run tauri signer generate -- -w ~/.tauri/athanscribe-updater.key`.
+  Running this command again creates a different keypair: its public key does
+  not match `plugins.updater.pubkey`, so installed apps reject updates signed
+  with it. Rotating to a new keypair requires the old key to sign the release
+  that introduces the new public key (see below).
 
 Add two repository secrets in **Settings → Secrets and variables → Actions**:
 
