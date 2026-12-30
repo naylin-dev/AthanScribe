@@ -316,6 +316,7 @@ export default function TranscriptEditor({
           <button
             type="button"
             className={encoding === "unicode" ? "active" : ""}
+            aria-pressed={encoding === "unicode"}
             onClick={() => setEncoding("unicode")}
           >
             Unicode
@@ -323,6 +324,7 @@ export default function TranscriptEditor({
           <button
             type="button"
             className={encoding === "zawgyi" ? "active" : ""}
+            aria-pressed={encoding === "zawgyi"}
             onClick={() => setEncoding("zawgyi")}
           >
             Zawgyi

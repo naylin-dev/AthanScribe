@@ -825,10 +825,11 @@ export default function ModelsView({
                 Model source
               </label>
               <div className="source-row">
-                <div className="segmented source-seg">
+                <div className="segmented source-seg" role="group" aria-label="Model source">
                   <button
                     type="button"
                     className={sourceKind === "local_file" ? "active" : ""}
+                    aria-pressed={sourceKind === "local_file"}
                     onClick={() => selectSource("local_file")}
                   >
                     Local file
@@ -836,6 +837,7 @@ export default function ModelsView({
                   <button
                     type="button"
                     className={sourceKind === "local_dir" ? "active" : ""}
+                    aria-pressed={sourceKind === "local_dir"}
                     onClick={() => selectSource("local_dir")}
                   >
                     Local folder
@@ -843,6 +845,7 @@ export default function ModelsView({
                   <button
                     type="button"
                     className={sourceKind === "hf_repo" ? "active" : ""}
+                    aria-pressed={sourceKind === "hf_repo"}
                     onClick={() => selectSource("hf_repo")}
                   >
                     Hugging Face
