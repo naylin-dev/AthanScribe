@@ -93,7 +93,7 @@ export function engineHint(
   tools: BackendTools | null = null,
 ): string {
   if (modelChoice === "mock") {
-    return "Deterministic offline sample output — no model weights or runtime needed.";
+    return "Deterministic offline sample output; no model weights or runtime needed.";
   }
   const model = models.find((item) => item.id === modelChoice);
   if (!model) return "";
@@ -104,16 +104,16 @@ export function engineHint(
 
 function runtimeHint(model: ModelMetadata): string {
   if (modelRuntime(model) === "llama-cpp") {
-    return "Runs locally through llama.cpp `llama-server` with its projector — no Python needed.";
+    return "Runs locally through llama.cpp `llama-server` with its projector; no Python needed.";
   }
   if (modelRuntime(model) === "native-onnx-ctc") {
-    return "Native ONNX CTC runner with vocab.json — runs locally without Python.";
+    return "Native ONNX CTC runner with vocab.json; runs locally without Python.";
   }
   if (model.backend === "onnx" && model.source_kind === "hf_repo") {
-    return "Hugging Face ONNX repo — runs through the Python sidecar (python3 resolves and runs it).";
+    return "Hugging Face ONNX repo; runs through the Python sidecar (python3 resolves and runs it).";
   }
   if (model.backend === "onnx") {
-    return "ONNX model without a vocab file — runs through the Python sidecar.";
+    return "ONNX model without a vocab file; runs through the Python sidecar.";
   }
   if (model.backend === "gguf") {
     return "Runs through the Python sidecar (python3 + whisper.cpp `whisper-cli`).";

@@ -1,7 +1,7 @@
 //! Myanmar text handling: Unicode/Zawgyi detection, conversion and cleanup.
 //!
 //! Canonical storage is always Myanmar Unicode. `raw_text` is never mutated by
-//! anything in this module — every function returns a new `String`.
+//! anything in this module. Every function returns a new `String`.
 //!
 //! Zawgyi conversion implements the core orthographic rules that differ from
 //! Unicode: preposed vowels/medials (`ေ`, ra-hanging) are reordered, kinzi

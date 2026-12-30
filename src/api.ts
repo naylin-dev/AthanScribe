@@ -197,7 +197,7 @@ export function formatTimestamp(ms: number): string {
 
 /** Human-friendly duration such as `5m 40s` or `2h 3m`. */
 export function formatDuration(ms: number | null): string {
-  if (ms === null || ms <= 0) return "—";
+  if (ms === null || ms <= 0) return "-";
   const totalSeconds = Math.round(ms / 1000);
   const hours = Math.floor(totalSeconds / 3600);
   const minutes = Math.floor((totalSeconds % 3600) / 60);
@@ -209,7 +209,7 @@ export function formatDuration(ms: number | null): string {
 
 /** Human-friendly byte size. */
 export function formatBytes(bytes: number | null): string {
-  if (bytes === null || bytes <= 0) return "—";
+  if (bytes === null || bytes <= 0) return "-";
   const units = ["B", "KB", "MB", "GB", "TB"];
   let value = bytes;
   let unit = 0;
@@ -223,7 +223,7 @@ export function formatBytes(bytes: number | null): string {
 /** Format an epoch-millisecond timestamp as `YYYY-MM-DD HH:mm` for job history. */
 export function formatDateTime(epochMs: number): string {
   const date = new Date(epochMs);
-  if (Number.isNaN(date.getTime())) return "—";
+  if (Number.isNaN(date.getTime())) return "-";
   const pad = (value: number) => String(value).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }

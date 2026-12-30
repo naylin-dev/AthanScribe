@@ -10,7 +10,7 @@
 [![Tauri 2](https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square)](docs/development.md)
 ![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey?style=flat-square)
 
-![AthanScribe — Burmese speech-to-text on your device](.github/social-preview.png)
+![AthanScribe: Burmese speech-to-text on your device](.github/social-preview.png)
 
 AthanScribe is a privacy-first Burmese speech-to-text desktop app built with
 Tauri v2, Rust and React. It transcribes audio with local ASR models, lets you
@@ -23,25 +23,25 @@ and exports Myanmar transcripts without an account.
   (native `ort` runtime) and Qwen3-ASR GGUF pairs (llama.cpp `llama-server`).
 - **Optional Python sidecar** for SeamlessM4T v2, whisper.cpp GGUF, Whisper
   ONNX, legacy `hf_repo` models and custom scripts.
-- **Hugging Face repository browser** — inspect a repository, pick the files
+- **Hugging Face repository browser**: inspect a repository, pick the files
   the backend needs, pin the revision, download with SHA-256 verification, and
   get update checks and in-place model replacement.
-- **Bring-your-own models** — register local files or folders with an optional
+- **Bring-your-own models**: register local files or folders with an optional
   vocabulary, projector and extra arguments.
-- **Myanmar-first transcripts** — canonical Myanmar Unicode is stored, Zawgyi
+- **Myanmar-first transcripts**: canonical Myanmar Unicode is stored, Zawgyi
   is available as a display and export toggle, and segments can be edited with
   speaker labels.
 - **Export** to SRT, TXT, JSON and DOCX.
-- **In-app updates** — signed updates download, install and restart from inside
+- **In-app updates**: signed updates download, install and restart from inside
   the app after an automatic check at launch or a manual **Check now** from the
   header version pill; a release-page link opens GitHub in your browser as a
   manual fallback.
-- **On-device data** — recordings are processed locally with `ffmpeg`/`ffprobe`
+- **On-device data**: recordings are processed locally with `ffmpeg`/`ffprobe`
   and transcripts and job history live in a local SQLite database; audio is
   never uploaded and there is no telemetry. Network access is limited to model
   catalog and Hugging Face downloads, update checks against the GitHub Releases
   manifest, and the external release-page link.
-- **Two themes** — dark **Inkwell Studio** and light **Warm Ivory**, switchable
+- **Two themes**: dark **Inkwell Studio** and light **Warm Ivory**, switchable
   from the header.
 
 ## Installation
@@ -58,7 +58,7 @@ macOS `.dmg` (Apple Silicon), Windows `.msi`/`.exe`, and Linux
 - **macOS builds are Apple Silicon only**: the pinned `ort-sys` release ships
   no prebuilt `x86_64-apple-darwin` ONNX Runtime binaries, so no Intel `.dmg`
   is produced yet.
-- **ffmpeg and ffprobe are not bundled** — install them separately and make
+- **ffmpeg and ffprobe are not bundled**: install them separately and make
   sure they are on `PATH` (`brew install ffmpeg`, your Linux package manager,
   or ffmpeg.org); without them jobs fail with a missing-tool error.
 
@@ -94,7 +94,7 @@ whisper.cpp GGUF needs `whisper-cli` (`brew install whisper.cpp`); Seamless,
 Whisper ONNX and legacy `hf_repo` models need `python3` with the packages
 listed in [Local inference](docs/inference.md#runtime-requirements).
 Downloaded model weights keep their own upstream licenses (some are
-non-commercial) — check them before redistribution or commercial use.
+non-commercial). Check them before redistribution or commercial use.
 
 ## Appearance
 
@@ -110,22 +110,22 @@ setting and updates live when it changes.
 - **Downgrading**: older builds (including early pre-`0.1.0` builds) cannot
   decode `hf_download` or `qwen3_asr` model rows and fail to load their model
   list. Back up `athanscribe.db` before upgrading, and remove those models in
-  the newer app before downgrading — see [Database compatibility and
+  the newer app before downgrading. See [Database compatibility and
   downgrading](docs/models.md#database-compatibility-and-downgrading).
 - **`LocalModelRunner` is a documented stub** in `asr/runners.rs`; the active
   native paths are `OnnxCtcTranscriber` (ONNX CTC in-process via `ort`) and
-  `Qwen3AsrTranscriber` (Qwen3-ASR GGUF via `llama-server`) — see [Local
+  `Qwen3AsrTranscriber` (Qwen3-ASR GGUF via `llama-server`). See [Local
   inference](docs/inference.md).
 - **Runtime dependencies are not bundled**: `ffmpeg`/`ffprobe`, Python and the
   ML packages must be installed separately; the release workflow builds
-  unsigned bundles into **draft** GitHub Releases by default — see
+  unsigned bundles into **draft** GitHub Releases by default. See
   [Development](docs/development.md#github-actions).
 - **Python sidecar compatibility**: the ONNX sidecar path was smoke-tested
   with **Python 3.12** (`numpy 2.6.0`, `onnxruntime 1.32.0`, `soundfile
   0.14.0`). Newer system Pythons (for example **Python 3.15**) may not have
   prebuilt `onnxruntime` wheels yet, so install sidecar packages in a Python
   3.12 virtual environment. `thura2/freococo-myanmar-asr-onnx` needs no
-  Python — it runs natively in-process via `ort` — see [Local
+  Python. It runs natively in-process via `ort`. See [Local
   inference](docs/inference.md#runtime-requirements).
 
 ## Documentation
@@ -144,7 +144,7 @@ setting and updates live when it changes.
 Copyright (C) 2026 Nay Lin Tun.
 
 AthanScribe's source code is licensed under the **GNU Affero General Public
-License v3.0 or later (`AGPL-3.0-or-later`)** — see [LICENSE](LICENSE). The
+License v3.0 or later (`AGPL-3.0-or-later`)**. See [LICENSE](LICENSE). The
 AGPL's network-use clause requires modified versions and network-hosted forks
 (including proprietary hosted versions) to publish their source code under the
 same license.

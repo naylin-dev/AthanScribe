@@ -6,22 +6,22 @@ changes healthy and the model catalog trustworthy, see
 
 ## Repository layout
 
-- `crates/athanscribe-core` — core library: models, SQLite persistence, audio
+- `crates/athanscribe-core`: core library for models, SQLite persistence, audio
   preprocessing (`ffprobe`/`ffmpeg`), Myanmar Unicode/Zawgyi handling, chunk
   merging, pluggable ASR (mock, native ONNX CTC, Python sidecar), model
   catalog/downloader, exporters and the pipeline orchestrator
-- `crates/athanscribe-core/sidecar/athanscribe_sidecar.py` — reference Python
+- `crates/athanscribe-core/sidecar/athanscribe_sidecar.py`: reference Python
   sidecar script bundled into the app data directory on startup
-- `crates/athanscribe-cli` — command-line binary (`probe <audio-file>`)
-- `src-tauri` — Tauri v2 desktop app (`org.athanscribe.app`) and IPC commands
-- `src` — React + TypeScript frontend (Vite)
+- `crates/athanscribe-cli`: command-line binary (`probe <audio-file>`)
+- `src-tauri`: Tauri v2 desktop app (`org.athanscribe.app`) and IPC commands
+- `src`: React + TypeScript frontend (Vite)
 
 ## Requirements
 
 - Rust 1.94+ (edition 2024; the native ONNX Runtime wrapper requires 1.92 and
   the updater plugin requires 1.94) and Cargo
 - Node 20+ (22 recommended) and npm
-- Bash and `jq` on `PATH` — required by the extracted release-workflow preflight
+- Bash and `jq` on `PATH`: required by the extracted release-workflow preflight
   shell tests in `tests/releaseWorkflow.test.mjs` that run during `npm test`.
   Bash ships with macOS and Linux (use Git Bash on Windows); install jq with
   `brew install jq`, your Linux package manager, or from
@@ -31,9 +31,9 @@ changes healthy and the model catalog trustworthy, see
   - Linux: `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`,
     `librsvg2-dev`, `patchelf`, `libssl-dev`, `libxdo-dev`, `build-essential`
   - Windows: WebView2 (preinstalled on Windows 10/11) and the MSVC toolchain
-- `ffmpeg` and `ffprobe` on `PATH` — required at runtime for audio probing and
+- `ffmpeg` and `ffprobe` on `PATH`: required at runtime for audio probing and
   transcoding (see [Runtime requirements](inference.md#runtime-requirements))
-- Python 3.10+ (optional) — only the sidecar backends need it; native ONNX CTC
+- Python 3.10+ (optional): only the sidecar backends need it; native ONNX CTC
   and Qwen3-ASR llama.cpp models run without Python
 
 ## Development commands
@@ -58,10 +58,10 @@ mandatory through the preflight secret check.
 
 ## GitHub Actions
 
-- `.github/workflows/ci.yml` — on push/PR: installs Linux Tauri v2 + ffmpeg
+- `.github/workflows/ci.yml`: on push/PR, installs Linux Tauri v2 + ffmpeg
   dependencies, runs `cargo check --workspace`, `cargo test -p athanscribe-core`
   and `npm ci && npm run build`.
-- `.github/workflows/release.yml` — on tag push (`v*`) or manual dispatch:
+- `.github/workflows/release.yml`: on tag push (`v*`) or manual dispatch,
   first verifies the updater signing secrets with a fail-fast preflight job,
   then builds Tauri v2 bundles with `tauri-apps/tauri-action` for macOS Apple
   Silicon (`.dmg`/app, arm64), Windows (`.msi`/`.exe`) and Linux
@@ -110,9 +110,9 @@ The updater keypair is stored outside the repository:
 
 Add two repository secrets in **Settings → Secrets and variables → Actions**:
 
-- `TAURI_SIGNING_PRIVATE_KEY` — the full contents of
+- `TAURI_SIGNING_PRIVATE_KEY`: the full contents of
   `~/.tauri/athanscribe-updater.key`.
-- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` — that key's passphrase.
+- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: that key's passphrase.
 
 The release workflow fails before building when either secret is missing.
 Back up both the private key file and its passphrase somewhere safe (password

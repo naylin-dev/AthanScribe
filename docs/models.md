@@ -25,7 +25,7 @@ app-owned storage without Python or `huggingface_hub`.
    file and the paired vocabulary or projector the backend needs; the backend
    runtime, display name and optional extra arguments are editable.
 4. **Add model** stores the registration as **Not installed** pinned to that
-   revision — no files are downloaded until you press **Download**. The card
+   revision. No files are downloaded until you press **Download**. The card
    shows **Downloading** progress and supports cancel.
 5. Downloading fetches every pinned file into the model's app-owned folder,
    records actual sizes and SHA-256 digests, and marks the model **Installed**.
@@ -34,10 +34,10 @@ app-owned storage without Python or `huggingface_hub`.
 
 ### Supported repository shapes in v1
 
-- **whisper.cpp GGUF single file** (`gguf` backend) — one `.gguf` whose
+- **whisper.cpp GGUF single file** (`gguf` backend): one `.gguf` whose
   architecture is `whisper`. It runs through the Python sidecar and needs
   `whisper-cli` (`brew install whisper.cpp`, or `ATHANSCRIBE_WHISPER_CLI`).
-- **Qwen3-ASR GGUF** (`qwen3_asr` backend) — GGUF files whose architecture is
+- **Qwen3-ASR GGUF** (`qwen3_asr` backend): GGUF files whose architecture is
   `qwen3vl` or `qwen3-asr` (for example Raj-Burmese GGUFs). Select **one main
   quant** plus **exactly one `mmproj*.gguf` projector** (for example
   `mmproj-f16.gguf` or `Model.mmproj-f16.gguf`). Defaults prefer
@@ -47,10 +47,10 @@ app-owned storage without Python or `huggingface_hub`.
   [Local inference](inference.md#engines)); install it with
   `brew install llama.cpp` or set `ATHANSCRIBE_LLAMA_SERVER`. Repositories
   without a projector explain that Qwen3-ASR needs one.
-- **ONNX CTC pair** (`onnx` backend) — one `.onnx` file plus its
+- **ONNX CTC pair** (`onnx` backend): one `.onnx` file plus its
   `vocab.json` (or single `vocab*.json`) pair. Both are downloaded and the
   model runs through the native ONNX CTC runner with no Python.
-- **Unsupported in v1 with an explained disabled reason** — split GGUF shards
+- **Unsupported in v1 with an explained disabled reason**: split GGUF shards
   (repositories with only split shards say so), Whisper-ONNX folder exports,
   multiple ONNX files, ONNX without a vocabulary, GGUF architectures other
   than `whisper`/Qwen3-ASR, standalone `mmproj` files without a Qwen3-ASR main
@@ -76,7 +76,7 @@ app-owned storage without Python or `huggingface_hub`.
   model can be downloaded again later. **Remove** deletes the registration and
   its app-owned folder. Local files outside the app folder are kept, and
   existing transcripts and job history are kept, but runs no longer reference
-  the removed model — the transcript editor shows `MockTranscriber` for them.
+  the removed model. The transcript editor shows `MockTranscriber` for them.
 - Old **legacy `hf_repo` models still work**: they keep resolving through the
   Python sidecar / `huggingface_hub` exactly as before, while models added
   through this browser use `hf_download` with local downloaded paths.
@@ -96,8 +96,8 @@ list. Older builds (including early pre-`0.1.0` builds) that predate
 `hf_download` and `qwen3_asr` cannot decode those enum values and fail to load
 their entire model list. Before downgrading to such a build, back up
 `athanscribe.db`, then either restore a pre-upgrade database snapshot or
-remove every incompatible registration in the newer app — all downloaded
-Hugging Face (`hf_download`) models and any local `qwen3_asr` models.
+remove every incompatible registration in the newer app, including every
+downloaded Hugging Face (`hf_download`) model and any local `qwen3_asr` model.
 Uninstalling model files or merely backing up the current database does not
 make it readable by the older build; a backup of `athanscribe.db` is a
 recovery precaution, not a downgrade fix.

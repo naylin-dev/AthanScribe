@@ -217,7 +217,7 @@ function SegmentRow({
             onClick={canEdit ? () => setEditing(true) : undefined}
             title={canEdit ? "Click to edit" : undefined}
           >
-            {viewedText || "—"}
+            {viewedText || "-"}
           </p>
           {showRaw && (
             <p className="segment-footnote">
@@ -295,7 +295,7 @@ export default function TranscriptEditor({
           </span>
         </div>
         <p className="workspace-sub">
-          Run: <span className="mono">{runId ? runId.slice(0, 12) : "—"}</span>
+          Run: <span className="mono">{runId ? runId.slice(0, 12) : "-"}</span>
           {" · "}Model: <span className="mono">{modelLabel}</span>
         </p>
       </header>

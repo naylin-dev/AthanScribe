@@ -494,7 +494,7 @@ export default function ModelsView({
           <div>
             <h3>License &amp; catalog notice</h3>
             <p>
-              The curated catalog only lists entries verified against upstream releases — both
+              The curated catalog only lists entries verified against upstream releases. Both
               Freococo entries are Apache-2.0. Weights you add or download yourself may carry
               non-commercial licenses such as <strong>CC BY-NC 4.0</strong> (for example SeamlessM4T
               v2); re-check upstream licenses before commercial use.
@@ -895,7 +895,7 @@ export default function ModelsView({
                 {isHfSource
                   ? repickModel
                     ? `Re-picking files for ${repickModel.name}. Check the repository to see which files changed, then replace the model's files.`
-                    : "Enter a Hugging Face owner/repo id and check it to see its files. Adding pins the chosen files and marks the model Not installed — no download happens yet."
+                    : "Enter a Hugging Face owner/repo id and check it to see its files. Adding pins the chosen files and marks the model Not installed. No download happens yet."
                   : "Local files and folders must exist on this machine. Files are never modified or deleted by registration."}
               </p>
               {repoError && <p className="dialog-error">{repoError}</p>}
@@ -904,8 +904,8 @@ export default function ModelsView({
                   <p className="field-hint">
                     Revision <code className="mono">{inspection.revision_sha.slice(0, 12)}</code>
                     {inspection.suggestions.backend
-                      ? ` — suggested backend: ${backendLabel(inspection.suggestions.backend)}`
-                      : ` — ${inspection.suggestions.reason ?? "No usable files for this version yet."}`}
+                      ? ` (suggested backend: ${backendLabel(inspection.suggestions.backend)})`
+                      : ` (${inspection.suggestions.reason ?? "No usable files for this version yet."})`}
                   </p>
                   <ul className="hf-file-list">
                     {inspection.files.map((file) => (

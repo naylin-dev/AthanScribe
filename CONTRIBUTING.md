@@ -8,12 +8,12 @@ the codebase and model catalog healthy.
 
 - **Rust** 1.94 or newer (edition 2024 plus the `ort` ONNX Runtime wrapper and updater plugin's MSRV) and Cargo
 - **Node.js 20+** (22 recommended) and npm
-- **Bash and jq** on `PATH` — required by the extracted release-workflow
+- **Bash and jq** on `PATH`: required by the extracted release-workflow
   preflight shell tests in `tests/releaseWorkflow.test.mjs` that run during
   `npm test`. Bash ships with macOS and Linux (use Git Bash on Windows); install
   jq with `brew install jq`, your Linux package manager, or from
   jqlang.github.io/jq
-- **ffmpeg / ffprobe** on `PATH` — used by `athanscribe-core` for audio probing
+- **ffmpeg / ffprobe** on `PATH`: used by `athanscribe-core` for audio probing
   and transcoding to 16 kHz mono PCM WAV (`brew install ffmpeg`, your Linux
   package manager, or ffmpeg.org)
 - **Tauri v2 OS dependencies**
@@ -21,7 +21,7 @@ the codebase and model catalog healthy.
   - Linux: `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`,
     `librsvg2-dev`, `patchelf`, `libssl-dev`, `libxdo-dev`, `build-essential`
   - Windows: WebView2 (preinstalled on Windows 10/11) and the MSVC toolchain
-- **Python 3.10+** (optional) — ONNX CTC models run natively in Rust via
+- **Python 3.10+** (optional): ONNX CTC models run natively in Rust via
   `ort`; Python is only needed for the sidecar backends (`seamless`, `gguf`,
   Whisper ONNX without a vocab, custom sidecars) and their tests
 
@@ -61,7 +61,7 @@ prerequisites above to exercise the full suite.
 - **No model weights in Git.** `.gguf`, `.onnx`, `.bin` files are ignored; the
   downloader fetches them at runtime.
 - Keep new dependencies minimal and justified; the native ONNX Runtime wrapper
-  (`ort`, feature `onnx`, enabled by default) is the only ML runtime in core —
+  (`ort`, feature `onnx`, enabled by default) is the only ML runtime in core;
   keep Python/other runtimes optional.
 - Match the existing formatting and error-message style; run `cargo fmt` and
   `cargo clippy --workspace` when you touch Rust code.

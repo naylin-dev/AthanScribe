@@ -7,7 +7,7 @@ development setup, see [Development](development.md).
 
 ## Runtime requirements
 
-- `ffmpeg` and `ffprobe` on `PATH` — used at runtime for audio probing and
+- `ffmpeg` and `ffprobe` on `PATH`: used at runtime for audio probing and
   transcoding to 16 kHz mono PCM WAV. **The app does not bundle ffmpeg binaries
   yet**; install it with Homebrew (`brew install ffmpeg`), your package manager
   (Linux), or from ffmpeg.org (Windows). Without it, jobs fail with a clear
@@ -31,9 +31,9 @@ development setup, see [Development](development.md).
 
 `create_and_start_job` routes by the engine picked in the Transcribe tab:
 
-- **MockTranscriber** — deterministic offline Burmese sample output for tests
+- **MockTranscriber**: deterministic offline Burmese sample output for tests
   and UI work.
-- **Local ONNX models and downloaded ONNX + vocab pairs (`hf_download`)** —
+- **Local ONNX models and downloaded ONNX + vocab pairs (`hf_download`)**:
   models with a nonempty `vocab_path` run in-process through the Rust `ort`
   ONNX Runtime runner (`OnnxCtcTranscriber`) with zero Python dependencies.
   It feeds normalized 16 kHz mono WAV chunks to the graph as f32
@@ -43,7 +43,7 @@ development setup, see [Development](development.md).
   `thura2/freococo-myanmar-asr-onnx`, local custom ONNX models registered
   with a vocabulary, and Hugging Face ONNX + vocab downloads. Legacy
   `hf_repo` registrations still run through the Python sidecar.
-- **Qwen3-ASR GGUF models with a projector (`qwen3_asr`)** — run in Rust
+- **Qwen3-ASR GGUF models with a projector (`qwen3_asr`)**: run in Rust
   through llama.cpp's `llama-server` with no Python dependency. This covers
   local Qwen3-ASR custom models (main GGUF + projector GGUF on disk) and
   downloaded Qwen3-ASR repository pairs. `begin_job` starts
@@ -59,7 +59,7 @@ development setup, see [Development](development.md).
   binary comes from `ATHANSCRIBE_LLAMA_SERVER` or `llama-server` on `PATH`
   (`brew install llama.cpp`).
 - **Other installed models** (Seamless, whisper.cpp GGUF, ONNX without a
-  vocabulary, custom sidecars, and all legacy `hf_repo` registrations) — run
+  vocabulary, custom sidecars, and all legacy `hf_repo` registrations). Run
   the Python sidecar through `PythonSidecarTranscriber`. One long-lived
   worker per job (`python3 <sidecar>.py --worker ...`) loads the model once
   and transcribes every chunk over a line-delimited JSON protocol. The
@@ -110,7 +110,7 @@ with **Python 3.12**, `numpy 2.6.0`, `onnxruntime 1.32.0` and `soundfile
 0.14.0`. Newer system Pythons (for example **Python 3.15**) may not have
 prebuilt `onnxruntime` wheels yet, so use a Python 3.12 virtual environment
 for sidecar backends. Native `thura2/freococo-myanmar-asr-onnx` needs no
-Python — it runs in-process in Rust via `ort` (`OnnxCtcTranscriber`).
+Python. It runs in-process in Rust via `ort` (`OnnxCtcTranscriber`).
 
 The sidecar accepts optional `--vocab <path>` (vocabulary/tokenizer file) and
 ignores unknown extra arguments, so custom wrappers and future flags stay
@@ -128,9 +128,9 @@ Environment overrides: `ATHANSCRIBE_PYTHON` (interpreter, default `python3`),
 `ATHANSCRIBE_SIDECAR_SCRIPT` (custom script path), `ATHANSCRIBE_WHISPER_CLI`
 (whisper.cpp `whisper-cli` binary), `ATHANSCRIBE_LLAMA_SERVER` (llama.cpp
 `llama-server` binary), `ATHANSCRIBE_SIDECAR_TIMEOUT_SECS` (per-chunk sidecar
-timeout in seconds, default 600 — a hung sidecar is killed and reported as a
+timeout in seconds, default 600; a hung sidecar is killed and reported as a
 timeout error), `ATHANSCRIBE_QWEN3_TIMEOUT_SECS` (Qwen3-ASR startup and
-per-chunk timeout in seconds, default 600 — a hung request kills and reaps
+per-chunk timeout in seconds, default 600; a hung request kills and reaps
 `llama-server` and reports the chunk and setting). The backend tool overrides
 are also honoured by the availability hints. A cancel request kills the
 running sidecar or `llama-server` child promptly; a native ONNX inference
@@ -147,18 +147,18 @@ inference in [`build_transcriber`](../src-tauri/src/commands.rs).
 The **Models** tab can register local bring-your-own models and keeps legacy
 Hugging Face repo rows working:
 
-- **Local model file** — point at a `.onnx`, `.gguf`, `.bin`, `.safetensors` …
+- **Local model file**: point at a `.onnx`, `.gguf`, `.bin`, `.safetensors` …
   file on disk. For the `qwen3_asr` backend this must be a local main `.gguf`
   file paired with a projector file below.
-- **Local model folder** — point at a directory of weights/config files.
-- **Legacy Hugging Face repo (`hf_repo`)** — an `owner/repo` id resolved by the
+- **Local model folder**: point at a directory of weights/config files.
+- **Legacy Hugging Face repo (`hf_repo`)**: an `owner/repo` id resolved by the
   Python sidecar at transcription time (needs network/Hub access and the right
   Python packages). Seamless and Whisper-ONNX pass the id straight to
   `from_pretrained`; ONNX-CTC and GGUF download the model file at startup via
   `huggingface_hub` (use `owner/repo/<file>` when the repo holds several files,
   e.g. GGUF quants; else the only `.onnx`/`.gguf` file or the single `Q4_K_M`
   quant is used). The GGUF backend still runs whisper.cpp's `whisper-cli`, so
-  its `.gguf` must be a whisper.cpp-compatible Whisper model — GGUF conversions
+  its `.gguf` must be a whisper.cpp-compatible Whisper model. GGUF conversions
   of other architectures (for example Qwen3-ASR) cannot be transcribed by it.
   New Hugging Face additions should use the repo browser flow in
   [Models](models.md#hugging-face-repository-models) instead, which downloads
@@ -187,8 +187,8 @@ the process `PATH` (or via `ATHANSCRIBE_WHISPER_CLI` /
 contextual hint only for models whose backend needs the missing tool, and the
 Transcribe engine hint repeats it for the selected model. Native ONNX, mock
 and other models need neither tool and show no hint. There is no global
-startup banner for these tools — the existing ffmpeg/ffprobe startup notice is
-unchanged — and starting a job still fails with the actionable missing-tool
+startup banner for these tools. The existing ffmpeg/ffprobe startup notice is
+unchanged, and starting a job still fails with the actionable missing-tool
 error naming the executable and how to install or point to it.
 
 ## Extra arguments
