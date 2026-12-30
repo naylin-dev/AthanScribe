@@ -8,15 +8,14 @@
 //!   produce dead download links.
 //! - `thura2/freococo-myanmar-asr-onnx` lists every file with exact size and
 //!   SHA-256 (`freococo.onnx` 78,115,082 bytes, sha256 `07f445eb…a3c`;
-//!   `vocab.json` 60,989 bytes, sha256 `5154e188…e8e`).
-//! - `freococo/myanmar_asr` is a multi-file PyTorch reference entry; upstream
-//!   publishes no single-file checksum, so per-file `sha256` values are `None`
-//!   (never fabricated). Installs still compute and store the actual digest.
+//!   `vocab.json` 60,989 bytes, sha256 `5154e188…e8e`). It is the ONNX export
+//!   of `freococo/myanmar_asr` (same weights) and runs natively without
+//!   Python. The multi-file PyTorch reference is not catalogued because it
+//!   needs Python sidecar packages.
 //!
 //! # License notes
 //!
-//! - `thura2/freococo-myanmar-asr-onnx`: Apache-2.0 (verified)
-//! - `freococo/myanmar_asr`: Apache-2.0 (verified)
+//! - `thura2/freococo-myanmar-asr-onnx` (ONNX export of `freococo/myanmar_asr`): Apache-2.0 (verified)
 //!
 //! Licenses are recorded verbatim from upstream and surfaced in the Models
 //! tab; re-verify them before redistribution or commercial use.

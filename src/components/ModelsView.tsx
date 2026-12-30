@@ -499,8 +499,8 @@ export default function ModelsView({
           <div>
             <h3>License &amp; catalog notice</h3>
             <p>
-              The curated catalog only lists entries verified against upstream releases. Both
-              Freococo entries are Apache-2.0. Weights you add or download yourself may carry
+              The curated catalog only lists entries verified against upstream releases. The
+              catalog Freococo entry is Apache-2.0. Weights you add or download yourself may carry
               non-commercial licenses such as <strong>CC BY-NC 4.0</strong> (for example SeamlessM4T
               v2); re-check upstream licenses before commercial use.
             </p>

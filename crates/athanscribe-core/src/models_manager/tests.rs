@@ -142,19 +142,14 @@ async fn serve_files(files: Vec<(String, Vec<u8>)>) -> (std::net::SocketAddr, to
 #[test]
 fn catalog_contains_only_verified_freococo_entries() {
     let entries = catalog();
-    assert_eq!(entries.len(), 2);
+    assert_eq!(entries.len(), 1);
 
     let backends: Vec<ModelBackend> = entries.iter().map(|e| e.backend).collect();
-    for expected in [ModelBackend::Onnx, ModelBackend::CustomSidecar] {
-        assert!(backends.contains(&expected), "missing backend {expected:?}");
-    }
+    assert_eq!(backends, [ModelBackend::Onnx]);
 
     let mut ids: Vec<&str> = entries.iter().map(|e| e.model_id.as_str()).collect();
     ids.sort_unstable();
-    assert_eq!(
-        ids,
-        ["freococo/myanmar_asr", "thura2/freococo-myanmar-asr-onnx"]
-    );
+    assert_eq!(ids, ["thura2/freococo-myanmar-asr-onnx"]);
 
     for entry in entries {
         assert!(entry.size_bytes > 0, "{} has no size", entry.model_id);
@@ -241,15 +236,12 @@ fn catalog_contains_only_verified_freococo_entries() {
     assert!(notes.contains("Greedy CTC"), "{notes}");
     assert!(notes.contains("0.5 s"), "{notes}");
 
-    // Multi-file reference entry: no fabricated single-file checksum.
-    let reference = find_model("freococo/myanmar_asr").expect("freococo reference");
-    assert_eq!(reference.backend, ModelBackend::CustomSidecar);
-    assert_eq!(reference.license, "Apache-2.0");
-    assert_eq!(reference.sha256, None);
-    assert!(reference.files.len() >= 2);
-    assert!(reference.files.iter().all(|file| file.sha256.is_none()));
-    assert_eq!(reference.primary_file().expect("weights").filename, "model.safetensors");
-    assert_eq!(reference.vocab_file().expect("vocab").filename, "vocab.json");
+    // The PyTorch reference is not catalogued: it needs Python sidecar packages,
+    // while the ONNX export above is the same weights and runs natively.
+    assert!(
+        find_model("freococo/myanmar_asr").is_none(),
+        "PyTorch reference must not be listed"
+    );
 
     assert!(find_model("does-not-exist").is_none());
 }

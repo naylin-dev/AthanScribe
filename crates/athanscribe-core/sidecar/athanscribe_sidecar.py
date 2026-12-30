@@ -62,10 +62,10 @@ Backends (optional third-party packages; install what you use)
   `--model`.
 - `gguf` (whisper.cpp GGUF): requires a `whisper-cli` binary (override with
   `ATHANSCRIBE_WHISPER_CLI`); runs it with `-oj` and parses its JSON output.
-- `custom_sidecar` (a model folder's own PyTorch reference script, such as the
-  catalog `freococo/myanmar_asr` download): `--model` points at the folder or
-  its weights file inside it; loads `transcribe.py`/`model.py` from that folder
-  and needs `torch`, `torchaudio`, `numpy` and `safetensors` (its
+- `custom_sidecar` (a model folder's own PyTorch reference script, for example
+  the upstream `freococo/myanmar_asr` folder): `--model` points at the folder
+  or its weights file inside it; loads `transcribe.py`/`model.py` from that
+  folder and needs `torch`, `torchaudio`, `numpy` and `safetensors` (its
   `requirements.txt`). `ATHANSCRIBE_SIDECAR_SCRIPT` overrides it with a
   user-supplied script speaking the JSON protocol.
 
@@ -470,10 +470,10 @@ def find_custom_asr_class(module):
 def load_custom_sidecar(args):
     """Run a model folder's own transcribe.py/model.py (PyTorch reference).
 
-    Catalog models such as `freococo/myanmar_asr` ship `transcribe.py` plus
-    support files next to the weights; `--model` is the weights file inside
-    that folder. The script's ASR class is loaded once with
-    `model_dir=<folder>` on CPU and each chunk goes to its `transcribe`.
+    Model folders such as the upstream `freococo/myanmar_asr` reference ship
+    `transcribe.py` plus support files next to the weights; `--model` is the
+    weights file inside that folder. The script's ASR class is loaded once
+    with `model_dir=<folder>` on CPU and each chunk goes to its `transcribe`.
     """
     model_path = args.model
     model_dir = model_path if os.path.isdir(model_path) else os.path.dirname(model_path)

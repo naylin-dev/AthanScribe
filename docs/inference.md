@@ -103,7 +103,7 @@ and Qwen3-ASR llama.cpp models):
 | `onnx` without `--vocab` | Whisper fine-tune ONNX | `optimum[onnxruntime]`, `transformers` |
 | `onnx` with `--vocab` | CTC models (local models run natively; sidecar used for HF repo ids) | `onnxruntime`, `numpy`, `soundfile` |
 | `gguf` (GGUF) | whisper.cpp | `whisper-cli` on `PATH` or `ATHANSCRIBE_WHISPER_CLI` |
-| `custom_sidecar` | Model folder's `transcribe.py`/`model.py`, or your own script | `torch`, `torchaudio`, `numpy`, `safetensors` (catalog model), or `ATHANSCRIBE_SIDECAR_SCRIPT` implementing the JSON protocol |
+| `custom_sidecar` | Model folder's `transcribe.py`/`model.py`, or your own script | `torch`, `torchaudio`, `numpy`, `safetensors` for a model folder, or `ATHANSCRIBE_SIDECAR_SCRIPT` implementing the JSON protocol |
 
 **Python version compatibility:** the sidecar ONNX CTC path was smoke-tested
 with **Python 3.12**, `numpy 2.6.0`, `onnxruntime 1.32.0` and `soundfile
@@ -116,14 +116,14 @@ The sidecar accepts optional `--vocab <path>` (vocabulary/tokenizer file) and
 ignores unknown extra arguments, so custom wrappers and future flags stay
 compatible. Custom scripts set through `ATHANSCRIBE_SIDECAR_SCRIPT` run the
 one-shot protocol above (one process per chunk); the bundled reference script
-is the one launched with `--worker`. The `custom_sidecar` backend loads the
-selected model folder's own `transcribe.py`/`model.py` (as shipped by the
-catalog `freococo/myanmar_asr` download) and runs its ASR class on CPU, so it
-needs `torch`, `torchaudio`, `numpy` and `safetensors` installed for the
-sidecar's Python. Point `ATHANSCRIBE_SIDECAR_SCRIPT` at a script of your own to
-replace it for every custom-sidecar model (see the protocol above); non-catalog
-`custom_sidecar` models without a script folder still fail with a clear
-configuration error. The ONNX CTC path decodes
+is the one launched with `--worker`. The `custom_sidecar` backend can load a
+model folder's own `transcribe.py`/`model.py` (for example an upstream
+`freococo/myanmar_asr` folder) and run its ASR class on CPU, which needs
+`torch`, `torchaudio`, `numpy` and `safetensors` installed for the sidecar's
+Python. Point `ATHANSCRIBE_SIDECAR_SCRIPT` at a script of your own to replace
+it for every custom-sidecar model (see the protocol above); user-registered
+`custom_sidecar` models need that variable set (point it at the bundled script
+to use this folder loader). The ONNX CTC path decodes
 per-frame syllable ids greedily (collapse repeats, drop blank id 0, look up in
 `vocab.json`, join syllables with spaces) and returns an empty transcript for
 clips under 0.5 s, matching upstream.

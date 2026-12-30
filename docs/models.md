@@ -104,8 +104,8 @@ recovery precaution, not a downgrade fix.
 
 ## Model catalog & licenses
 
-The catalog in `crates/athanscribe-core/src/models_manager/catalog.rs` lists two
-**verified** entries checked against upstream releases (exact file sizes and
+The catalog in `crates/athanscribe-core/src/models_manager/catalog.rs` lists one
+**verified** entry checked against upstream releases (exact file sizes and
 SHA-256). Unverified placeholder tiers (OmniASR GGUF, Whisper Small ONNX and
 SeamlessM4T v2) are not in the active catalog as of the v0.1.1 batch, so no
 dead download links are shown; add a real Hugging Face repository through the
@@ -115,17 +115,12 @@ actual SHA-256.
 
 | Model id | Tier / notes | Backend | License |
 | --- | --- | --- | --- |
-| `thura2/freococo-myanmar-asr-onnx` | Verified: `freococo.onnx` (78,115,082 B, sha256 `07f445eb…a3c`) + `vocab.json` (60,989 B, sha256 `5154e188…e8e`); greedy CTC syllable output; clips < 0.5 s return empty | ONNX + `--vocab` | Apache-2.0 |
-| `freococo/myanmar_asr` | Verified multi-file PyTorch reference (weights, configs, vocab, `transcribe.py`/`model.py`); no upstream single-file sha256 | custom sidecar | Apache-2.0 |
+| `thura2/freococo-myanmar-asr-onnx` | Verified ONNX export of `freococo/myanmar_asr` (same weights; identical transcripts on 65 upstream test clips): `freococo.onnx` (78,115,082 B, sha256 `07f445eb…a3c`) + `vocab.json` (60,989 B, sha256 `5154e188…e8e`); greedy CTC syllable output; clips < 0.5 s return empty | ONNX + `--vocab` | Apache-2.0 |
 
-`freococo/myanmar_asr` ships no single-file checksum upstream, so its file
-`sha256` values are `None` (not fabricated); the installer still hashes what
-it downloads and re-verifies installed files before a run. The ONNX export is
-the runnable CPU path today and runs natively in-process (no Python needed);
-the PyTorch reference runs through the bundled Python sidecar's
-`custom_sidecar` backend, which loads its `transcribe.py`/`model.py` and needs
-`torch`, `torchaudio`, `numpy` and `safetensors` installed for that Python
-(`ATHANSCRIBE_SIDECAR_SCRIPT` can replace it with a custom script).
+The ONNX export is the catalogued Freococo path and runs natively in-process
+(no Python needed). The multi-file PyTorch reference (`freococo/myanmar_asr`)
+is not catalogued because it needs Python sidecar packages (`torch`,
+`torchaudio`, `numpy`, `safetensors`); register it manually if you need it.
 
 ONNX Runtime (via the `ort` crate, MIT OR Apache-2.0) is the only native ML
 dependency; it is compiled into the binary on macOS. Release packaging for
