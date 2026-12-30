@@ -9,6 +9,7 @@ import {
   type ExportOptions,
 } from "../types";
 import Icon from "./Icon";
+import ModalDialog from "./ModalDialog";
 import type { ToastData } from "./Toast";
 
 interface Props {
@@ -131,8 +132,12 @@ export default function ExportModal({
   };
 
   return (
-    <div className="modal-scrim" role="dialog" aria-modal="true" aria-label="Export transcript">
-      <div className="modal-card export-modal">
+    <ModalDialog
+      className="export-modal"
+      label="Export transcript"
+      onEscape={onClose}
+      escapeEnabled={!locked}
+    >
         <div className="modal-head">
           <div>
             <h2>Export transcript</h2>
@@ -319,7 +324,6 @@ export default function ExportModal({
             {choosingPath ? "Choosing file…" : busy ? "Exporting…" : "Confirm export"}
           </button>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 }

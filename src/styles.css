@@ -80,7 +80,7 @@
   --surface-container-highest: #33485a;
   --on-surface: #eaf1ff;
   --on-surface-variant: #a0acbe;
-  --outline: #535f70;
+  --outline: #8a99ad;
   --outline-variant: #26374a;
   --champagne: #cfbb9b;
   --bronze: #89613a;
@@ -99,7 +99,7 @@
 
   --primary-hover: #cfbb9b;
   --in-progress-bg: #9a8564;
-  --focus-ring: rgba(205, 165, 114, 0.55);
+  --focus-ring: #cfbb9b;
   --ruby-surface: rgba(103, 0, 37, 0.3);
   --ruby-surface-soft: rgba(103, 0, 37, 0.28);
   --scrim: rgba(16, 28, 42, 0.84);
@@ -169,7 +169,7 @@
   --surface-container-highest: #dfd5c3;
   --on-surface: #14202e;
   --on-surface-variant: #4a5868;
-  --outline: #6e7b8b;
+  --outline: #4a5868;
   --outline-variant: #d8cfc0;
   --champagne: #89613a;
   --bronze: #89613a;
@@ -188,7 +188,7 @@
 
   --primary-hover: #33485a;
   --in-progress-bg: #89613a;
-  --focus-ring: rgba(25, 36, 49, 0.45);
+  --focus-ring: #192431;
   --ruby-surface: #fce8ed;
   --ruby-surface-soft: #fce8ed;
   --scrim: rgba(20, 32, 46, 0.45);
@@ -688,6 +688,12 @@ code {
 }
 
 /* ---------- Buttons ---------- */
+
+button:focus-visible,
+.modal-card:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
 
 .btn {
   display: inline-flex;
@@ -1253,6 +1259,7 @@ textarea {
 }
 
 .progress-fill.is-indeterminate {
+  width: 35%;
   animation: indeterminate 1.3s ease-in-out infinite alternate;
 }
 
@@ -1315,7 +1322,7 @@ textarea {
 }
 
 .stage-row.stage-pending .stage-icon {
-  color: var(--outline);
+  color: var(--on-surface-variant);
 }
 
 .stage-row.stage-pending .stage-label {
@@ -2694,7 +2701,7 @@ textarea {
 }
 
 .update-current-version {
-  color: var(--bronze);
+  color: var(--champagne);
 }
 
 .update-body {
@@ -2890,4 +2897,28 @@ textarea {
   align-items: center;
   gap: 8px;
   margin-left: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .progress-fill.is-indeterminate,
+  .spin,
+  .modal-scrim,
+  .modal-card,
+  .toast {
+    animation: none;
+  }
+
+  .progress-fill,
+  .update-progress-fill {
+    transition: none;
+  }
+
+  .progress-fill.is-indeterminate {
+    background-color: transparent;
+    background-image: repeating-linear-gradient(
+      90deg,
+      var(--secondary) 0 12px,
+      transparent 12px 22px
+    );
+  }
 }

@@ -1,5 +1,3 @@
-import { useEffect, useRef, type KeyboardEvent } from "react";
-
 import { formatBytes } from "../api";
 import {
   canCheckForUpdates,
@@ -11,6 +9,7 @@ import {
   type UpdateState,
 } from "../appUpdates";
 import Icon, { type IconName } from "./Icon";
+import ModalDialog from "./ModalDialog";
 
 interface Props {
   state: UpdateState;
@@ -33,9 +32,6 @@ const PHASE_ICON: Record<UpdatePhase, IconName> = {
   installing: "loader",
   error: "xCircle",
 };
-
-const FOCUSABLE_SELECTOR =
-  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 function CloseButton({ primary = false, onClose }: { primary?: boolean; onClose: () => void }) {
   return (
@@ -110,54 +106,13 @@ export default function UpdatePanel({
       : `${downloadedText} downloaded`;
   const showNotes = state.phase === "available" || state.phase === "downloaded";
   const showCheckLink = canCheck && state.phase !== "idle" && state.phase !== "checking";
-  const cardRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const previouslyFocused =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const card = cardRef.current;
-    const first = card?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
-    (first ?? card)?.focus();
-    return () => {
-      if (previouslyFocused && document.contains(previouslyFocused)) {
-        previouslyFocused.focus();
-      }
-    };
-  }, []);
-
-  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== "Tab") return;
-    const card = cardRef.current;
-    if (!card) return;
-    const focusable = Array.from(card.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
-    if (focusable.length === 0) {
-      event.preventDefault();
-      card.focus();
-      return;
-    }
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    const active = document.activeElement;
-    if (event.shiftKey) {
-      if (active === first || !card.contains(active)) {
-        event.preventDefault();
-        last.focus();
-      }
-    } else if (active === last || !card.contains(active)) {
-      event.preventDefault();
-      first.focus();
-    }
-  };
 
   return (
-    <div
-      className="modal-scrim"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="update-dialog-title"
-      onKeyDown={handleKeyDown}
+    <ModalDialog
+      className="update-modal"
+      labelledBy="update-dialog-title"
+      onEscape={onClose}
     >
-      <div className="modal-card update-modal" ref={cardRef} tabIndex={-1}>
         <div className="modal-head">
           <div>
             <h2 id="update-dialog-title">Software update</h2>
@@ -312,7 +267,6 @@ export default function UpdatePanel({
             )}
           </div>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 }

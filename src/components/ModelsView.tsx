@@ -26,6 +26,7 @@ import type {
   ModelSourceKind,
 } from "../types";
 import Icon from "./Icon";
+import ModalDialog from "./ModalDialog";
 import type { ToastData } from "./Toast";
 
 interface Props {
@@ -1086,8 +1087,12 @@ export default function ModelsView({
       </section>
 
       {dialogAction && dialogModel && (
-        <div className="modal-scrim" role="dialog" aria-modal="true" aria-label="Model action">
-          <div className="modal-card confirm-modal">
+        <ModalDialog
+          className="confirm-modal"
+          label="Model action"
+          onEscape={closeDialog}
+          escapeEnabled={!dialogBusy}
+        >
             <div className="modal-head">
               <div className="confirm-title">
                 <span className="confirm-icon">
@@ -1211,8 +1216,7 @@ export default function ModelsView({
                     : "Remove model"}
               </button>
             </div>
-          </div>
-        </div>
+        </ModalDialog>
       )}
     </>
   );

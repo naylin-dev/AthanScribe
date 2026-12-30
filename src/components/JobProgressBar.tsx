@@ -84,7 +84,11 @@ export default function JobProgressBar({ progress, canCancel, onCancel }: Props)
                   ? "Job ended"
                   : "Waiting…"}
           </span>
-          <span className="mono progress-percent">{percent}%</span>
+          {progress.stage === "preprocessing" ? (
+            <span className="mono progress-percent" aria-hidden="true" />
+          ) : (
+            <span className="mono progress-percent">{percent}%</span>
+          )}
         </div>
 
         <div
@@ -92,14 +96,14 @@ export default function JobProgressBar({ progress, canCancel, onCancel }: Props)
           role="progressbar"
           aria-valuemin={0}
           aria-valuemax={100}
-          aria-valuenow={percent}
+          aria-valuenow={progress.stage === "preprocessing" ? undefined : percent}
         >
           <div
             className={`progress-fill ${progress.stage === "preprocessing" ? "is-indeterminate" : ""}`}
             // Dynamic width is the only inline style the UI needs; the CSP in
             // src-tauri/tauri.conf.json allows style-src 'unsafe-inline' for it
             // (script-src stays 'self' with no unsafe-inline or unsafe-eval).
-            style={{ width: `${progress.stage === "preprocessing" ? 35 : percent}%` }}
+            style={progress.stage === "preprocessing" ? undefined : { width: `${percent}%` }}
           />
         </div>
 
