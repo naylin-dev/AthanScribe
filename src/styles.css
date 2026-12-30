@@ -1,7 +1,4 @@
-/* ==========================================================================
-   AthanScribe: "Inkwell Studio" design system
-   Deep navy surfaces, antique gold accents, archival clarity.
-   ========================================================================== */
+/* AthanScribe "Inkwell Studio" design system: navy surfaces, antique gold accents, archival clarity. */
 
 @font-face {
   font-family: "Noto Sans Myanmar";
@@ -304,7 +301,7 @@ code {
   background: transparent;
 }
 
-/* ---------- App shell ---------- */
+/* App shell */
 
 .app-shell {
   display: flex;
@@ -522,7 +519,7 @@ code {
   text-overflow: ellipsis;
 }
 
-/* ---------- Workspace split layout ---------- */
+/* Workspace split layout */
 
 .workspace-grid {
   flex: 1;
@@ -687,12 +684,23 @@ code {
   margin: 24px 0 14px;
 }
 
-/* ---------- Buttons ---------- */
+/* Buttons */
 
 button:focus-visible,
 .modal-card:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
+}
+
+button,
+.checkbox-item,
+.toggle-pill {
+  min-height: 44px;
+}
+
+.icon-btn,
+.toast-close {
+  min-width: 44px;
 }
 
 .btn {
@@ -782,8 +790,6 @@ button:focus-visible,
 .icon-btn {
   display: inline-grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
   border-radius: var(--radius);
   border: 1px solid transparent;
   background: transparent;
@@ -805,7 +811,7 @@ button:focus-visible,
   cursor: not-allowed;
 }
 
-/* ---------- Forms & fields ---------- */
+/* Forms & fields */
 
 .field {
   display: flex;
@@ -833,6 +839,7 @@ select,
 textarea {
   width: 100%;
   min-width: 0;
+  min-height: 44px;
   background: var(--surface-dim);
   border: 1px solid var(--outline-variant);
   border-radius: var(--radius);
@@ -918,7 +925,7 @@ textarea {
   flex: 1;
 }
 
-/* ---------- Pills, chips & status ---------- */
+/* Pills, chips & status */
 
 .pill {
   display: inline-flex;
@@ -1040,7 +1047,7 @@ textarea {
   border-color: var(--gold-border-strong);
 }
 
-/* ---------- Audio source rail ---------- */
+/* Audio source rail */
 
 .audio-card {
   background: var(--surface-container-low);
@@ -1182,7 +1189,7 @@ textarea {
   font-size: 11px;
 }
 
-/* ---------- Progress card ---------- */
+/* Progress card */
 
 .progress-card {
   background: var(--surface-container-low);
@@ -1351,7 +1358,7 @@ textarea {
   color: var(--error);
 }
 
-/* ---------- Transcript workspace ---------- */
+/* Transcript workspace */
 
 .transcript-toolbar {
   display: flex;
@@ -1553,6 +1560,7 @@ textarea {
 
 .speaker-field input {
   width: 150px;
+  min-height: 44px;
   padding: 4px 10px;
   font-size: 12px;
   line-height: 16px;
@@ -1569,6 +1577,7 @@ textarea {
 }
 
 .segment-text.can-edit {
+  min-height: 44px;
   cursor: text;
 }
 
@@ -1610,7 +1619,7 @@ textarea {
   color: var(--on-surface-variant);
 }
 
-/* ---------- Workspace empty / transcribing placeholder ---------- */
+/* Workspace empty / transcribing placeholder */
 
 .workspace-placeholder {
   display: flex;
@@ -1750,7 +1759,7 @@ textarea {
   max-width: 420px;
 }
 
-/* ---------- Modal dialogs ---------- */
+/* Modal dialogs */
 
 .modal-scrim {
   position: fixed;
@@ -2106,7 +2115,7 @@ textarea {
   word-break: break-word;
 }
 
-/* ---------- Jobs history ---------- */
+/* Jobs history */
 
 .job-list {
   list-style: none;
@@ -2252,7 +2261,7 @@ textarea {
   border-color: var(--outline-variant);
 }
 
-/* ---------- Models ---------- */
+/* Models */
 
 .notice-grid {
   display: grid;
@@ -2470,7 +2479,7 @@ textarea {
   padding-top: 4px;
 }
 
-/* ---------- Startup tool notice ---------- */
+/* Startup tool notice */
 
 .tool-notice {
   flex-shrink: 0;
@@ -2514,7 +2523,7 @@ textarea {
   word-break: break-word;
 }
 
-/* ---------- Toasts ---------- */
+/* Toasts */
 
 .toast {
   position: fixed;
@@ -2594,22 +2603,43 @@ textarea {
   opacity: 1;
 }
 
-/* ---------- Responsive (narrow desktop windows) ---------- */
+/* Responsive layout */
 
-@media (max-width: 900px) {
+@media (min-width: 901px) and (max-width: 1180px) {
   .workspace-grid {
-    grid-template-columns: 1fr;
-    overflow-y: auto;
+    grid-template-columns: 260px minmax(0, 1fr);
   }
 
   .rail {
-    border-right: none;
-    border-bottom: 1px solid var(--outline-variant);
-    overflow: visible;
+    padding: 16px 12px 24px 16px;
   }
 
   .workspace-main {
-    overflow: visible;
+    padding: 20px 20px 32px;
+  }
+
+  .model-grid,
+  .notice-grid,
+  .placeholder-info-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .format-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 900px) {
+  .workspace-grid {
+    grid-template-columns: 220px minmax(0, 1fr);
+  }
+
+  .rail {
+    padding: 16px 12px 24px;
+  }
+
+  .workspace-main {
+    padding: 20px 16px 32px;
   }
 
   .model-grid,
@@ -2647,6 +2677,52 @@ textarea {
   }
 }
 
+@media (max-width: 600px) {
+  .workspace-grid {
+    grid-template-columns: 1fr;
+    overflow-y: auto;
+  }
+
+  .rail {
+    border-right: none;
+    border-bottom: 1px solid var(--outline-variant);
+    overflow: visible;
+  }
+
+  .workspace-main {
+    overflow: visible;
+  }
+
+  .nav-pills {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  .app-header {
+    height: auto;
+    min-height: 56px;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 12px;
+  }
+
+  .form-two-col,
+  .format-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .modal-scrim {
+    padding: 12px;
+  }
+
+  .toast {
+    right: 12px;
+    bottom: 12px;
+    left: 12px;
+    max-width: none;
+  }
+}
+
 .hf-inspection {
   margin-top: 12px;
   padding: 12px;
@@ -2680,6 +2756,7 @@ textarea {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-height: 44px;
   min-width: 0;
   flex: 1 1 220px;
 }
@@ -2694,7 +2771,7 @@ textarea {
   color: var(--on-surface-variant);
 }
 
-/* ---------- Software update panel ---------- */
+/* Software update panel */
 
 .update-modal {
   width: min(500px, 100%);
