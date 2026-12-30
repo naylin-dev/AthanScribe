@@ -1428,6 +1428,10 @@ textarea {
   border-color: var(--outline);
 }
 
+.toggle-pill:hover:has(input:disabled) {
+  border-color: var(--outline-variant);
+}
+
 .toggle-pill input {
   position: absolute;
   opacity: 0;
@@ -2004,6 +2008,17 @@ textarea {
   opacity: 0;
   width: 1px;
   height: 1px;
+}
+
+.checkbox-item:has(input:disabled),
+.toggle-pill:has(input:disabled) {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.checkbox-item input:disabled,
+.toggle-pill input:disabled {
+  cursor: not-allowed;
 }
 
 .checkbox-box {
