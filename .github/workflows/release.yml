@@ -42,9 +42,70 @@ jobs:
           fi
           exit "$missing"
 
+  check-release-target:
+    name: Check existing draft targets the checked-out commit
+    needs: check-signing-secrets
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      # Reusing an existing draft for the same tag from a different commit
+      # would upload binaries built from this commit while publishing the tag
+      # at the draft's original commit.
+      - name: Verify release target commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          draft_json="$RUNNER_TEMP/release-draft.json"
+          rm -f "$draft_json"
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            tag_ref=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}")
+            tag_type=$(printf '%s' "$tag_ref" | jq -r '.object.type')
+            tag_sha=$(printf '%s' "$tag_ref" | jq -r '.object.sha')
+            while [ "$tag_type" = "tag" ]; do
+              annotated=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${tag_sha}")
+              tag_type=$(printf '%s' "$annotated" | jq -r '.object.type')
+              tag_sha=$(printf '%s' "$annotated" | jq -r '.object.sha')
+            done
+            if [ "$tag_sha" != "$GITHUB_SHA" ]; then
+              echo "::error::Tag ${RELEASE_TAG} resolves to ${tag_sha}, not the pushed commit ${GITHUB_SHA}."
+              exit 1
+            fi
+          fi
+          if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}" >"$draft_json" 2>"$RUNNER_TEMP/release-tag-error.txt"; then
+            :
+          elif grep -q "HTTP 404" "$RUNNER_TEMP/release-tag-error.txt"; then
+            rm -f "$draft_json"
+          else
+            cat "$RUNNER_TEMP/release-tag-error.txt" >&2
+            echo "::error::Could not look up an existing release for ${RELEASE_TAG}."
+            exit 1
+          fi
+          if [ -f "$draft_json" ]; then
+            draft=$(jq -r '.draft' "$draft_json")
+            if [ "$draft" != "true" ]; then
+              echo "::error::Release ${RELEASE_TAG} is already published (draft=${draft}); this workflow only updates draft releases. Delete the release or use a new tag."
+              exit 1
+            fi
+            target=$(jq -r '.target_commitish // ""' "$draft_json")
+            if [ -z "$target" ]; then
+              echo "::error::Existing draft for ${RELEASE_TAG} has no target_commitish."
+              exit 1
+            fi
+            target_sha=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${target}" --jq .sha) || {
+              echo "::error::Could not resolve draft target_commitish '${target}' for ${RELEASE_TAG}."
+              exit 1
+            }
+            if [ "$target_sha" != "$GITHUB_SHA" ]; then
+              echo "::error::Existing draft for ${RELEASE_TAG} targets ${target} (${target_sha}), but this run is from ${GITHUB_SHA}. The draft must target the checked-out commit before its artifacts are replaced; delete the draft or run from its commit."
+              exit 1
+            fi
+          fi
+
   build-and-release:
     name: Build ${{ matrix.name }}
-    needs: check-signing-secrets
+    needs: [check-signing-secrets, check-release-target]
     strategy:
       fail-fast: false
       matrix:

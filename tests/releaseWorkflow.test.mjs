@@ -58,7 +58,37 @@ test("release workflow fails fast when updater signing secrets are missing", () 
   assert.match(guard, /exit/);
 
   const build = jobBlock(releaseWorkflow, "build-and-release");
-  assert.match(build, /needs:\s*check-signing-secrets/);
+  assert.match(build, /needs:\s*\[check-signing-secrets,\s*check-release-target\]/);
+});
+
+test("release workflow verifies the release target commit before uploading artifacts", () => {
+  const job = jobBlock(releaseWorkflow, "check-release-target");
+  assert.ok(job, "a check-release-target preflight job must exist");
+  assert.match(job, /needs:\s*check-signing-secrets/);
+  assert.match(job, /runs-on:\s*ubuntu-24\.04/);
+  assert.match(job, /permissions:\s*\n\s*contents:\s*read/);
+  assert.match(job, /GH_TOKEN:\s*\$\{\{\s*secrets\.GITHUB_TOKEN\s*\}\}/);
+  assert.match(
+    job,
+    /RELEASE_TAG:\s*\$\{\{\s*github\.event_name == 'workflow_dispatch' && inputs\.tag \|\| github\.ref_name\s*\}\}/,
+  );
+  assert.match(job, /gh api "repos\/\$\{GITHUB_REPOSITORY\}\/releases\/tags\/\$\{RELEASE_TAG\}"/);
+  assert.match(job, /gh api "repos\/\$\{GITHUB_REPOSITORY\}\/git\/ref\/tags\/\$\{RELEASE_TAG\}"/);
+  assert.match(job, /RUNNER_TEMP\/release-draft\.json/);
+  assert.match(job, /\.draft/);
+  assert.match(job, /\.target_commitish/);
+  assert.match(job, /GITHUB_SHA/);
+  assert.match(job, /::error::/);
+  assert.match(job, /exit\s+1/);
+  assert.match(job, /before its artifacts are replaced/);
+
+  const build = jobBlock(releaseWorkflow, "build-and-release");
+  assert.match(build, /needs:\s*\[check-signing-secrets,\s*check-release-target\]/);
+  assert.ok(
+    releaseWorkflow.indexOf("check-release-target:") <
+      releaseWorkflow.indexOf("tauri-apps/tauri-action@v0"),
+    "the release target check must run before tauri-action uploads artifacts",
+  );
 });
 
 test("release workflow signs updater artifacts and keeps releases as drafts", () => {
