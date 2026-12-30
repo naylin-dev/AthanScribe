@@ -249,6 +249,31 @@ textarea {
   font-family: inherit;
 }
 
+a[href],
+button,
+summary,
+select,
+label:has(input[type="checkbox"]),
+label:has(input[type="radio"]),
+input[type="checkbox"],
+input[type="radio"],
+[role="button"],
+[role="tab"],
+[role="switch"] {
+  cursor: pointer;
+}
+
+button:disabled,
+input:disabled,
+select:disabled,
+textarea:disabled,
+label:has(input:disabled),
+[role="button"][aria-disabled="true"],
+[role="tab"][aria-disabled="true"],
+[role="switch"][aria-disabled="true"] {
+  cursor: not-allowed;
+}
+
 .mono {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
@@ -367,7 +392,6 @@ code {
   border-radius: var(--radius);
   padding: 1px 8px;
   white-space: nowrap;
-  cursor: pointer;
   transition:
     background-color var(--state-change),
     border-color var(--state-change);
@@ -413,7 +437,6 @@ code {
   font-size: 13px;
   font-weight: 500;
   line-height: 18px;
-  cursor: pointer;
   transition:
     background-color var(--state-change),
     color var(--state-change);
@@ -449,7 +472,6 @@ code {
   font-size: 12px;
   line-height: 16px;
   white-space: nowrap;
-  cursor: pointer;
   transition:
     background-color var(--state-change),
     color var(--state-change),
@@ -575,7 +597,6 @@ code {
   font-size: 13px;
   font-weight: 500;
   color: var(--champagne);
-  cursor: pointer;
   transition: color var(--state-change);
 }
 
@@ -593,7 +614,6 @@ code {
 
 .link-btn:disabled {
   opacity: 0.5;
-  cursor: not-allowed;
 }
 
 .page {
@@ -715,7 +735,6 @@ button,
   font-size: 13px;
   font-weight: 500;
   line-height: 18px;
-  cursor: pointer;
   white-space: nowrap;
   transition:
     background-color var(--state-change),
@@ -726,7 +745,6 @@ button,
 
 .btn:disabled {
   opacity: 0.5;
-  cursor: not-allowed;
 }
 
 .btn-sm {
@@ -794,7 +812,6 @@ button,
   border: 1px solid transparent;
   background: transparent;
   color: var(--on-surface-variant);
-  cursor: pointer;
   transition:
     background-color var(--state-change),
     color var(--state-change),
@@ -808,7 +825,6 @@ button,
 
 .icon-btn:disabled {
   opacity: 0.5;
-  cursor: not-allowed;
 }
 
 /* Forms & fields */
@@ -900,7 +916,6 @@ textarea {
 .select-wrap select {
   appearance: none;
   padding-right: 34px;
-  cursor: pointer;
 }
 
 .select-wrap select option {
@@ -1144,7 +1159,6 @@ textarea {
   background: transparent;
   color: var(--on-surface);
   text-align: left;
-  cursor: pointer;
   transition:
     border-color var(--state-change),
     background-color var(--state-change);
@@ -1157,7 +1171,6 @@ textarea {
 
 .audio-empty:disabled {
   opacity: 0.5;
-  cursor: not-allowed;
 }
 
 .audio-empty-icon {
@@ -1388,7 +1401,6 @@ textarea {
   line-height: 16px;
   padding: 5px 12px;
   border-radius: 6px;
-  cursor: pointer;
   transition:
     background-color var(--state-change),
     border-color var(--state-change),
@@ -1419,7 +1431,6 @@ textarea {
   font-size: 12px;
   font-weight: 500;
   line-height: 16px;
-  cursor: pointer;
   user-select: none;
   transition: border-color var(--state-change);
 }
@@ -1527,7 +1538,6 @@ textarea {
   color: var(--champagne);
   font-size: 12px;
   line-height: 16px;
-  cursor: pointer;
   transition:
     border-color var(--state-change),
     color var(--state-change);
@@ -1587,7 +1597,6 @@ textarea {
   border: none;
   background: transparent;
   text-align: left;
-  cursor: pointer;
 }
 
 .segment-edit {
@@ -1898,7 +1907,6 @@ textarea {
   background: var(--surface-container-low);
   color: var(--on-surface-variant);
   font-family: var(--font-body);
-  cursor: pointer;
   text-align: left;
   transition:
     border-color var(--state-change),
@@ -1952,7 +1960,6 @@ textarea {
   font-weight: 500;
   line-height: 18px;
   text-align: left;
-  cursor: pointer;
   transition:
     border-color var(--state-change),
     background-color var(--state-change);
@@ -2004,7 +2011,6 @@ textarea {
   font-size: 12px;
   line-height: 18px;
   color: var(--on-surface);
-  cursor: pointer;
   user-select: none;
 }
 
@@ -2017,13 +2023,11 @@ textarea {
 
 .checkbox-item:has(input:disabled),
 .toggle-pill:has(input:disabled) {
-  cursor: not-allowed;
   opacity: 0.5;
 }
 
 .checkbox-item input:disabled,
 .toggle-pill input:disabled {
-  cursor: not-allowed;
 }
 
 .checkbox-box {
@@ -2159,7 +2163,6 @@ textarea {
   color: var(--on-surface);
   font-family: var(--font-body);
   text-align: left;
-  cursor: pointer;
   transition:
     border-color var(--state-change),
     background-color var(--state-change);
@@ -2613,7 +2616,6 @@ textarea {
   background: transparent;
   color: inherit;
   opacity: 0.75;
-  cursor: pointer;
   padding: 2px;
   display: inline-flex;
   flex-shrink: 0;
@@ -2769,7 +2771,7 @@ textarea {
 }
 
 .hf-file-row.is-disabled {
-  opacity: 0.75;
+  opacity: 0.5;
 }
 
 .hf-file-check {
@@ -2976,7 +2978,6 @@ textarea {
   line-height: 16px;
   letter-spacing: 0.3px;
   color: var(--on-surface-variant);
-  cursor: pointer;
   transition: color var(--state-change);
 }
 
@@ -2986,7 +2987,6 @@ textarea {
 
 .update-link:disabled {
   opacity: 0.5;
-  cursor: not-allowed;
 }
 
 .update-foot-actions {
