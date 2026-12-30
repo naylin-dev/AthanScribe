@@ -220,6 +220,7 @@ version = "0.1.2"
 dependencies = [
  "async-trait",
  "docx-rs",
+ "flate2",
  "ort",
  "reqwest 0.12.28",
  "rusqlite",
@@ -227,6 +228,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror 2.0.24",
+ "tinyasr",
  "tokio",
  "unicode-segmentation",
  "uuid",
@@ -4655,6 +4657,11 @@ dependencies = [
  "num-conv",
  "time-core",
 ]
+
+[[package]]
+name = "tinyasr"
+version = "0.1.0"
+source = "git+https://github.com/dkaraush/tinyasr?rev=c2e03f26442ab2e4b9e14c3919a85eede2f86d84#c2e03f26442ab2e4b9e14c3919a85eede2f86d84"
 
 [[package]]
 name = "tinystr"

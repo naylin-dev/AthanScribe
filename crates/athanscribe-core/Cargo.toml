@@ -7,6 +7,7 @@ rust-version = "1.94"
 [dependencies]
 async-trait = "0.1"
 docx-rs = "0.4"
+flate2 = "1"
 ort = { version = "=2.0.0-rc.15", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
@@ -14,6 +15,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
 thiserror = "2"
+tinyasr = { git = "https://github.com/dkaraush/tinyasr", rev = "c2e03f26442ab2e4b9e14c3919a85eede2f86d84" }
 tokio = { version = "1", features = ["rt", "sync", "process", "macros", "fs", "time", "io-util", "net"] }
 unicode-segmentation = "1"
 uuid = { version = "1", features = ["v4", "serde"] }
