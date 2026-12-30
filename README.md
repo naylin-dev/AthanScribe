@@ -20,7 +20,9 @@ and exports Myanmar transcripts without an account.
 ## Highlights
 
 - **Local inference without Python** for ONNX CTC models with a vocabulary
-  (native `ort` runtime) and Qwen3-ASR GGUF pairs (llama.cpp `llama-server`).
+  (native `ort` runtime), the TinyASR Burmese catalog model (native `tinyasr`
+  crate with its sibling Silero VAD graph), and Qwen3-ASR GGUF pairs (llama.cpp
+  `llama-server`).
 - **Optional Python sidecar** for SeamlessM4T v2, whisper.cpp GGUF, Whisper
   ONNX, legacy `hf_repo` models and custom scripts.
 - **Hugging Face repository browser**: inspect a repository, pick the files
@@ -89,12 +91,14 @@ curated catalog, Hugging Face repository flow, downgrade notes and model
 licenses are documented in [Models](docs/models.md).
 
 Short version: native ONNX CTC covers local and downloaded ONNX + vocabulary
-models; Qwen3-ASR GGUF pairs need `llama-server` (`brew install llama.cpp`);
-whisper.cpp GGUF needs `whisper-cli` (`brew install whisper.cpp`); Seamless,
-Whisper ONNX and legacy `hf_repo` models need `python3` with the packages
-listed in [Local inference](docs/inference.md#runtime-requirements).
-Downloaded model weights keep their own upstream licenses (some are
-non-commercial). Check them before redistribution or commercial use.
+models; the curated TinyASR Burmese model (`my.tzf.gz` + `silero_vad.onnx.gz`)
+runs natively in-process in Rust; Qwen3-ASR GGUF pairs need `llama-server`
+(`brew install llama.cpp`); whisper.cpp GGUF needs `whisper-cli`
+(`brew install whisper.cpp`); Seamless, Whisper ONNX and legacy `hf_repo`
+models need `python3` with the packages listed in
+[Local inference](docs/inference.md#runtime-requirements). Downloaded model
+weights keep their own upstream licenses (some are non-commercial). Check them
+before redistribution or commercial use.
 
 ## Appearance
 
@@ -113,9 +117,10 @@ setting and updates live when it changes.
   the newer app before downgrading. See [Database compatibility and
   downgrading](docs/models.md#database-compatibility-and-downgrading).
 - **`LocalModelRunner` is a documented stub** in `asr/runners.rs`; the active
-  native paths are `OnnxCtcTranscriber` (ONNX CTC in-process via `ort`) and
-  `Qwen3AsrTranscriber` (Qwen3-ASR GGUF via `llama-server`). See [Local
-  inference](docs/inference.md).
+  native paths are `OnnxCtcTranscriber` (ONNX CTC in-process via `ort`),
+  `Qwen3AsrTranscriber` (Qwen3-ASR GGUF via `llama-server`) and
+  `TinyAsrTranscriber` (TinyASR in-process via the pinned `tinyasr` crate).
+  See [Local inference](docs/inference.md).
 - **Runtime dependencies are not bundled**: `ffmpeg`/`ffprobe`, Python and the
   ML packages must be installed separately; the release workflow builds
   unsigned bundles into **draft** GitHub Releases by default. See
@@ -150,7 +155,8 @@ AGPL's network-use clause requires modified versions and network-hosted forks
 same license.
 
 Downloaded ASR model weights are **not** covered by the AGPL: they remain
-governed separately by their own upstream licenses (the curated Freococo
-entries are `Apache-2.0`; models you add or download can carry other terms,
-such as `CC BY-NC 4.0`). Review those terms before use, redistribution or
-commercial deployment.
+governed separately by their own upstream licenses (the curated Freococo and
+TinyASR entries are `Apache-2.0`; TinyASR was trained primarily on YODAS v3,
+CC BY 3.0, and uses Silero VAD, MIT; models you add or download can carry other
+terms, such as `CC BY-NC 4.0`). Review those terms before use, redistribution
+or commercial deployment.

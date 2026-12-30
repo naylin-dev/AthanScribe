@@ -17,6 +17,10 @@ development setup, see [Development](development.md).
   crate. On macOS, the binary links ONNX Runtime statically.
 - **Qwen3-ASR GGUF models with a projector** run in Rust through llama.cpp's
   `llama-server` without Python (see [Engines](#engines)).
+- **TinyASR models** run natively in Rust through the pinned `tinyasr` crate
+  without Python. The curated `telegrammessenger/tinyasr-my` entry ships
+  `my.tzf.gz` and its sibling `silero_vad.onnx.gz`; both are decompressed in
+  memory and loaded in-process (see [Engines](#engines)).
 - **Optional backend CLIs**: `whisper-cli` from whisper.cpp for `gguf` models
   (`brew install whisper.cpp`) and `llama-server` from llama.cpp for Qwen3-ASR
   models (`brew install llama.cpp`). Only models using those backends need
@@ -58,6 +62,19 @@ development setup, see [Development](development.md).
   timeouts interrupt the request and kill and reap the server process. The
   binary comes from `ATHANSCRIBE_LLAMA_SERVER` or `llama-server` on `PATH`
   (`brew install llama.cpp`).
+- **TinyASR models (`tiny_asr`)**: run in Rust in-process through the
+  `tinyasr` crate with no Python dependency. The catalog entry
+  `telegrammessenger/tinyasr-my` downloads `my.tzf.gz` plus its sibling
+  `silero_vad.onnx.gz` into the model folder. Before a job the backend checks
+  both the model file and the sibling Silero VAD file; `TinyAsrTranscriber`
+  decompresses them with `flate2` gzip readers, loads `tinyasr::Models` with
+  threads capped at `min(available_parallelism, 4)`, and runs the full-context
+  `Transcription` pass (beam 4) over each normalized 16 kHz WAV chunk. Decoded
+  words honor the `join` flag, empty pieces are dropped, and segment start/end
+  times are offset to the job timeline and clamped to the chunk span. A failed
+  language match (the language must be one the model names, for Burmese `my`)
+  or corrupt model/gzip data is reported as an actionable error. Cancellation
+  is checked before and after each chunk's blocking inference.
 - **Other installed models** (Seamless, whisper.cpp GGUF, ONNX without a
   vocabulary, custom sidecars, and all legacy `hf_repo` registrations). Run
   the Python sidecar through `PythonSidecarTranscriber`. One long-lived
@@ -94,8 +111,8 @@ once per chunk and must print
 `{"segments":[{"start_ms":..,"end_ms":..,"text":"..","speaker":null}]}`
 on stdout. Non-zero exit codes fail the chunk with the stderr text.
 
-Python sidecar requirements by backend (skip this table for native ONNX CTC
-and Qwen3-ASR llama.cpp models):
+Python sidecar requirements by backend (skip this table for native ONNX CTC,
+TinyASR and Qwen3-ASR llama.cpp models):
 
 | Backend | Script mode | Needs |
 | --- | --- | --- |
@@ -137,14 +154,14 @@ timeout error), `ATHANSCRIBE_QWEN3_TIMEOUT_SECS` (Qwen3-ASR startup and
 per-chunk timeout in seconds, default 600; a hung request kills and reaps
 `llama-server` and reports the chunk and setting). The backend tool overrides
 are also honoured by the availability hints. A cancel request kills the
-running sidecar or `llama-server` child promptly; a native ONNX inference
-call is blocking, so cancellation takes effect once the current chunk's
-inference returns.
+running sidecar or `llama-server` child promptly; a native ONNX or TinyASR
+inference call is blocking, so cancellation takes effect once the current
+chunk's inference returns.
 
 `LocalModelRunner` in `asr/runners.rs` is a documented stub kept for future
-in-process work; the active native paths are `OnnxCtcTranscriber` and
-`Qwen3AsrTranscriber`. The desktop app selects them directly for local
-inference in [`build_transcriber`](../src-tauri/src/commands.rs).
+in-process work; the active native paths are `OnnxCtcTranscriber`,
+`TinyAsrTranscriber` and `Qwen3AsrTranscriber`. The desktop app selects them
+directly for local inference in [`build_transcriber`](../src-tauri/src/commands.rs).
 
 ## Bring-your-own (custom) models
 
@@ -172,6 +189,8 @@ Hugging Face repo rows working:
   with quote support, e.g. `--beam 5 --hotwords 'my words'` for the sidecar or
   `-ngl 99` forwarded to `llama-server` for Qwen3-ASR).
 - Backend: `onnx`, `gguf`, `qwen3_asr`, `seamless`, or `custom_sidecar`.
+  `tiny_asr` is catalog-only in v1; its custom model form does not record the
+  sibling Silero VAD file yet.
 
 Custom models are stored in the SQLite `models` table with `source_kind`
 (`catalog` / `local_file` / `local_dir` / `hf_repo` / `hf_download`),
@@ -189,8 +208,8 @@ models need `llama-server` (`brew install llama.cpp`). The app checks both on
 the process `PATH` (or via `ATHANSCRIBE_WHISPER_CLI` /
 `ATHANSCRIBE_LLAMA_SERVER`) without executing them: model cards show a
 contextual hint only for models whose backend needs the missing tool, and the
-Transcribe engine hint repeats it for the selected model. Native ONNX, mock
-and other models need neither tool and show no hint. There is no global
+Transcribe engine hint repeats it for the selected model. Native ONNX, TinyASR,
+mock and other models need neither tool and show no hint. There is no global
 startup banner for these tools. The existing ffmpeg/ffprobe startup notice is
 unchanged, and starting a job still fails with the actionable missing-tool
 error naming the executable and how to install or point to it.

@@ -50,6 +50,12 @@ app-owned storage without Python or `huggingface_hub`.
 - **ONNX CTC pair** (`onnx` backend): one `.onnx` file plus its
   `vocab.json` (or single `vocab*.json`) pair. Both are downloaded and the
   model runs through the native ONNX CTC runner with no Python.
+- **TinyASR (`tiny_asr`)**: catalog-only in v1. The curated
+  `telegrammessenger/tinyasr-my` entry pairs `my.tzf.gz` (35,838,550 B) with
+  its sibling `silero_vad.onnx.gz` (1,936,861 B); both are downloaded into the
+  model's app-owned folder, decompressed in memory and run natively without
+  Python. The Hugging Face browser backend selector does not offer `tiny_asr`
+  yet because its upload form does not record the sibling VAD file.
 - **Unsupported in v1 with an explained disabled reason**: split GGUF shards
   (repositories with only split shards say so), Whisper-ONNX folder exports,
   multiple ONNX files, ONNX without a vocabulary, GGUF architectures other
@@ -104,8 +110,8 @@ recovery precaution, not a downgrade fix.
 
 ## Model catalog & licenses
 
-The catalog in `crates/athanscribe-core/src/models_manager/catalog.rs` lists one
-**verified** entry checked against upstream releases (exact file sizes and
+The catalog in `crates/athanscribe-core/src/models_manager/catalog.rs` lists
+**verified** entries checked against upstream releases (exact file sizes and
 SHA-256). Unverified placeholder tiers (OmniASR GGUF, Whisper Small ONNX and
 SeamlessM4T v2) are not in the active catalog as of the v0.1.1 batch, so no
 dead download links are shown; add a real Hugging Face repository through the
@@ -116,16 +122,22 @@ actual SHA-256.
 | Model id | Tier / notes | Backend | License |
 | --- | --- | --- | --- |
 | `thura2/freococo-myanmar-asr-onnx` | Verified ONNX export of `freococo/myanmar_asr` (same weights; identical transcripts on 65 upstream test clips): `freococo.onnx` (78,115,082 B, sha256 `07f445eb…a3c`) + `vocab.json` (60,989 B, sha256 `5154e188…e8e`); greedy CTC syllable output; clips < 0.5 s return empty | ONNX + `--vocab` | Apache-2.0 |
+| `telegrammessenger/tinyasr-my` | Verified TinyASR Burmese INT4 Zipformer2 transducer with word timestamps, punctuation and built-in Silero VAD: `my.tzf.gz` (35,838,550 B, sha256 `d0deec7b…7ce`) + `silero_vad.onnx.gz` (1,936,861 B, sha256 `4f4fd094…13`); trained primarily on YODAS v3 (ESPnet, CC BY 3.0); Silero VAD is MIT | `tiny_asr` (native `tinyasr` crate) | Apache-2.0 |
 
 The ONNX export is the catalogued Freococo path and runs natively in-process
 (no Python needed). The multi-file PyTorch reference (`freococo/myanmar_asr`)
 is not catalogued because it needs Python sidecar packages (`torch`,
 `torchaudio`, `numpy`, `safetensors`); register it manually if you need it.
+The TinyASR entry also runs natively in-process with no Python; both files are
+decompressed in memory and loaded once with the model's sibling
+`silero_vad.onnx.gz`.
 
-ONNX Runtime (via the `ort` crate, MIT OR Apache-2.0) is the only native ML
-dependency; it is compiled into the binary on macOS. Release packaging for
-Windows/Linux should verify that any ONNX Runtime shared library produced by
-`ort`'s `copy-dylibs` feature is included in the bundle.
+Native ML dependencies are ONNX Runtime (via the `ort` crate, MIT OR
+Apache-2.0), compiled into the binary on macOS, and `tinyasr` (Apache-2.0,
+pinned to a git revision) with `flate2` (MIT OR Apache-2.0) for gzip
+decompression. Release packaging for Windows/Linux should verify that any ONNX
+Runtime shared library produced by `ort`'s `copy-dylibs` feature is included in
+the bundle.
 
 Non-commercial license notes are shown in the Models tab and on each model
 card. Re-check upstream licenses before redistribution or commercial use.
