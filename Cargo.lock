@@ -191,7 +191,7 @@ dependencies = [
 
 [[package]]
 name = "athanscribe"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "athanscribe-core",
  "serde",
@@ -208,7 +208,7 @@ dependencies = [
 
 [[package]]
 name = "athanscribe-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "athanscribe-core",
  "tokio",
@@ -216,7 +216,7 @@ dependencies = [
 
 [[package]]
 name = "athanscribe-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "docx-rs",

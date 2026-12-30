@@ -1,6 +1,6 @@
 [package]
 name = "athanscribe"
-version = "0.1.1"
+version = "0.1.2"
 description = "AthanScribe desktop app"
 authors = ["Nay Lin Tun"]
 edition = "2024"
