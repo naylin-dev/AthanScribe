@@ -9,6 +9,7 @@ pub mod mock;
 pub mod onnx;
 pub mod qwen3_asr;
 pub mod runners;
+pub mod tinyasr;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -29,6 +30,7 @@ pub use qwen3_asr::{
     DEFAULT_QWEN3_TIMEOUT, LLAMA_SERVER_ENV, QWEN3_TIMEOUT_ENV, Qwen3AsrTranscriber,
 };
 pub use runners::{LocalModelRunner, PythonSidecarTranscriber, SIDECAR_SCRIPT};
+pub use tinyasr::{TINYASR_VAD_FILENAME, TinyAsrTranscriber};
 
 /// One audio chunk handed to a transcriber.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
