@@ -17,7 +17,8 @@ export type ModelBackend =
   | "onnx"
   | "seamless"
   | "custom_sidecar"
-  | "qwen3_asr";
+  | "qwen3_asr"
+  | "tiny_asr";
 
 export type ModelSourceKind =
   | "catalog"

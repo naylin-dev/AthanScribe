@@ -26,10 +26,13 @@ import type {
   ModelSourceKind,
 } from "../types";
 import Icon from "./Icon";
+import ModalDialog from "./ModalDialog";
 import type { ToastData } from "./Toast";
 
 interface Props {
   models: ModelMetadata[];
+  loading: boolean;
+  error: string | null;
   updates: Record<string, HfModelUpdateState>;
   progress: Record<string, DownloadProgress>;
   downloading: Record<string, boolean>;
@@ -73,6 +76,8 @@ function backendLabel(backend: ModelBackend): string {
       return "Seamless (Python sidecar)";
     case "custom_sidecar":
       return "Custom sidecar script";
+    case "tiny_asr":
+      return "TinyASR";
   }
 }
 
@@ -85,6 +90,8 @@ interface DialogAction {
 
 export default function ModelsView({
   models,
+  loading,
+  error,
   updates,
   progress,
   downloading,
@@ -452,6 +459,19 @@ export default function ModelsView({
   };
 
   const dialogModel = dialogAction?.model ?? null;
+  const modelsErrorCard = error ? (
+    <div className="empty-card" role="alert">
+      <span className="empty-icon">
+        <Icon name="alertTriangle" size={22} />
+      </span>
+      <h3>Could not load models</h3>
+      <p>{error}</p>
+      <button type="button" className="btn btn-secondary" onClick={onRefresh} disabled={loading}>
+        <Icon name="refresh" size={15} className={loading ? "spin" : undefined} />
+        {loading ? "Retrying…" : "Retry"}
+      </button>
+    </div>
+  ) : null;
 
   return (
     <>
@@ -464,9 +484,9 @@ export default function ModelsView({
           </p>
         </div>
         <div className="page-actions">
-          <button type="button" className="btn btn-secondary" onClick={onRefresh}>
-            <Icon name="refresh" size={15} />
-            Refresh
+          <button type="button" className="btn btn-secondary" onClick={onRefresh} disabled={loading}>
+            <Icon name="refresh" size={15} className={loading ? "spin" : undefined} />
+            {loading ? "Refreshing…" : "Refresh"}
           </button>
           <button
             type="button"
@@ -494,10 +514,10 @@ export default function ModelsView({
           <div>
             <h3>License &amp; catalog notice</h3>
             <p>
-              The curated catalog only lists entries verified against upstream releases — both
-              Freococo entries are Apache-2.0. Weights you add or download yourself may carry
-              non-commercial licenses such as <strong>CC BY-NC 4.0</strong> (for example SeamlessM4T
-              v2); re-check upstream licenses before commercial use.
+              The curated catalog only lists entries verified against upstream releases. The
+              catalog Freococo and TinyASR entries are Apache-2.0. Weights you add or download
+              yourself may carry non-commercial licenses such as <strong>CC BY-NC 4.0</strong>{" "}
+              (for example SeamlessM4T v2); re-check upstream licenses before commercial use.
             </p>
           </div>
         </div>
@@ -509,11 +529,12 @@ export default function ModelsView({
             <h3>Native ONNX vs Python sidecar</h3>
             <p>
               Local ONNX CTC models with a <code>vocab.json</code> run natively without Python, and
-              downloaded Hugging Face ONNX + vocab models run natively too. Qwen3-ASR GGUFs run
-              locally through llama.cpp (<code>llama-server</code>) with their projector file.
-              Legacy Hugging Face repo registrations use the Python sidecar even with a vocab file,
-              and Seamless, whisper.cpp GGUF, Whisper-ONNX, and custom-sidecar models require the
-              Python sidecar runtime.
+              downloaded Hugging Face ONNX + vocab models run natively too. The catalog TinyASR
+              model runs natively in-process with its sibling <code>silero_vad.onnx.gz</code>.
+              Qwen3-ASR GGUFs run locally through llama.cpp (<code>llama-server</code>) with their
+              projector file. Legacy Hugging Face repo registrations use the Python sidecar even
+              with a vocab file, and Seamless, whisper.cpp GGUF, Whisper-ONNX, and custom-sidecar
+              models require the Python sidecar runtime.
             </p>
           </div>
         </div>
@@ -521,7 +542,17 @@ export default function ModelsView({
 
       <h2 className="section-title">Model catalog &amp; installed weights</h2>
 
-      {models.length === 0 ? (
+      {modelsErrorCard && models.length === 0 ? (
+        modelsErrorCard
+      ) : loading && models.length === 0 ? (
+        <div className="empty-card" role="status">
+          <span className="empty-icon">
+            <Icon name="hourglass" size={22} />
+          </span>
+          <h3>Loading models…</h3>
+          <p>Reading the local model catalog and installed weights.</p>
+        </div>
+      ) : models.length === 0 ? (
         <div className="empty-card">
           <span className="empty-icon">
             <Icon name="cube" size={22} />
@@ -530,8 +561,10 @@ export default function ModelsView({
           <p>The curated catalog appears here at startup. Use Refresh or add a custom model.</p>
         </div>
       ) : (
-        <ul className="model-grid">
-          {models.map((model) => {
+        <>
+          {modelsErrorCard}
+          <ul className="model-grid">
+            {models.map((model) => {
             const isCustom = model.source_kind !== "catalog";
             const toolHint = backendToolHint(model, backendTools);
             const isHfDownload = model.source_kind === "hf_download";
@@ -622,6 +655,7 @@ export default function ModelsView({
                     <div
                       className="progress-track"
                       role="progressbar"
+                      aria-label={`${model.name} download progress`}
                       aria-valuemin={0}
                       aria-valuemax={100}
                       aria-valuenow={percent ?? 0}
@@ -757,6 +791,7 @@ export default function ModelsView({
             );
           })}
         </ul>
+        </>
       )}
 
       <section className="custom-model-card">
@@ -816,12 +851,18 @@ export default function ModelsView({
             </div>
 
             <div className="field">
-              <span className="field-label">Model source</span>
+              <label
+                className="field-label"
+                htmlFor={isHfSource ? "model-source-repo" : "model-source-path"}
+              >
+                Model source
+              </label>
               <div className="source-row">
-                <div className="segmented source-seg">
+                <div className="segmented source-seg" role="group" aria-label="Model source">
                   <button
                     type="button"
                     className={sourceKind === "local_file" ? "active" : ""}
+                    aria-pressed={sourceKind === "local_file"}
                     onClick={() => selectSource("local_file")}
                   >
                     Local file
@@ -829,6 +870,7 @@ export default function ModelsView({
                   <button
                     type="button"
                     className={sourceKind === "local_dir" ? "active" : ""}
+                    aria-pressed={sourceKind === "local_dir"}
                     onClick={() => selectSource("local_dir")}
                   >
                     Local folder
@@ -836,6 +878,7 @@ export default function ModelsView({
                   <button
                     type="button"
                     className={sourceKind === "hf_repo" ? "active" : ""}
+                    aria-pressed={sourceKind === "hf_repo"}
                     onClick={() => selectSource("hf_repo")}
                   >
                     Hugging Face
@@ -845,6 +888,7 @@ export default function ModelsView({
                   <>
                     <input
                       type="text"
+                      id="model-source-repo"
                       className="mono source-input"
                       value={repoId}
                       placeholder="owner/repo"
@@ -870,6 +914,7 @@ export default function ModelsView({
                   <>
                     <input
                       type="text"
+                      id="model-source-path"
                       className="mono source-input"
                       value={modelPath}
                       placeholder={
@@ -895,7 +940,7 @@ export default function ModelsView({
                 {isHfSource
                   ? repickModel
                     ? `Re-picking files for ${repickModel.name}. Check the repository to see which files changed, then replace the model's files.`
-                    : "Enter a Hugging Face owner/repo id and check it to see its files. Adding pins the chosen files and marks the model Not installed — no download happens yet."
+                    : "Enter a Hugging Face owner/repo id and check it to see its files. Adding pins the chosen files and marks the model Not installed. No download happens yet."
                   : "Local files and folders must exist on this machine. Files are never modified or deleted by registration."}
               </p>
               {repoError && <p className="dialog-error">{repoError}</p>}
@@ -904,8 +949,8 @@ export default function ModelsView({
                   <p className="field-hint">
                     Revision <code className="mono">{inspection.revision_sha.slice(0, 12)}</code>
                     {inspection.suggestions.backend
-                      ? ` — suggested backend: ${backendLabel(inspection.suggestions.backend)}`
-                      : ` — ${inspection.suggestions.reason ?? "No usable files for this version yet."}`}
+                      ? ` (suggested backend: ${backendLabel(inspection.suggestions.backend)})`
+                      : ` (${inspection.suggestions.reason ?? "No usable files for this version yet."})`}
                   </p>
                   <ul className="hf-file-list">
                     {inspection.files.map((file) => (
@@ -1086,8 +1131,12 @@ export default function ModelsView({
       </section>
 
       {dialogAction && dialogModel && (
-        <div className="modal-scrim" role="dialog" aria-modal="true" aria-label="Model action">
-          <div className="modal-card confirm-modal">
+        <ModalDialog
+          className="confirm-modal"
+          label="Model action"
+          onEscape={closeDialog}
+          escapeEnabled={!dialogBusy}
+        >
             <div className="modal-head">
               <div className="confirm-title">
                 <span className="confirm-icon">
@@ -1211,8 +1260,7 @@ export default function ModelsView({
                     : "Remove model"}
               </button>
             </div>
-          </div>
-        </div>
+        </ModalDialog>
       )}
     </>
   );

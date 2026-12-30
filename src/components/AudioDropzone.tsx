@@ -107,24 +107,24 @@ export default function AudioDropzone({
               <div className="audio-detail">
                 <span className="detail-label">Duration</span>
                 <span className="mono detail-value">
-                  {probing ? "Probing…" : probe ? formatTimestamp(probe.duration_ms) : "—"}
+                  {probing ? "Probing…" : probe ? formatTimestamp(probe.duration_ms) : "-"}
                 </span>
               </div>
               <div className="audio-detail">
                 <span className="detail-label">Sample rate</span>
                 <span className="mono detail-value">
-                  {probe ? `${probe.sample_rate.toLocaleString("en-US")} Hz` : "—"}
+                  {probe ? `${probe.sample_rate.toLocaleString("en-US")} Hz` : "-"}
                 </span>
               </div>
               <div className="audio-detail">
                 <span className="detail-label">Channels</span>
                 <span className="mono detail-value">
-                  {probe ? channelLabel(probe.channels) : "—"}
+                  {probe ? channelLabel(probe.channels) : "-"}
                 </span>
               </div>
               <div className="audio-detail">
                 <span className="detail-label">Format</span>
-                <span className="mono detail-value">{probe ? formatLabel(probe) : "—"}</span>
+                <span className="mono detail-value">{probe ? formatLabel(probe) : "-"}</span>
               </div>
             </div>
           </div>
@@ -166,7 +166,7 @@ export default function AudioDropzone({
                 <option key={model.id} value={model.id}>
                   {model.name}
                   {model.source_kind !== "catalog" ? " (custom)" : ""}
-                  {!model.installed ? " — not installed" : ""}
+                  {!model.installed ? " (not installed)" : ""}
                 </option>
               ))}
             </select>
@@ -178,7 +178,7 @@ export default function AudioDropzone({
         <p className="field-hint">{engineHint(modelChoice, models, backendTools)}</p>
         {installedModels.length === 0 && (
           <p className="field-hint">
-            No local models installed yet — download one in the <strong>Models</strong> tab, or
+            No local models installed yet. Download one in the <strong>Models</strong> tab, or
             register a custom model.
           </p>
         )}

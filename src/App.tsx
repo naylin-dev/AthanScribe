@@ -87,7 +87,7 @@ function WorkspacePlaceholder({
                 <strong className="mono">{fileName ? basename(fileName) : "audio file"}</strong>{" "}
                 on-device
                 {progress && progress.total_chunks > 0
-                  ? ` — chunk ${Math.min(progress.current_chunk, progress.total_chunks)} of ${progress.total_chunks} (${progress.percent}%)`
+                  ? `, chunk ${Math.min(progress.current_chunk, progress.total_chunks)} of ${progress.total_chunks} (${progress.percent}%)`
                   : ""}
                 . You can cancel at any time, or browse completed transcripts in Jobs history while
                 this runs.
@@ -123,7 +123,7 @@ function WorkspacePlaceholder({
               <h3>Sidecar error handling</h3>
               <p>
                 Missing model weights, checksum mismatches, or missing Python sidecars surface
-                inline with clear recovery guidance — ONNX CTC models with a vocab file run natively
+                inline with clear recovery guidance. ONNX CTC models with a vocab file run natively
                 without Python.
               </p>
             </div>
@@ -154,6 +154,8 @@ export default function App() {
   const [jobs, setJobs] = useState<TranscriptionJob[]>([]);
   const [jobsLoading, setJobsLoading] = useState(false);
   const [models, setModels] = useState<ModelMetadata[]>([]);
+  const [modelsLoading, setModelsLoading] = useState(false);
+  const [modelsError, setModelsError] = useState<string | null>(null);
   const [modelUpdates, setModelUpdates] = useState<Record<string, HfModelUpdateState>>({});
   const updateCheckSeqRef = useRef(0);
 
@@ -240,10 +242,16 @@ export default function App() {
   }, [notify]);
 
   const refreshModels = useCallback(async () => {
+    setModelsLoading(true);
     try {
       setModels(await api.listModels());
+      setModelsError(null);
     } catch (error) {
-      notify("error", errorMessage(error), "Could not load models");
+      const message = errorMessage(error);
+      setModelsError(message);
+      notify("error", message, "Could not load models");
+    } finally {
+      setModelsLoading(false);
     }
   }, [notify]);
 
@@ -552,7 +560,7 @@ export default function App() {
       const result = await api.uninstallModel(modelId);
       notify(
         "success",
-        `${result.model.name} — freed ${formatBytes(result.freed_bytes)}. Transcripts were kept.`,
+        `${result.model.name}: freed ${formatBytes(result.freed_bytes)}. Transcripts were kept.`,
         "Model uninstalled",
       );
       await refreshModels();
@@ -622,8 +630,8 @@ export default function App() {
                 onClick={() => setUpdatesOpen(true)}
                 aria-label={
                   updatePillBadge.visible
-                    ? `Version ${info.version} — update available, open software updates`
-                    : `Version ${info.version} — open software updates`
+                    ? `Version ${info.version}: update available, open software updates`
+                    : `Version ${info.version}: open software updates`
                 }
                 title={updatePillBadge.label || "Check for updates"}
               >
@@ -769,6 +777,8 @@ export default function App() {
           <div className="page">
             <ModelsView
               models={models}
+              loading={modelsLoading}
+              error={modelsError}
               updates={modelUpdates}
               progress={downloadProgress}
               downloading={downloading}
@@ -818,7 +828,7 @@ export default function App() {
       <Toast toast={toast} onDismiss={() => setToast(null)} />
 
       <footer className="app-footer">
-        <span className="footer-burmese">မင်္ဂလာပါ — AthanScribe</span>
+        <span className="footer-burmese">မင်္ဂလာပါ · AthanScribe</span>
         <span className="footer-meta">
           {installedModels} model{installedModels === 1 ? "" : "s"} installed · Local data stored on
           this device

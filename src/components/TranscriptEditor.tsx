@@ -161,7 +161,11 @@ function SegmentRow({
 
       {editing ? (
         <div className="segment-edit">
+          <label className="field-label" htmlFor={`segment-edit-${segment.id}`}>
+            Segment text
+          </label>
           <textarea
+            id={`segment-edit-${segment.id}`}
             className="segment-textarea burmese"
             value={draft}
             rows={Math.min(8, Math.max(3, Math.ceil(draft.length / 68)))}
@@ -211,14 +215,21 @@ function SegmentRow({
         </div>
       ) : (
         <>
-          <p
-            className={`segment-text burmese ${canEdit ? "can-edit" : ""}`}
-            lang="my"
-            onClick={canEdit ? () => setEditing(true) : undefined}
-            title={canEdit ? "Click to edit" : undefined}
-          >
-            {viewedText || "—"}
-          </p>
+          {canEdit ? (
+            <button
+              type="button"
+              className="segment-text segment-edit-trigger burmese"
+              lang="my"
+              onClick={() => setEditing(true)}
+              title="Edit segment text"
+            >
+              {viewedText || "-"}
+            </button>
+          ) : (
+            <p className="segment-text burmese" lang="my">
+              {viewedText || "-"}
+            </p>
+          )}
           {showRaw && (
             <p className="segment-footnote">
               Viewing untouched raw model output (read-only). Turn off “View raw text” to edit.
@@ -295,7 +306,7 @@ export default function TranscriptEditor({
           </span>
         </div>
         <p className="workspace-sub">
-          Run: <span className="mono">{runId ? runId.slice(0, 12) : "—"}</span>
+          Run: <span className="mono">{runId ? runId.slice(0, 12) : "-"}</span>
           {" · "}Model: <span className="mono">{modelLabel}</span>
         </p>
       </header>
@@ -305,6 +316,7 @@ export default function TranscriptEditor({
           <button
             type="button"
             className={encoding === "unicode" ? "active" : ""}
+            aria-pressed={encoding === "unicode"}
             onClick={() => setEncoding("unicode")}
           >
             Unicode
@@ -312,6 +324,7 @@ export default function TranscriptEditor({
           <button
             type="button"
             className={encoding === "zawgyi" ? "active" : ""}
+            aria-pressed={encoding === "zawgyi"}
             onClick={() => setEncoding("zawgyi")}
           >
             Zawgyi

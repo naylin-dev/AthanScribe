@@ -9,7 +9,7 @@
 //!   (the log-mel front end is inside the graph);
 //! - output: per-frame syllable ids / logits `[1, frames, vocab]` (or
 //!   `[frames, vocab]`);
-//! - decoding: greedy CTC — collapse repeated ids, drop blank id 0, look ids
+//! - decoding: greedy CTC, collapse repeated ids, drop blank id 0, look ids
 //!   up in `vocab.json` (token -> id), join tokens with single spaces;
 //! - clips shorter than 0.5 s produce an empty result, matching upstream.
 

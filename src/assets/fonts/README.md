@@ -5,8 +5,8 @@ The app renders Burmese text with **Noto Sans Myanmar**, falling back to
 
 Included here:
 
-- `NotoSansMyanmar-Burmese.woff2` — Myanmar Unicode subset (U+1000–109F, …)
-- `NotoSansMyanmar-Latin.woff2` — Latin subset
+- `NotoSansMyanmar-Burmese.woff2`: Myanmar Unicode subset (U+1000–109F, …)
+- `NotoSansMyanmar-Latin.woff2`: Latin subset
 
 To replace or add weights, drop `NotoSansMyanmar-*.woff2` or
 `NotoSansMyanmar-*.ttf` files into this folder, then update the `@font-face`

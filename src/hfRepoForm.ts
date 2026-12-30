@@ -19,6 +19,8 @@ function backendLabel(backend: ModelBackend): string {
       return "Seamless";
     case "custom_sidecar":
       return "Custom sidecar";
+    case "tiny_asr":
+      return "TinyASR";
   }
 }
 
@@ -165,6 +167,9 @@ export function hfSelectionReason(
       backendMismatch(mains[0], backend, "main file") ??
       backendMismatch(mmprojs[0], backend, "projector")
     );
+  }
+  if (backend === "tiny_asr") {
+    return "TinyASR models are catalog-only in this version; Hugging Face downloads support the GGUF, ONNX and Qwen3-ASR backends.";
   }
   if (backend === "onnx") {
     if (mains.length !== 1) {

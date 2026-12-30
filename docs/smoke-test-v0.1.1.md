@@ -1,4 +1,4 @@
-# AthanScribe v0.1.1 — real-weight smoke test checklist
+# AthanScribe v0.1.1: real-weight smoke test checklist
 
 Run this manually before tagging `v0.1.1`. Version manifests are bumped to
 `0.1.1` for the v0.1.1 batch; do not tag or publish from this checklist.
@@ -10,7 +10,7 @@ least 2 s (16 kHz mono PCM WAV is the normalized form used by the runners).
 
 Paths below use macOS; substitute your platform's app-data path.
 
-## 1. Native ONNX CTC — `thura2/freococo-myanmar-asr-onnx`
+## 1. Native ONNX CTC: `thura2/freococo-myanmar-asr-onnx`
 
 Automated + recorded on this Mac (2026-12-29, macOS arm64, Apple Silicon):
 
@@ -86,7 +86,7 @@ Manual UI checks still to run (unchecked):
     and cue timing.
   The GUI `Export…` dialog itself was not clicked; that remains unchecked.
 
-## 2. Qwen3-ASR — `llama-server`
+## 2. Qwen3-ASR: `llama-server`
 
 Environment on this Mac (2026-12-29): `llama-server` is installed
 (`/opt/homebrew/bin/llama-server`, version 1.2.0 build 13368, commit
@@ -118,7 +118,7 @@ clip run is left for you.
 - [ ] Optional GPU offload: set extra arguments `-ngl 99 --mmproj-offload` on
   the model and confirm the flags are appended to the command line.
 
-## 3. Python sidecar — `athanscribe_sidecar.py`
+## 3. Python sidecar: `athanscribe_sidecar.py`
 
 The bundled script lives at
 `$HOME/Library/Application Support/org.athanscribe.app/sidecar/athanscribe_sidecar.py`.

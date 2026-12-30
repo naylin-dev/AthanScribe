@@ -31,7 +31,7 @@ function statusSubline(job: TranscriptionJob): string {
     case "merging":
       return "De-duplicating chunk overlaps";
     case "completed":
-      return "Transcription completed — open to review and edit";
+      return "Transcription completed (open to review and edit)";
     case "failed":
       return "Transcription failed";
     case "cancelled":
@@ -90,7 +90,7 @@ export default function JobsHistory({ jobs, loading, onOpenJob, onRefresh }: Pro
                   </span>
                 </span>
                 <span className="mono job-duration">
-                  {job.duration_ms !== null ? formatTimestamp(job.duration_ms) : "—"}
+                  {job.duration_ms !== null ? formatTimestamp(job.duration_ms) : "-"}
                 </span>
                 <span className="mono job-date">{formatDateTime(job.created_at)}</span>
                 <span className={`pill pill-dot job-status status-${job.status}`}>

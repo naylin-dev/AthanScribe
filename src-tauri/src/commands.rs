@@ -7,8 +7,9 @@ use athanscribe_core::{
     ExportFormat, ExportMetadata, ExportOptions, HfDownloadModelSpec, HfModelUpdateOutcome,
     HfModelUpdateState, HfRepoInspection, JobStatus, MockTranscriber, ModelBackend, ModelMetadata,
     ModelSourceKind, OnnxCtcTranscriber, PipelineConfig, PipelineStage, ProgressEvent,
-    ProgressSink, PythonSidecarTranscriber, Qwen3AsrTranscriber, RunStatus, Transcriber,
-    TranscriptSegment, TranscriptionJob, ToolPreflight, TranscriptionRun,
+    ProgressSink, PythonSidecarTranscriber, Qwen3AsrTranscriber, RunStatus,
+    TINYASR_VAD_FILENAME, TinyAsrTranscriber, Transcriber, TranscriptSegment, TranscriptionJob,
+    ToolPreflight, TranscriptionRun,
     check_hf_model_updates as check_hf_model_updates_core, cleanup_job_work_dir, convert_text,
     convert_texts, detect_backend_tools, detect_encoding, directory_size_bytes,
     download_and_install, download_hf_download_model, export_to_file, find_model,
@@ -223,9 +224,22 @@ fn model_uses_repo_reference(source_kind: ModelSourceKind) -> bool {
     source_kind == ModelSourceKind::HfRepo
 }
 
+/// Whether a `custom_sidecar` model needs a user-supplied `ATHANSCRIBE_SIDECAR_SCRIPT`.
+///
+/// The bundled reference sidecar runs a catalog model folder's own
+/// `transcribe.py`/`model.py`; other custom models have no such folder and
+/// need a script override. The frontend mirrors this in `src/modelRuntime.ts`.
+fn custom_sidecar_needs_script(model: &ModelMetadata, has_script_override: bool) -> bool {
+    let backend = model.backend.unwrap_or(ModelBackend::Seamless);
+    backend == ModelBackend::CustomSidecar
+        && !has_script_override
+        && model.source_kind != ModelSourceKind::Catalog
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ModelRuntimeKind {
     NativeOnnxCtc,
+    NativeTinyAsr,
     LlamaCpp,
     Sidecar,
 }
@@ -235,6 +249,8 @@ enum ModelRuntimeKind {
 fn model_runtime_kind(model: &ModelMetadata) -> ModelRuntimeKind {
     if model.backend == Some(ModelBackend::Qwen3Asr) {
         ModelRuntimeKind::LlamaCpp
+    } else if model.backend == Some(ModelBackend::TinyAsr) {
+        ModelRuntimeKind::NativeTinyAsr
     } else if native_onnx_vocab(model).is_some() {
         ModelRuntimeKind::NativeOnnxCtc
     } else {
@@ -287,7 +303,7 @@ async fn build_transcriber_with_script_override(
 
     let backend = model.backend.unwrap_or(ModelBackend::Seamless);
 
-    if backend == ModelBackend::CustomSidecar && script_override.is_none() {
+    if custom_sidecar_needs_script(&model, script_override.is_some()) {
         return Err(CoreError::Model(format!(
             "model `{}` uses the custom_sidecar backend but no sidecar script is configured; \
              set ATHANSCRIBE_SIDECAR_SCRIPT to a script that implements the AthanScribe JSON protocol",
@@ -306,6 +322,14 @@ async fn build_transcriber_with_script_override(
             })?;
             let transcriber =
                 OnnxCtcTranscriber::new(PathBuf::from(&model_path), PathBuf::from(vocab_path))?;
+            return Ok(Box::new(transcriber));
+        }
+        ModelRuntimeKind::NativeTinyAsr => {
+            let vad_path = Path::new(&model_path)
+                .parent()
+                .map(|dir| dir.join(TINYASR_VAD_FILENAME))
+                .unwrap_or_else(|| PathBuf::from(TINYASR_VAD_FILENAME));
+            let transcriber = TinyAsrTranscriber::new(PathBuf::from(&model_path), vad_path)?;
             return Ok(Box::new(transcriber));
         }
         ModelRuntimeKind::LlamaCpp => {
@@ -999,6 +1023,11 @@ mod tests {
                 ModelSourceKind::LocalFile,
                 Some("/v.json"),
             ),
+            (
+                Some(ModelBackend::TinyAsr),
+                ModelSourceKind::Catalog,
+                Some("/v.json"),
+            ),
             (None, ModelSourceKind::LocalFile, Some("/v.json")),
         ] {
             assert_eq!(
@@ -1007,6 +1036,49 @@ mod tests {
                 "expected sidecar routing for {backend:?}/{kind:?}/{vocab:?}"
             );
         }
+    }
+
+    #[test]
+    fn custom_sidecar_routing_needs_a_script_only_for_non_catalog_models() {
+        // Keep in sync with tests/modelRuntime.test.mjs.
+        let custom = |kind: ModelSourceKind| {
+            model(
+                Some(ModelBackend::CustomSidecar),
+                kind,
+                Some("/models/vocab.json"),
+            )
+        };
+        assert!(custom_sidecar_needs_script(
+            &custom(ModelSourceKind::LocalFile),
+            false
+        ));
+        assert!(custom_sidecar_needs_script(
+            &custom(ModelSourceKind::LocalDir),
+            false
+        ));
+        assert!(custom_sidecar_needs_script(
+            &custom(ModelSourceKind::HfRepo),
+            false
+        ));
+        assert!(custom_sidecar_needs_script(
+            &custom(ModelSourceKind::HfDownload),
+            false
+        ));
+        assert!(!custom_sidecar_needs_script(
+            &custom(ModelSourceKind::Catalog),
+            false
+        ));
+        for kind in [ModelSourceKind::LocalFile, ModelSourceKind::Catalog] {
+            assert!(!custom_sidecar_needs_script(&custom(kind), true));
+        }
+        assert!(!custom_sidecar_needs_script(
+            &model(
+                Some(ModelBackend::Gguf),
+                ModelSourceKind::LocalFile,
+                None
+            ),
+            false
+        ));
     }
 
     #[test]
@@ -1085,6 +1157,14 @@ mod tests {
                 None
             )),
             ModelRuntimeKind::Sidecar
+        );
+        assert_eq!(
+            model_runtime_kind(&model(
+                Some(ModelBackend::TinyAsr),
+                ModelSourceKind::Catalog,
+                None
+            )),
+            ModelRuntimeKind::NativeTinyAsr
         );
     }
 

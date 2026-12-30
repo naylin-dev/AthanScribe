@@ -9,6 +9,7 @@ import {
   type ExportOptions,
 } from "../types";
 import Icon from "./Icon";
+import ModalDialog from "./ModalDialog";
 import type { ToastData } from "./Toast";
 
 interface Props {
@@ -131,8 +132,12 @@ export default function ExportModal({
   };
 
   return (
-    <div className="modal-scrim" role="dialog" aria-modal="true" aria-label="Export transcript">
-      <div className="modal-card export-modal">
+    <ModalDialog
+      className="export-modal"
+      label="Export transcript"
+      onEscape={onClose}
+      escapeEnabled={!locked}
+    >
         <div className="modal-head">
           <div>
             <h2>Export transcript</h2>
@@ -155,12 +160,13 @@ export default function ExportModal({
         <div className="modal-body">
           <section className="form-section">
             <h3 className="form-section-title">Export format</h3>
-            <div className="format-grid">
+            <div className="format-grid" role="group" aria-label="Export format">
               {FORMATS.map((item) => (
                 <button
                   key={item.value}
                   type="button"
                   className={`format-option ${format === item.value ? "active" : ""}`}
+                  aria-pressed={format === item.value}
                   disabled={locked}
                   onClick={() => {
                     // Keep the chosen directory and propose a matching filename.
@@ -180,10 +186,11 @@ export default function ExportModal({
           <div className="form-two-col">
             <section className="form-section">
               <h3 className="form-section-title">Output script</h3>
-              <div className="radio-list">
+              <div className="radio-list" role="group" aria-label="Output script">
                 <button
                   type="button"
                   className={`radio-card ${encoding === "unicode" ? "active" : ""}`}
+                  aria-pressed={encoding === "unicode"}
                   disabled={locked}
                   onClick={() => setEncoding("unicode")}
                 >
@@ -193,6 +200,7 @@ export default function ExportModal({
                 <button
                   type="button"
                   className={`radio-card ${encoding === "zawgyi" ? "active" : ""}`}
+                  aria-pressed={encoding === "zawgyi"}
                   disabled={locked}
                   onClick={() => setEncoding("zawgyi")}
                 >
@@ -204,10 +212,11 @@ export default function ExportModal({
 
             <section className="form-section">
               <h3 className="form-section-title">Text source</h3>
-              <div className="radio-list">
+              <div className="radio-list" role="group" aria-label="Text source">
                 <button
                   type="button"
                   className={`radio-card ${useEdited ? "active" : ""}`}
+                  aria-pressed={useEdited}
                   disabled={locked}
                   onClick={() => setUseEdited(true)}
                 >
@@ -217,6 +226,7 @@ export default function ExportModal({
                 <button
                   type="button"
                   className={`radio-card ${!useEdited ? "active" : ""}`}
+                  aria-pressed={!useEdited}
                   disabled={locked}
                   onClick={() => setUseEdited(false)}
                 >
@@ -282,11 +292,14 @@ export default function ExportModal({
           </section>
 
           <section className="form-section">
-            <h3 className="form-section-title">Destination file</h3>
+            <h3 id="export-destination-heading" className="form-section-title">
+              Destination file
+            </h3>
             <div className="dest-row">
               <input
                 type="text"
                 className="mono dest-input"
+                aria-labelledby="export-destination-heading"
                 value={path}
                 disabled={locked}
                 readOnly
@@ -319,7 +332,6 @@ export default function ExportModal({
             {choosingPath ? "Choosing file…" : busy ? "Exporting…" : "Confirm export"}
           </button>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 }

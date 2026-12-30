@@ -1,7 +1,4 @@
-/* ==========================================================================
-   AthanScribe — "Inkwell Studio" design system
-   Deep navy surfaces, antique gold accents, archival clarity.
-   ========================================================================== */
+/* AthanScribe "Inkwell Studio" design system: navy surfaces, antique gold accents, archival clarity. */
 
 @font-face {
   font-family: "Noto Sans Myanmar";
@@ -80,7 +77,7 @@
   --surface-container-highest: #33485a;
   --on-surface: #eaf1ff;
   --on-surface-variant: #a0acbe;
-  --outline: #535f70;
+  --outline: #8a99ad;
   --outline-variant: #26374a;
   --champagne: #cfbb9b;
   --bronze: #89613a;
@@ -99,7 +96,7 @@
 
   --primary-hover: #cfbb9b;
   --in-progress-bg: #9a8564;
-  --focus-ring: rgba(205, 165, 114, 0.55);
+  --focus-ring: #cfbb9b;
   --ruby-surface: rgba(103, 0, 37, 0.3);
   --ruby-surface-soft: rgba(103, 0, 37, 0.28);
   --scrim: rgba(16, 28, 42, 0.84);
@@ -169,9 +166,9 @@
   --surface-container-highest: #dfd5c3;
   --on-surface: #14202e;
   --on-surface-variant: #4a5868;
-  --outline: #6e7b8b;
+  --outline: #4a5868;
   --outline-variant: #d8cfc0;
-  --champagne: #89613a;
+  --champagne: #6e4c2c;
   --bronze: #89613a;
   --antique-gold: #ac8d65;
 
@@ -179,7 +176,7 @@
   --on-success: #ffffff;
   --success-container: #e2f5ed;
   --on-success-container: #0a3a28;
-  --warning: #9a6715;
+  --warning: #805210;
   --on-warning: #ffffff;
   --error: #ba1a1a;
   --on-error: #ffffff;
@@ -188,7 +185,7 @@
 
   --primary-hover: #33485a;
   --in-progress-bg: #89613a;
-  --focus-ring: rgba(25, 36, 49, 0.45);
+  --focus-ring: #192431;
   --ruby-surface: #fce8ed;
   --ruby-surface-soft: #fce8ed;
   --scrim: rgba(20, 32, 46, 0.45);
@@ -252,6 +249,31 @@ textarea {
   font-family: inherit;
 }
 
+a[href],
+button,
+summary,
+select,
+label:has(input[type="checkbox"]),
+label:has(input[type="radio"]),
+input[type="checkbox"],
+input[type="radio"],
+[role="button"],
+[role="tab"],
+[role="switch"] {
+  cursor: pointer;
+}
+
+button:disabled,
+input:disabled,
+select:disabled,
+textarea:disabled,
+label:has(input:disabled),
+[role="button"][aria-disabled="true"],
+[role="tab"][aria-disabled="true"],
+[role="switch"][aria-disabled="true"] {
+  cursor: not-allowed;
+}
+
 .mono {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
@@ -304,7 +326,7 @@ code {
   background: transparent;
 }
 
-/* ---------- App shell ---------- */
+/* App shell */
 
 .app-shell {
   display: flex;
@@ -370,7 +392,6 @@ code {
   border-radius: var(--radius);
   padding: 1px 8px;
   white-space: nowrap;
-  cursor: pointer;
   transition:
     background-color var(--state-change),
     border-color var(--state-change);
@@ -416,7 +437,6 @@ code {
   font-size: 13px;
   font-weight: 500;
   line-height: 18px;
-  cursor: pointer;
   transition:
     background-color var(--state-change),
     color var(--state-change);
@@ -452,7 +472,6 @@ code {
   font-size: 12px;
   line-height: 16px;
   white-space: nowrap;
-  cursor: pointer;
   transition:
     background-color var(--state-change),
     color var(--state-change),
@@ -522,7 +541,7 @@ code {
   text-overflow: ellipsis;
 }
 
-/* ---------- Workspace split layout ---------- */
+/* Workspace split layout */
 
 .workspace-grid {
   flex: 1;
@@ -578,7 +597,6 @@ code {
   font-size: 13px;
   font-weight: 500;
   color: var(--champagne);
-  cursor: pointer;
   transition: color var(--state-change);
 }
 
@@ -596,7 +614,6 @@ code {
 
 .link-btn:disabled {
   opacity: 0.5;
-  cursor: not-allowed;
 }
 
 .page {
@@ -687,7 +704,24 @@ code {
   margin: 24px 0 14px;
 }
 
-/* ---------- Buttons ---------- */
+/* Buttons */
+
+button:focus-visible,
+.modal-card:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+button,
+.checkbox-item,
+.toggle-pill {
+  min-height: 44px;
+}
+
+.icon-btn,
+.toast-close {
+  min-width: 44px;
+}
 
 .btn {
   display: inline-flex;
@@ -701,7 +735,6 @@ code {
   font-size: 13px;
   font-weight: 500;
   line-height: 18px;
-  cursor: pointer;
   white-space: nowrap;
   transition:
     background-color var(--state-change),
@@ -712,7 +745,6 @@ code {
 
 .btn:disabled {
   opacity: 0.5;
-  cursor: not-allowed;
 }
 
 .btn-sm {
@@ -776,13 +808,10 @@ code {
 .icon-btn {
   display: inline-grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
   border-radius: var(--radius);
   border: 1px solid transparent;
   background: transparent;
   color: var(--on-surface-variant);
-  cursor: pointer;
   transition:
     background-color var(--state-change),
     color var(--state-change),
@@ -796,10 +825,9 @@ code {
 
 .icon-btn:disabled {
   opacity: 0.5;
-  cursor: not-allowed;
 }
 
-/* ---------- Forms & fields ---------- */
+/* Forms & fields */
 
 .field {
   display: flex;
@@ -827,6 +855,7 @@ select,
 textarea {
   width: 100%;
   min-width: 0;
+  min-height: 44px;
   background: var(--surface-dim);
   border: 1px solid var(--outline-variant);
   border-radius: var(--radius);
@@ -850,7 +879,7 @@ textarea.mono {
 input::placeholder,
 textarea::placeholder {
   color: var(--on-surface-variant);
-  opacity: 0.75;
+  opacity: 0.9;
 }
 
 input[type="text"]:hover:not(:disabled),
@@ -887,7 +916,6 @@ textarea {
 .select-wrap select {
   appearance: none;
   padding-right: 34px;
-  cursor: pointer;
 }
 
 .select-wrap select option {
@@ -912,7 +940,7 @@ textarea {
   flex: 1;
 }
 
-/* ---------- Pills, chips & status ---------- */
+/* Pills, chips & status */
 
 .pill {
   display: inline-flex;
@@ -1034,7 +1062,7 @@ textarea {
   border-color: var(--gold-border-strong);
 }
 
-/* ---------- Audio source rail ---------- */
+/* Audio source rail */
 
 .audio-card {
   background: var(--surface-container-low);
@@ -1131,7 +1159,6 @@ textarea {
   background: transparent;
   color: var(--on-surface);
   text-align: left;
-  cursor: pointer;
   transition:
     border-color var(--state-change),
     background-color var(--state-change);
@@ -1144,7 +1171,6 @@ textarea {
 
 .audio-empty:disabled {
   opacity: 0.5;
-  cursor: not-allowed;
 }
 
 .audio-empty-icon {
@@ -1176,7 +1202,7 @@ textarea {
   font-size: 11px;
 }
 
-/* ---------- Progress card ---------- */
+/* Progress card */
 
 .progress-card {
   background: var(--surface-container-low);
@@ -1253,6 +1279,7 @@ textarea {
 }
 
 .progress-fill.is-indeterminate {
+  width: 35%;
   animation: indeterminate 1.3s ease-in-out infinite alternate;
 }
 
@@ -1315,7 +1342,7 @@ textarea {
 }
 
 .stage-row.stage-pending .stage-icon {
-  color: var(--outline);
+  color: var(--on-surface-variant);
 }
 
 .stage-row.stage-pending .stage-label {
@@ -1344,7 +1371,7 @@ textarea {
   color: var(--error);
 }
 
-/* ---------- Transcript workspace ---------- */
+/* Transcript workspace */
 
 .transcript-toolbar {
   display: flex;
@@ -1374,7 +1401,6 @@ textarea {
   line-height: 16px;
   padding: 5px 12px;
   border-radius: 6px;
-  cursor: pointer;
   transition:
     background-color var(--state-change),
     border-color var(--state-change),
@@ -1405,13 +1431,16 @@ textarea {
   font-size: 12px;
   font-weight: 500;
   line-height: 16px;
-  cursor: pointer;
   user-select: none;
   transition: border-color var(--state-change);
 }
 
 .toggle-pill:hover {
   border-color: var(--outline);
+}
+
+.toggle-pill:hover:has(input:disabled) {
+  border-color: var(--outline-variant);
 }
 
 .toggle-pill input {
@@ -1509,7 +1538,6 @@ textarea {
   color: var(--champagne);
   font-size: 12px;
   line-height: 16px;
-  cursor: pointer;
   transition:
     border-color var(--state-change),
     color var(--state-change);
@@ -1546,6 +1574,7 @@ textarea {
 
 .speaker-field input {
   width: 150px;
+  min-height: 44px;
   padding: 4px 10px;
   font-size: 12px;
   line-height: 16px;
@@ -1561,8 +1590,13 @@ textarea {
   padding: 2px 0 0;
 }
 
-.segment-text.can-edit {
-  cursor: text;
+.segment-edit-trigger {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  border: none;
+  background: transparent;
+  text-align: left;
 }
 
 .segment-edit {
@@ -1603,7 +1637,7 @@ textarea {
   color: var(--on-surface-variant);
 }
 
-/* ---------- Workspace empty / transcribing placeholder ---------- */
+/* Workspace empty / transcribing placeholder */
 
 .workspace-placeholder {
   display: flex;
@@ -1743,7 +1777,7 @@ textarea {
   max-width: 420px;
 }
 
-/* ---------- Modal dialogs ---------- */
+/* Modal dialogs */
 
 .modal-scrim {
   position: fixed;
@@ -1873,7 +1907,6 @@ textarea {
   background: var(--surface-container-low);
   color: var(--on-surface-variant);
   font-family: var(--font-body);
-  cursor: pointer;
   text-align: left;
   transition:
     border-color var(--state-change),
@@ -1927,7 +1960,6 @@ textarea {
   font-weight: 500;
   line-height: 18px;
   text-align: left;
-  cursor: pointer;
   transition:
     border-color var(--state-change),
     background-color var(--state-change);
@@ -1979,7 +2011,6 @@ textarea {
   font-size: 12px;
   line-height: 18px;
   color: var(--on-surface);
-  cursor: pointer;
   user-select: none;
 }
 
@@ -1988,6 +2019,15 @@ textarea {
   opacity: 0;
   width: 1px;
   height: 1px;
+}
+
+.checkbox-item:has(input:disabled),
+.toggle-pill:has(input:disabled) {
+  opacity: 0.5;
+}
+
+.checkbox-item input:disabled,
+.toggle-pill input:disabled {
 }
 
 .checkbox-box {
@@ -2075,7 +2115,7 @@ textarea {
   font-family: var(--font-body);
   font-size: 11px;
   color: var(--on-surface-variant);
-  opacity: 0.8;
+  opacity: 0.9;
 }
 
 .dialog-warning {
@@ -2099,7 +2139,7 @@ textarea {
   word-break: break-word;
 }
 
-/* ---------- Jobs history ---------- */
+/* Jobs history */
 
 .job-list {
   list-style: none;
@@ -2123,7 +2163,6 @@ textarea {
   color: var(--on-surface);
   font-family: var(--font-body);
   text-align: left;
-  cursor: pointer;
   transition:
     border-color var(--state-change),
     background-color var(--state-change);
@@ -2245,7 +2284,7 @@ textarea {
   border-color: var(--outline-variant);
 }
 
-/* ---------- Models ---------- */
+/* Models */
 
 .notice-grid {
   display: grid;
@@ -2463,7 +2502,7 @@ textarea {
   padding-top: 4px;
 }
 
-/* ---------- Startup tool notice ---------- */
+/* Startup tool notice */
 
 .tool-notice {
   flex-shrink: 0;
@@ -2507,7 +2546,7 @@ textarea {
   word-break: break-word;
 }
 
-/* ---------- Toasts ---------- */
+/* Toasts */
 
 .toast {
   position: fixed;
@@ -2577,7 +2616,6 @@ textarea {
   background: transparent;
   color: inherit;
   opacity: 0.75;
-  cursor: pointer;
   padding: 2px;
   display: inline-flex;
   flex-shrink: 0;
@@ -2587,22 +2625,43 @@ textarea {
   opacity: 1;
 }
 
-/* ---------- Responsive (narrow desktop windows) ---------- */
+/* Responsive layout */
 
-@media (max-width: 900px) {
+@media (min-width: 901px) and (max-width: 1180px) {
   .workspace-grid {
-    grid-template-columns: 1fr;
-    overflow-y: auto;
+    grid-template-columns: 260px minmax(0, 1fr);
   }
 
   .rail {
-    border-right: none;
-    border-bottom: 1px solid var(--outline-variant);
-    overflow: visible;
+    padding: 16px 12px 24px 16px;
   }
 
   .workspace-main {
-    overflow: visible;
+    padding: 20px 20px 32px;
+  }
+
+  .model-grid,
+  .notice-grid,
+  .placeholder-info-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .format-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 900px) {
+  .workspace-grid {
+    grid-template-columns: 220px minmax(0, 1fr);
+  }
+
+  .rail {
+    padding: 16px 12px 24px;
+  }
+
+  .workspace-main {
+    padding: 20px 16px 32px;
   }
 
   .model-grid,
@@ -2629,6 +2688,16 @@ textarea {
     grid-template-columns: 36px minmax(0, 1fr) auto;
   }
 
+  .stage-row {
+    grid-template-columns: 16px minmax(0, 1fr);
+    row-gap: 2px;
+  }
+
+  .stage-hint {
+    grid-column: 2;
+    white-space: normal;
+  }
+
   .job-duration,
   .job-date {
     display: none;
@@ -2637,6 +2706,52 @@ textarea {
   .form-two-col,
   .format-grid {
     grid-template-columns: 1fr 1fr;
+  }
+}
+
+@media (max-width: 600px) {
+  .workspace-grid {
+    grid-template-columns: 1fr;
+    overflow-y: auto;
+  }
+
+  .rail {
+    border-right: none;
+    border-bottom: 1px solid var(--outline-variant);
+    overflow: visible;
+  }
+
+  .workspace-main {
+    overflow: visible;
+  }
+
+  .nav-pills {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  .app-header {
+    height: auto;
+    min-height: 56px;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 12px;
+  }
+
+  .form-two-col,
+  .format-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .modal-scrim {
+    padding: 12px;
+  }
+
+  .toast {
+    right: 12px;
+    bottom: 12px;
+    left: 12px;
+    max-width: none;
   }
 }
 
@@ -2666,13 +2781,14 @@ textarea {
 }
 
 .hf-file-row.is-disabled {
-  opacity: 0.75;
+  opacity: 0.5;
 }
 
 .hf-file-check {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-height: 44px;
   min-width: 0;
   flex: 1 1 220px;
 }
@@ -2687,14 +2803,14 @@ textarea {
   color: var(--on-surface-variant);
 }
 
-/* ---------- Software update panel ---------- */
+/* Software update panel */
 
 .update-modal {
   width: min(500px, 100%);
 }
 
 .update-current-version {
-  color: var(--bronze);
+  color: var(--champagne);
 }
 
 .update-body {
@@ -2872,7 +2988,6 @@ textarea {
   line-height: 16px;
   letter-spacing: 0.3px;
   color: var(--on-surface-variant);
-  cursor: pointer;
   transition: color var(--state-change);
 }
 
@@ -2882,7 +2997,6 @@ textarea {
 
 .update-link:disabled {
   opacity: 0.5;
-  cursor: not-allowed;
 }
 
 .update-foot-actions {
@@ -2890,4 +3004,29 @@ textarea {
   align-items: center;
   gap: 8px;
   margin-left: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .progress-fill.is-indeterminate,
+  .spin,
+  .modal-scrim,
+  .modal-card,
+  .toast {
+    animation: none;
+  }
+
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+  }
+
+  .progress-fill.is-indeterminate {
+    background-color: transparent;
+    background-image: repeating-linear-gradient(
+      90deg,
+      var(--secondary) 0 12px,
+      transparent 12px 22px
+    );
+  }
 }

@@ -3,7 +3,7 @@
  * from `createAndStartJob`.
  *
  * A backend job can emit a terminal progress event (`failed`, `cancelled`,
- * `completed`) before `createAndStartJob` resolves — for example when the
+ * `completed`) before `createAndStartJob` resolves, for example when the
  * model check fails immediately. Marking the job active afterwards would
  * re-lock the audio rail as "Transcription in progress" with no running task.
  */

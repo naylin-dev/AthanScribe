@@ -91,6 +91,7 @@ impl Transcriber for LocalModelRunner {
             ModelBackend::Seamless => "local-seamless-runner",
             ModelBackend::CustomSidecar => "local-custom-sidecar-runner",
             ModelBackend::Qwen3Asr => "local-qwen3-asr-runner",
+            ModelBackend::TinyAsr => "local-tinyasr-runner",
         }
     }
 
@@ -916,6 +917,9 @@ mod tests {
         assert!(SIDECAR_SCRIPT.contains("hf_hub_download"));
         assert!(SIDECAR_SCRIPT.contains("seamless"));
         assert!(SIDECAR_SCRIPT.contains("gguf"));
+        assert!(SIDECAR_SCRIPT.contains("custom_sidecar"));
+        assert!(SIDECAR_SCRIPT.contains("load_custom_sidecar"));
+        assert!(SIDECAR_SCRIPT.contains("transcribe.py"));
     }
 
     #[tokio::test]
@@ -1540,6 +1544,93 @@ for raw in sys.stdin:
             assert!(!process_alive(pid), "worker process {pid} still running");
         }
         transcriber.end_job().await;
+    }
+
+    #[tokio::test]
+    async fn bundled_custom_sidecar_isolates_model_output_and_registers_module() {
+        if !has_python() {
+            eprintln!("skipping: python3 not installed");
+            return;
+        }
+        let work = TempWorkDir::new("athanscribe-custom-sidecar-stdout").expect("temp dir");
+        let model_dir = work.path().join("model");
+        fs::create_dir_all(&model_dir).expect("model dir");
+        let script = work.path().join("sidecar.py");
+        fs::write(&script, SIDECAR_SCRIPT).expect("script");
+        fs::write(model_dir.join("model.py"), "VALUE = 1\n").expect("model.py");
+        fs::write(
+            model_dir.join("transcribe.py"),
+            r#"from __future__ import annotations
+
+from dataclasses import dataclass
+
+print("import diagnostic", flush=True)
+
+
+@dataclass
+class BurmeseASR:
+    model_dir: str
+    device: str = "cpu"
+
+    def __post_init__(self):
+        print("init diagnostic", flush=True)
+
+    def transcribe(self, audio):
+        print("transcribe diagnostic", flush=True)
+        return "မင်္ဂလာပါ"
+"#,
+        )
+        .expect("transcribe.py");
+        let audio = work.path().join("chunk.wav");
+        fs::write(&audio, b"RIFF").expect("audio");
+        let request_line = format!(
+            "{{\"chunk_index\":0,\"audio\":\"{}\",\"start_ms\":0,\"end_ms\":1000,\"language\":\"my\"}}\n",
+            audio.to_string_lossy().replace('\\', "\\\\")
+        );
+        let mut child = std::process::Command::new("python3")
+            .arg(&script)
+            .args(["--worker", "--backend", "custom_sidecar", "--model"])
+            .arg(&model_dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn python");
+        {
+            use std::io::Write as _;
+            let mut stdin = child.stdin.take().expect("stdin");
+            stdin
+                .write_all(request_line.as_bytes())
+                .expect("write request");
+        }
+        let output = child.wait_with_output().expect("wait sidecar");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "sidecar failed: {stderr}");
+        let lines: Vec<&str> = stdout.lines().collect();
+        assert_eq!(
+            lines.len(),
+            2,
+            "expected ready and response lines, got: {stdout}"
+        );
+        assert_eq!(lines[0], "{\"ready\": true}");
+        let parsed: serde_json::Value = serde_json::from_str(lines[1]).expect("response JSON");
+        assert_eq!(parsed["chunk_index"], 0);
+        assert_eq!(parsed["segments"][0]["text"], "မင်္ဂလာပါ");
+        for diagnostic in [
+            "import diagnostic",
+            "init diagnostic",
+            "transcribe diagnostic",
+        ] {
+            assert!(
+                stderr.contains(diagnostic),
+                "missing {diagnostic} in stderr: {stderr}"
+            );
+            assert!(
+                !stdout.contains(diagnostic),
+                "diagnostic leaked into stdout: {stdout}"
+            );
+        }
     }
 
     #[tokio::test]

@@ -267,6 +267,8 @@ pub enum ModelBackend {
     CustomSidecar,
     /// Qwen3-ASR GGUF model with a multimodal projector, run by llama.cpp.
     Qwen3Asr,
+    /// TinyASR quantized model with its sibling Silero VAD graph, run natively.
+    TinyAsr,
 }
 
 impl ModelBackend {
@@ -278,6 +280,7 @@ impl ModelBackend {
             ModelBackend::Seamless => "seamless",
             ModelBackend::CustomSidecar => "custom_sidecar",
             ModelBackend::Qwen3Asr => "qwen3_asr",
+            ModelBackend::TinyAsr => "tiny_asr",
         }
     }
 }
@@ -298,6 +301,7 @@ impl FromStr for ModelBackend {
             "seamless" | "python_sidecar" | "python-sidecar" => Ok(ModelBackend::Seamless),
             "custom_sidecar" | "custom-sidecar" => Ok(ModelBackend::CustomSidecar),
             "qwen3_asr" | "qwen3-asr" => Ok(ModelBackend::Qwen3Asr),
+            "tiny_asr" | "tinyasr" | "tiny-asr" => Ok(ModelBackend::TinyAsr),
             other => Err(CoreError::InvalidConfig(format!(
                 "unknown model backend `{other}`"
             ))),
@@ -497,6 +501,33 @@ mod tests {
         assert_eq!(json, "\"preprocessing\"");
         let parsed: JobStatus = serde_json::from_str("\"preprocessing\"").expect("deserialize");
         assert_eq!(parsed, JobStatus::Preprocessing);
+    }
+
+    #[test]
+    fn model_backend_round_trips_and_accepts_tinyasr_aliases() {
+        let backends = [
+            ModelBackend::Gguf,
+            ModelBackend::Onnx,
+            ModelBackend::Seamless,
+            ModelBackend::CustomSidecar,
+            ModelBackend::Qwen3Asr,
+            ModelBackend::TinyAsr,
+        ];
+        for backend in backends {
+            assert_eq!(backend.as_str().parse::<ModelBackend>().ok(), Some(backend));
+        }
+        for alias in ["tiny_asr", "tinyasr", "tiny-asr", " TINY_ASR "] {
+            assert_eq!(
+                alias.parse::<ModelBackend>().ok(),
+                Some(ModelBackend::TinyAsr),
+                "alias `{alias}`"
+            );
+        }
+        assert_eq!(ModelBackend::TinyAsr.as_str(), "tiny_asr");
+        assert!(matches!(
+            "unknown".parse::<ModelBackend>(),
+            Err(CoreError::InvalidConfig(_))
+        ));
     }
 
     #[test]
