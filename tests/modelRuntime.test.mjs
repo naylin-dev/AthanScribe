@@ -100,6 +100,12 @@ const tinyAsr = model({
 });
 const seamless = model({ id: "model-8", backend: "seamless", vocab_path: null });
 const custom = model({ id: "model-9", backend: "custom_sidecar", vocab_path: null });
+const customCatalog = model({
+  id: "model-15",
+  backend: "custom_sidecar",
+  source_kind: "catalog",
+  vocab_path: null,
+});
 
 const shapes = [
   localOnnxWithVocab,
@@ -116,6 +122,7 @@ const shapes = [
   hfDownloadGguf,
   qwen3Asr,
   tinyAsr,
+  customCatalog,
 ];
 
 test("routing matches build_transcriber", () => {
@@ -210,6 +217,17 @@ test("engine hint agrees with the runtime for both ONNX shapes", () => {
 
   assert.ok(engineHint("mock", models).includes("Deterministic offline"));
   assert.equal(engineHint("missing-id", models), "");
+});
+
+test("custom sidecar hint distinguishes the catalog loader from a script override", () => {
+  const localHint = engineHint("model-9", shapes);
+  assert.ok(localHint.includes("ATHANSCRIBE_SIDECAR_SCRIPT"), localHint);
+  assert.ok(!localHint.includes("transcribe.py"), localHint);
+
+  const catalogHint = engineHint("model-15", shapes);
+  assert.ok(catalogHint.includes("transcribe.py"), catalogHint);
+  assert.ok(catalogHint.includes("bundled"), catalogHint);
+  assert.ok(!catalogHint.includes("ATHANSCRIBE_SIDECAR_SCRIPT"), catalogHint);
 });
 
 test("engine hint repeats a missing backend tool for the selected model only", () => {

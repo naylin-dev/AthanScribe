@@ -2688,6 +2688,16 @@ textarea {
     grid-template-columns: 36px minmax(0, 1fr) auto;
   }
 
+  .stage-row {
+    grid-template-columns: 16px minmax(0, 1fr);
+    row-gap: 2px;
+  }
+
+  .stage-hint {
+    grid-column: 2;
+    white-space: normal;
+  }
+
   .job-duration,
   .job-date {
     display: none;

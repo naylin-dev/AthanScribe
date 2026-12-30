@@ -459,6 +459,19 @@ export default function ModelsView({
   };
 
   const dialogModel = dialogAction?.model ?? null;
+  const modelsErrorCard = error ? (
+    <div className="empty-card" role="alert">
+      <span className="empty-icon">
+        <Icon name="alertTriangle" size={22} />
+      </span>
+      <h3>Could not load models</h3>
+      <p>{error}</p>
+      <button type="button" className="btn btn-secondary" onClick={onRefresh} disabled={loading}>
+        <Icon name="refresh" size={15} className={loading ? "spin" : undefined} />
+        {loading ? "Retrying…" : "Retry"}
+      </button>
+    </div>
+  ) : null;
 
   return (
     <>
@@ -529,18 +542,8 @@ export default function ModelsView({
 
       <h2 className="section-title">Model catalog &amp; installed weights</h2>
 
-      {error ? (
-        <div className="empty-card" role="alert">
-          <span className="empty-icon">
-            <Icon name="alertTriangle" size={22} />
-          </span>
-          <h3>Could not load models</h3>
-          <p>{error}</p>
-          <button type="button" className="btn btn-secondary" onClick={onRefresh} disabled={loading}>
-            <Icon name="refresh" size={15} className={loading ? "spin" : undefined} />
-            {loading ? "Retrying…" : "Retry"}
-          </button>
-        </div>
+      {modelsErrorCard && models.length === 0 ? (
+        modelsErrorCard
       ) : loading && models.length === 0 ? (
         <div className="empty-card" role="status">
           <span className="empty-icon">
@@ -558,8 +561,10 @@ export default function ModelsView({
           <p>The curated catalog appears here at startup. Use Refresh or add a custom model.</p>
         </div>
       ) : (
-        <ul className="model-grid">
-          {models.map((model) => {
+        <>
+          {modelsErrorCard}
+          <ul className="model-grid">
+            {models.map((model) => {
             const isCustom = model.source_kind !== "catalog";
             const toolHint = backendToolHint(model, backendTools);
             const isHfDownload = model.source_kind === "hf_download";
@@ -786,6 +791,7 @@ export default function ModelsView({
             );
           })}
         </ul>
+        </>
       )}
 
       <section className="custom-model-card">

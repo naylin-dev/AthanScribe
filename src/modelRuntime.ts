@@ -133,7 +133,10 @@ function runtimeHint(model: ModelMetadata): string {
     return "Runs through the Python sidecar (python3 + whisper.cpp `whisper-cli`).";
   }
   if (model.backend === "custom_sidecar") {
-    return "Runs the model folder's own transcribe.py through the Python sidecar (python3 + PyTorch packages).";
+    if (model.source_kind === "catalog") {
+      return "Runs the model folder's own transcribe.py through the bundled Python sidecar (python3 + PyTorch packages).";
+    }
+    return "Runs through the Python sidecar with a custom script; set ATHANSCRIBE_SIDECAR_SCRIPT to a script implementing the JSON protocol.";
   }
   return "Runs through the Python sidecar (python3 + backend packages).";
 }
