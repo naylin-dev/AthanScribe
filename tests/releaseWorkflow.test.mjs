@@ -66,13 +66,19 @@ test("release workflow verifies the release target commit before uploading artif
   assert.ok(job, "a check-release-target preflight job must exist");
   assert.match(job, /needs:\s*check-signing-secrets/);
   assert.match(job, /runs-on:\s*ubuntu-24\.04/);
-  assert.match(job, /permissions:\s*\n\s*contents:\s*read/);
+  assert.match(job, /permissions:\s*\n\s*contents:\s*write/);
   assert.match(job, /GH_TOKEN:\s*\$\{\{\s*secrets\.GITHUB_TOKEN\s*\}\}/);
   assert.match(
     job,
     /RELEASE_TAG:\s*\$\{\{\s*github\.event_name == 'workflow_dispatch' && inputs\.tag \|\| github\.ref_name\s*\}\}/,
   );
-  assert.match(job, /gh api "repos\/\$\{GITHUB_REPOSITORY\}\/releases\/tags\/\$\{RELEASE_TAG\}"/);
+  assert.match(
+    job,
+    /gh api "repos\/\$\{GITHUB_REPOSITORY\}\/releases\?per_page=100" --paginate/,
+  );
+  assert.match(job, /map\(select\(\.tag_name == env\.RELEASE_TAG\)\)/);
+  assert.ok(!job.includes("HTTP 404"), "absent releases must be found via the list, not a 404");
+  assert.ok(!job.includes("/releases/tags/"), "draft lookup must not use the tag endpoint");
   assert.match(job, /gh api "repos\/\$\{GITHUB_REPOSITORY\}\/git\/ref\/tags\/\$\{RELEASE_TAG\}"/);
   assert.match(job, /RUNNER_TEMP\/release-draft\.json/);
   assert.match(job, /\.draft/);

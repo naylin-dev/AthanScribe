@@ -50,7 +50,7 @@ jobs:
     needs: check-signing-secrets
     runs-on: ubuntu-24.04
     permissions:
-      contents: read
+      contents: write
     steps:
       # Reusing an existing draft for the same tag from a different commit
       # would upload binaries built from this commit while publishing the tag
@@ -76,14 +76,15 @@ jobs:
               exit 1
             fi
           fi
-          if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}" >"$draft_json" 2>"$RUNNER_TEMP/release-tag-error.txt"; then
-            :
-          elif grep -q "HTTP 404" "$RUNNER_TEMP/release-tag-error.txt"; then
-            rm -f "$draft_json"
-          else
-            cat "$RUNNER_TEMP/release-tag-error.txt" >&2
-            echo "::error::Could not look up an existing release for ${RELEASE_TAG}."
+          if ! gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --paginate >"$RUNNER_TEMP/releases.json" 2>"$RUNNER_TEMP/release-list-error.txt"; then
+            cat "$RUNNER_TEMP/release-list-error.txt" >&2
+            echo "::error::Could not list releases for ${GITHUB_REPOSITORY}."
             exit 1
+          fi
+          export RELEASE_TAG
+          jq -s 'add | map(select(.tag_name == env.RELEASE_TAG)) | .[0] // empty' "$RUNNER_TEMP/releases.json" >"$draft_json"
+          if [ ! -s "$draft_json" ]; then
+            rm -f "$draft_json"
           fi
           if [ -f "$draft_json" ]; then
             draft=$(jq -r '.draft' "$draft_json")
