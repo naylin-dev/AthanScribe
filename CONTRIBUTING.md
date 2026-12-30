@@ -8,6 +8,11 @@ the codebase and model catalog healthy.
 
 - **Rust** 1.94 or newer (edition 2024 plus the `ort` ONNX Runtime wrapper and updater plugin's MSRV) and Cargo
 - **Node.js 20+** (22 recommended) and npm
+- **Bash and jq** on `PATH` — required by the extracted release-workflow
+  preflight shell tests in `tests/releaseWorkflow.test.mjs` that run during
+  `npm test`. Bash ships with macOS and Linux (use Git Bash on Windows); install
+  jq with `brew install jq`, your Linux package manager, or from
+  jqlang.github.io/jq
 - **ffmpeg / ffprobe** on `PATH` — used by `athanscribe-core` for audio probing
   and transcoding to 16 kHz mono PCM WAV (`brew install ffmpeg`, your Linux
   package manager, or ffmpeg.org)

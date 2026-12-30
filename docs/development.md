@@ -21,6 +21,11 @@ changes healthy and the model catalog trustworthy, see
 - Rust 1.94+ (edition 2024; the native ONNX Runtime wrapper requires 1.92 and
   the updater plugin requires 1.94) and Cargo
 - Node 20+ (22 recommended) and npm
+- Bash and `jq` on `PATH` — required by the extracted release-workflow preflight
+  shell tests in `tests/releaseWorkflow.test.mjs` that run during `npm test`.
+  Bash ships with macOS and Linux (use Git Bash on Windows); install jq with
+  `brew install jq`, your Linux package manager, or from
+  jqlang.github.io/jq
 - Tauri v2 OS dependencies:
   - macOS: Xcode Command Line Tools
   - Linux: `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`,
