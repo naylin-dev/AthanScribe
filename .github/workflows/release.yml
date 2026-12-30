@@ -7,6 +7,10 @@ on:
         description: "Release tag to create/update (for example v0.1.1)"
         required: true
         default: "v0.1.1"
+      notes:
+        description: "Plain-text release notes for the draft release and in-app updates"
+        required: false
+        default: "Desktop bundles built by the Release workflow. ffmpeg/ffprobe are not bundled; see README for runtime requirements and signing notes."
   push:
     tags:
       - "v*"
@@ -14,9 +18,105 @@ on:
 permissions:
   contents: write
 
+env:
+  RELEASE_NOTES: ${{ github.event_name == 'workflow_dispatch' && inputs.notes || 'Desktop bundles built by the Release workflow. ffmpeg/ffprobe are not bundled; see README for runtime requirements and signing notes.' }}
+
 jobs:
+  check-signing-secrets:
+    name: Check updater signing secrets
+    runs-on: ubuntu-24.04
+    steps:
+      # Updater artifacts are signed with a passphrase-protected keypair. Fail
+      # before building anything when the secrets are missing so a release is
+      # never published without a working in-app update path.
+      - name: Verify updater signing secrets are configured
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          missing=0
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::Missing repository secret TAURI_SIGNING_PRIVATE_KEY. Add the updater private key in Settings -> Secrets and variables -> Actions. See docs/development.md (Releasing updates)."
+            missing=1
+          fi
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ]; then
+            echo "::error::Missing repository secret TAURI_SIGNING_PRIVATE_KEY_PASSWORD. Add the passphrase for the updater private key. See docs/development.md (Releasing updates)."
+            missing=1
+          fi
+          exit "$missing"
+
+  check-release-target:
+    name: Check existing draft targets the checked-out commit
+    needs: check-signing-secrets
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      # Reusing an existing draft for the same tag from a different commit
+      # would upload binaries built from this commit while publishing the tag
+      # at the draft's original commit.
+      - name: Verify release target commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          draft_json="$RUNNER_TEMP/release-draft.json"
+          rm -f "$draft_json"
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            tag_ref=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}")
+            tag_type=$(printf '%s' "$tag_ref" | jq -r '.object.type')
+            tag_sha=$(printf '%s' "$tag_ref" | jq -r '.object.sha')
+            while [ "$tag_type" = "tag" ]; do
+              annotated=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${tag_sha}")
+              tag_type=$(printf '%s' "$annotated" | jq -r '.object.type')
+              tag_sha=$(printf '%s' "$annotated" | jq -r '.object.sha')
+            done
+            if [ "$tag_sha" != "$GITHUB_SHA" ]; then
+              echo "::error::Tag ${RELEASE_TAG} resolves to ${tag_sha}, not the pushed commit ${GITHUB_SHA}."
+              exit 1
+            fi
+          fi
+          if ! gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --paginate >"$RUNNER_TEMP/releases.json" 2>"$RUNNER_TEMP/release-list-error.txt"; then
+            cat "$RUNNER_TEMP/release-list-error.txt" >&2
+            echo "::error::Could not list releases for ${GITHUB_REPOSITORY}."
+            exit 1
+          fi
+          export RELEASE_TAG
+          jq -s 'add | map(select(.tag_name == env.RELEASE_TAG)) | .[0] // empty' "$RUNNER_TEMP/releases.json" >"$draft_json"
+          if [ ! -s "$draft_json" ]; then
+            rm -f "$draft_json"
+          fi
+          if [ -f "$draft_json" ]; then
+            draft=$(jq -r '.draft' "$draft_json")
+            if [ "$draft" != "true" ]; then
+              echo "::error::Release ${RELEASE_TAG} is already published (draft=${draft}); this workflow only updates draft releases. Delete the release or use a new tag."
+              exit 1
+            fi
+            target=$(jq -r '.target_commitish // ""' "$draft_json")
+            if [ -z "$target" ]; then
+              echo "::error::Existing draft for ${RELEASE_TAG} has no target_commitish."
+              exit 1
+            fi
+            target_sha=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${target}" --jq .sha) || {
+              echo "::error::Could not resolve draft target_commitish '${target}' for ${RELEASE_TAG}."
+              exit 1
+            }
+            if [ "$target_sha" != "$GITHUB_SHA" ]; then
+              echo "::error::Existing draft for ${RELEASE_TAG} targets ${target} (${target_sha}), but this run is from ${GITHUB_SHA}. The draft must target the checked-out commit before its artifacts are replaced; delete the draft or run from its commit."
+              exit 1
+            fi
+            draft_body=$(jq -r '.body // ""' "$draft_json")
+            draft_trimmed=$(printf '%s' "$draft_body" | jq -Rs 'gsub("^\\s+|\\s+$"; "")')
+            notes_trimmed=$(printf '%s' "$RELEASE_NOTES" | jq -Rs 'gsub("^\\s+|\\s+$"; "")')
+            if [ "$draft_trimmed" != "$notes_trimmed" ]; then
+              echo "::error::Existing draft for ${RELEASE_TAG} has different release notes than this run's notes. Pass the draft's exact text as the notes input, or edit the draft body to match before rerunning."
+              exit 1
+            fi
+          fi
+
   build-and-release:
     name: Build ${{ matrix.name }}
+    needs: [check-signing-secrets, check-release-target]
     strategy:
       fail-fast: false
       matrix:
@@ -64,6 +164,8 @@ jobs:
         with:
           targets: ${{ matrix.rust-targets }}
 
+      - uses: ./.github/actions/verify-rust-version
+
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.name }}
@@ -71,21 +173,30 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      # Bundles are unsigned by default.
+      # Updater artifacts are signed with the updater keypair
+      # (TAURI_SIGNING_PRIVATE_KEY / TAURI_SIGNING_PRIVATE_KEY_PASSWORD) and
+      # published as a draft with a latest.json index; publishing the draft
+      # makes the update endpoint live.
+      # OS code signing is optional and separate:
       # macOS signing/notarization secrets (optional): APPLE_CERTIFICATE,
       # APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY, APPLE_ID,
       # APPLE_PASSWORD, APPLE_TEAM_ID.
-      # Windows code signing (optional): WINDOWS_CERTIFICATE* /
-      # TAURI_SIGNING_PRIVATE_KEY* depending on the chosen signing setup.
+      # Windows code signing (optional): WINDOWS_CERTIFICATE*.
       # Note: ffmpeg/ffprobe are NOT bundled; end users must install them.
       - name: Build and attach bundles to a draft GitHub Release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
           releaseName: AthanScribe ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-          releaseBody: "Desktop bundles built by the Release workflow. ffmpeg/ffprobe are not bundled; see README for runtime requirements and signing notes."
+          releaseBody: ${{ env.RELEASE_NOTES }}
           releaseDraft: true
           prerelease: false
+          includeUpdaterJson: true
+          # Passive installs on Windows use the NSIS setup.exe; the MSI stays
+          # available for manual installs.
+          updaterJsonPreferNsis: true
           args: ${{ matrix.args }}

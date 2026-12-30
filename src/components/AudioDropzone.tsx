@@ -12,6 +12,7 @@ interface Props {
   backendTools: BackendTools | null;
   starting: boolean;
   locked: boolean;
+  installLocked: boolean;
   onPick: () => void;
   onClear: () => void;
   onModelChoice: (value: string) => void;
@@ -48,6 +49,7 @@ export default function AudioDropzone({
   backendTools,
   starting,
   locked,
+  installLocked,
   onPick,
   onClear,
   onModelChoice,
@@ -55,6 +57,7 @@ export default function AudioDropzone({
 }: Props) {
   const installedModels = models.filter((model) => model.installed);
   const selectableModels = selectableEngineModels(models);
+  const workLocked = locked || installLocked;
 
   return (
     <>
@@ -63,12 +66,24 @@ export default function AudioDropzone({
           <h2>Audio source</h2>
           {locked ? (
             <span className="muted small">Locked while running</span>
+          ) : installLocked ? (
+            <span className="muted small">Locked while installing update</span>
           ) : filePath ? (
             <div className="section-head-actions">
-              <button type="button" className="link-btn" onClick={onPick} disabled={starting}>
+              <button
+                type="button"
+                className="link-btn"
+                onClick={onPick}
+                disabled={starting || installLocked}
+              >
                 Change
               </button>
-              <button type="button" className="link-btn muted" onClick={onClear} disabled={starting}>
+              <button
+                type="button"
+                className="link-btn muted"
+                onClick={onClear}
+                disabled={starting || installLocked}
+              >
                 Clear
               </button>
             </div>
@@ -114,7 +129,12 @@ export default function AudioDropzone({
             </div>
           </div>
         ) : (
-          <button type="button" className="audio-empty" onClick={onPick} disabled={locked || starting}>
+          <button
+            type="button"
+            className="audio-empty"
+            onClick={onPick}
+            disabled={workLocked || starting}
+          >
             <span className="audio-empty-icon">
               <Icon name="upload" size={18} />
             </span>
@@ -139,7 +159,7 @@ export default function AudioDropzone({
               id="engine-model-select"
               value={modelChoice}
               onChange={(event) => onModelChoice(event.target.value)}
-              disabled={locked || starting}
+              disabled={workLocked || starting}
             >
               <option value="mock">MockTranscriber (offline test output)</option>
               {selectableModels.map((model) => (
@@ -165,16 +185,18 @@ export default function AudioDropzone({
 
         <button
           type="button"
-          className={`btn btn-block ${locked ? "btn-in-progress" : "btn-primary"}`}
+          className={`btn btn-block ${workLocked ? "btn-in-progress" : "btn-primary"}`}
           onClick={onStart}
-          disabled={!filePath || locked || starting || probing}
+          disabled={!filePath || workLocked || starting || probing}
         >
-          <Icon name={locked ? "hourglass" : "play"} size={14} />
+          <Icon name={workLocked ? "hourglass" : "play"} size={14} />
           {locked
             ? "Transcription in progress…"
-            : starting
-              ? "Starting…"
-              : "Start transcription"}
+            : installLocked
+              ? "Installing update…"
+              : starting
+                ? "Starting…"
+                : "Start transcription"}
         </button>
       </section>
     </>

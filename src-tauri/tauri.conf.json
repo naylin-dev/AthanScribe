@@ -26,6 +26,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "createUpdaterArtifacts": true,
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -33,5 +34,16 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQ4OTI4QTY1OTFDODY1QjgKUldTNFpjaVJaWXFTU01LbDdOQ1l6eW5iekR0R0lSbm5TSWt4MWxmZjhqSU9raUp3Ulg3ck9VeEYK",
+      "endpoints": [
+        "https://github.com/naylin-dev/AthanScribe/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

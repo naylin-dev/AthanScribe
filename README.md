@@ -5,7 +5,7 @@
 [![CI](https://github.com/naylin-dev/AthanScribe/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/naylin-dev/AthanScribe/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/badge/release-v0.1.1-blue?style=flat-square)](https://github.com/naylin-dev/AthanScribe/releases/tag/v0.1.1)
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue?style=flat-square)](LICENSE)
-[![Rust 1.92+](https://img.shields.io/badge/rust-1.92%2B-orange?style=flat-square)](docs/development.md)
+[![Rust 1.94+](https://img.shields.io/badge/rust-1.94%2B-orange?style=flat-square)](docs/development.md)
 [![Node 20+](https://img.shields.io/badge/node-20%2B-5FA04E?style=flat-square)](docs/development.md)
 [![Tauri 2](https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square)](docs/development.md)
 ![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey?style=flat-square)
@@ -32,9 +32,15 @@ and exports Myanmar transcripts without an account.
   is available as a display and export toggle, and segments can be edited with
   speaker labels.
 - **Export** to SRT, TXT, JSON and DOCX.
+- **In-app updates** — signed updates download, install and restart from inside
+  the app after an automatic check at launch or a manual **Check now** from the
+  header version pill; a release-page link opens GitHub in your browser as a
+  manual fallback.
 - **On-device data** — recordings are processed locally with `ffmpeg`/`ffprobe`
-  and transcripts and job history live in a local SQLite database. The app
-  only reaches the network for model catalog and Hugging Face downloads.
+  and transcripts and job history live in a local SQLite database; audio is
+  never uploaded and there is no telemetry. Network access is limited to model
+  catalog and Hugging Face downloads, update checks against the GitHub Releases
+  manifest, and the external release-page link.
 - **Two themes** — dark **Inkwell Studio** and light **Warm Ivory**, switchable
   from the header.
 
@@ -58,14 +64,19 @@ macOS `.dmg` (Apple Silicon), Windows `.msi`/`.exe`, and Linux
 
 ### Build from source
 
-Requires Rust 1.92+, Node 20+ (22 recommended), Tauri v2 OS dependencies, and
+Requires Rust 1.94+, Node 20+ (22 recommended), Tauri v2 OS dependencies, and
 `ffmpeg`/`ffprobe` on `PATH`.
 
 ```sh
 npm ci
-npm run tauri dev      # launch the desktop app
-npm run tauri build    # produce a bundle for the current platform
+npm run tauri dev                  # launch the desktop app
+npm run tauri build -- --no-sign   # local bundle; skips updater signing
 ```
+
+Release bundles sign updater artifacts with `TAURI_SIGNING_PRIVATE_KEY` and
+`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; for a signed local build set those secrets
+(see [Releasing updates](docs/development.md#releasing-updates)), otherwise use
+`--no-sign` as shown above.
 
 See [Development](docs/development.md) for requirements per OS and all
 verification commands.

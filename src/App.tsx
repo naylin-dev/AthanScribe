@@ -10,6 +10,9 @@ import JobsHistory from "./components/JobsHistory";
 import ModelsView from "./components/ModelsView";
 import Toast, { type ToastData } from "./components/Toast";
 import TranscriptEditor from "./components/TranscriptEditor";
+import UpdatePanel from "./components/UpdatePanel";
+import { canInstallUpdate, canStartInstall, updateBadge } from "./appUpdates";
+import { useAppUpdates } from "./useAppUpdates";
 import { resolveStartOutcome } from "./jobStart";
 import { updateStatesById } from "./modelUpdates";
 import {
@@ -174,6 +177,7 @@ export default function App() {
   const [modelChoice, setModelChoice] = useState("mock");
   const [starting, setStarting] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [updatesOpen, setUpdatesOpen] = useState(false);
 
   const notify = useCallback(
     (kind: ToastData["kind"], message: string, title?: string) => {
@@ -181,6 +185,14 @@ export default function App() {
     },
     [],
   );
+
+  const appUpdates = useAppUpdates(info?.version ?? null, notify);
+  const updatePillBadge = updateBadge(appUpdates.state);
+  const installInProgress = appUpdates.state.phase === "installing";
+
+  useEffect(() => {
+    void appUpdates.runLaunchCheck();
+  }, [appUpdates.runLaunchCheck]);
 
   useEffect(() => {
     selectedJobIdRef.current = selectedJobId;
@@ -400,7 +412,7 @@ export default function App() {
   };
 
   const handleStartJob = async () => {
-    if (!audioPath) return;
+    if (!audioPath || installInProgress) return;
     setStarting(true);
     try {
       const modelId = modelChoice === "mock" ? null : modelChoice;
@@ -554,6 +566,7 @@ export default function App() {
   };
 
   const handleDownloadModel = async (modelId: string) => {
+    if (installInProgress) return;
     setDownloading((prev) => ({ ...prev, [modelId]: true }));
     setDownloadProgress((prev) => {
       const next = { ...prev };
@@ -590,6 +603,10 @@ export default function App() {
   const installedModels = models.filter((model) => model.installed).length;
   const activeModelIds = Object.values(activeModelJobs);
   const running = Boolean(activeJobId);
+  const modelDownloadActive = Object.values(downloading).some(Boolean) || updatingModelId !== null;
+  const activeWork = { transcriptionRunning: running || starting, modelDownloadActive };
+  const installCheck = canInstallUpdate(appUpdates.state, activeWork);
+  const installBlockedReason = canStartInstall(appUpdates.state) ? installCheck.reason : null;
 
   return (
     <div className="app-shell">
@@ -598,7 +615,24 @@ export default function App() {
           <img className="brand-logo" src={logo} alt="AthanScribe logo" />
           <div className="brand-text">
             <span className="brand-name">AthanScribe</span>
-            {info && <span className="version-pill mono">v{info.version}</span>}
+            {info && (
+              <button
+                type="button"
+                className="version-pill mono"
+                onClick={() => setUpdatesOpen(true)}
+                aria-label={
+                  updatePillBadge.visible
+                    ? `Version ${info.version} — update available, open software updates`
+                    : `Version ${info.version} — open software updates`
+                }
+                title={updatePillBadge.label || "Check for updates"}
+              >
+                v{info.version}
+                {updatePillBadge.visible && (
+                  <span className="version-pill-dot" aria-hidden="true" />
+                )}
+              </button>
+            )}
           </div>
         </div>
 
@@ -682,6 +716,7 @@ export default function App() {
                 backendTools={backendTools}
                 starting={starting}
                 locked={running}
+                installLocked={installInProgress}
                 onPick={() => void handlePickAudio()}
                 onClear={() => {
                   setAudioPath(null);
@@ -740,6 +775,7 @@ export default function App() {
               activeModelIds={activeModelIds}
               backendTools={backendTools}
               updatingModelId={updatingModelId}
+              installInProgress={installInProgress}
               onUpdatingChange={setUpdatingModelId}
               onDownload={(modelId) => void handleDownloadModel(modelId)}
               onCancel={(modelId) => void handleCancelDownload(modelId)}
@@ -763,6 +799,19 @@ export default function App() {
           onClose={() => setExportOpen(false)}
           onExported={(path) => notify("success", path, "Export saved")}
           notify={notify}
+        />
+      )}
+
+      {updatesOpen && (
+        <UpdatePanel
+          state={appUpdates.state}
+          installBlockedReason={installBlockedReason}
+          onClose={() => setUpdatesOpen(false)}
+          onCheck={() => void appUpdates.checkForUpdates()}
+          onDownload={() => void appUpdates.downloadUpdate()}
+          onInstall={() => void appUpdates.installUpdate(activeWork)}
+          onRetry={() => void appUpdates.retry(activeWork)}
+          onOpenReleasePage={() => void appUpdates.openReleasePage()}
         />
       )}
 

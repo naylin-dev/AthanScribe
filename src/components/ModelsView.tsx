@@ -36,6 +36,7 @@ interface Props {
   activeModelIds: string[];
   backendTools: BackendTools | null;
   updatingModelId: string | null;
+  installInProgress: boolean;
   onUpdatingChange: (modelId: string | null) => void;
   onDownload: (modelId: string) => void;
   onCancel: (modelId: string) => void;
@@ -90,6 +91,7 @@ export default function ModelsView({
   activeModelIds,
   backendTools,
   updatingModelId,
+  installInProgress,
   onUpdatingChange,
   onDownload,
   onCancel,
@@ -226,7 +228,7 @@ export default function ModelsView({
   const repickBlocked = Boolean(
     repickModelId && updatingModelId && updatingModelId !== repickModelId,
   );
-  const canSubmit = !submitting && !repickBlocked && (
+  const canSubmit = !submitting && !repickBlocked && !installInProgress && (
     isHfSource
       ? !checkingRepo && Boolean(inspection) && Boolean(hfBuild?.ok)
       : name.trim().length > 0 &&
@@ -311,7 +313,7 @@ export default function ModelsView({
     : null;
 
   const handleUpdate = async (model: ModelMetadata) => {
-    if (updatingModelId) return;
+    if (updatingModelId || installInProgress) return;
     onUpdatingChange(model.id);
     try {
       const outcome = await api.updateHfDownloadModel(model.id);
@@ -535,13 +537,15 @@ export default function ModelsView({
             const isHfDownload = model.source_kind === "hf_download";
             const isDownloading = Boolean(downloading[model.id]);
             const isUpdating = updatingModelId === model.id;
-            const busyReason = isDownloading
-              ? "A download is in progress"
-              : isUpdating
-                ? "An update is in progress"
-                : activeModelIds.includes(model.id)
-                  ? "A transcription job is using this model"
-                  : null;
+            const busyReason = installInProgress
+              ? "An update installation is in progress"
+              : isDownloading
+                ? "A download is in progress"
+                : isUpdating
+                  ? "An update is in progress"
+                  : activeModelIds.includes(model.id)
+                    ? "A transcription job is using this model"
+                    : null;
             const updateState = updates[model.id] ?? null;
             const badge = updateBadge(updateState);
             const updateDecision = canRunUpdate(updateState, busyReason, isUpdating);

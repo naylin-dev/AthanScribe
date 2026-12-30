@@ -3,5 +3,22 @@
   "identifier": "default",
   "description": "Default permissions for the main window",
   "windows": ["main"],
-  "permissions": ["core:default", "dialog:allow-open", "dialog:allow-save"]
+  "permissions": [
+    "core:default",
+    "dialog:allow-open",
+    "dialog:allow-save",
+    "updater:default",
+    "process:allow-restart",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        {
+          "url": "https://github.com/naylin-dev/AthanScribe/releases"
+        },
+        {
+          "url": "https://github.com/naylin-dev/AthanScribe/releases/**"
+        }
+      ]
+    }
+  ]
 }
