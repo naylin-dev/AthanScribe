@@ -1,29 +1,35 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 
 import { api, basename, errorMessage, formatBytes } from "./api";
-import logo from "./assets/logo.png";
-import AudioDropzone from "./components/AudioDropzone";
+import AboutView from "./components/AboutView";
 import ExportModal from "./components/ExportModal";
-import Icon from "./components/Icon";
-import JobProgressBar from "./components/JobProgressBar";
+import FailedRun from "./components/FailedRun";
 import JobsHistory from "./components/JobsHistory";
 import ModelsView from "./components/ModelsView";
+import Sidebar, { type SidebarStatus } from "./components/Sidebar";
 import Toast, { type ToastData } from "./components/Toast";
+import TranscribeRunning from "./components/TranscribeRunning";
+import TranscribeSetup, {
+  type InstalledEngineOption,
+  type UnavailableEngineOption,
+} from "./components/TranscribeSetup";
 import TranscriptEditor from "./components/TranscriptEditor";
-import UpdatePanel from "./components/UpdatePanel";
-import { canInstallUpdate, canStartInstall, updateBadge } from "./appUpdates";
+import UpdatesView from "./components/UpdatesView";
+import { canInstallUpdate, canStartInstall, formatVersion, updateBadge } from "./appUpdates";
 import { useAppUpdates } from "./useAppUpdates";
+import { missingBackendTool } from "./backendTools";
 import { resolveStartOutcome } from "./jobStart";
+import { engineHint, modelRuntimeLabel, selectableEngineModels } from "./modelRuntime";
 import { updateStatesById } from "./modelUpdates";
 import {
-  nextTheme,
-  parseTheme,
-  THEME_STORAGE_KEY,
-  themeToggleLabel,
-  themeToggleText,
-  type Theme,
-} from "./theme";
-import { formatToolNotice } from "./toolPreflight";
+  parseSidebarCollapsed,
+  SIDEBAR_STORAGE_KEY,
+  sidebarCollapsedValue,
+  type Tab,
+} from "./navigation";
+import { nextTheme, parseTheme, THEME_STORAGE_KEY, type Theme } from "./theme";
+import { formatToolNotice, type ToolNotice } from "./toolPreflight";
 import type {
   AppInfo,
   AudioProbe,
@@ -42,96 +48,17 @@ import type {
   TranscriptionJob,
 } from "./types";
 
-type Tab = "workspace" | "jobs" | "models";
-
 const TERMINAL_STAGES: PipelineStage[] = ["completed", "failed", "cancelled"];
+const TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled"]);
+const AUDIO_EXTENSIONS = ["wav", "mp3", "m4a", "flac", "ogg", "aac", "opus", "mp4", "webm"];
 
 function isTerminal(stage: PipelineStage): boolean {
   return TERMINAL_STAGES.includes(stage);
 }
 
-function WorkspacePlaceholder({
-  running,
-  progress,
-  fileName,
-}: {
-  running: boolean;
-  progress: ProgressEvent | null;
-  fileName: string | null;
-}) {
-  return (
-    <>
-      <header className="workspace-head">
-        <div>
-          <h1>Transcript workspace</h1>
-          <p className="workspace-sub">
-            Segments appear automatically once chunk merging and persistence finish.
-          </p>
-        </div>
-        <button type="button" className="btn btn-secondary workspace-export-disabled" disabled>
-          <Icon name="upload" size={15} />
-          Export…
-        </button>
-      </header>
-
-      <div className="workspace-placeholder">
-        <div className="placeholder-hero">
-          <span className="placeholder-icon">
-            <Icon name={running ? "waveform" : "fileAudio"} size={26} />
-          </span>
-          <h2>{running ? "Transcribing audio locally…" : "No transcript open yet"}</h2>
-          <p>
-            {running ? (
-              <>
-                Processing{" "}
-                <strong className="mono">{fileName ? basename(fileName) : "audio file"}</strong>{" "}
-                on-device
-                {progress && progress.total_chunks > 0
-                  ? `, chunk ${Math.min(progress.current_chunk, progress.total_chunks)} of ${progress.total_chunks} (${progress.percent}%)`
-                  : ""}
-                . You can cancel at any time, or browse completed transcripts in Jobs history while
-                this runs.
-              </>
-            ) : (
-              <>
-                Choose an audio file and start transcription from the Audio source panel, or open an
-                existing job from Jobs history to review and edit its transcript here.
-              </>
-            )}
-          </p>
-        </div>
-
-        <div className="placeholder-info-grid">
-          <div className="placeholder-info-card">
-            <span className="placeholder-info-icon">
-              <Icon name="fileAudio" size={17} />
-            </span>
-            <div>
-              <h3>Audio probing state</h3>
-              <p>
-                When a new file is picked, AthanScribe displays <strong>Probing duration…</strong>{" "}
-                before enabling Start transcription. Missing probes or unsupported formats show a
-                clear message instead of failing silently.
-              </p>
-            </div>
-          </div>
-          <div className="placeholder-info-card placeholder-info-ruby">
-            <span className="placeholder-info-icon">
-              <Icon name="alertTriangle" size={17} />
-            </span>
-            <div>
-              <h3>Sidecar error handling</h3>
-              <p>
-                Missing model weights, checksum mismatches, or missing Python sidecars surface
-                inline with clear recovery guidance. ONNX CTC models with a vocab file run natively
-                without Python.
-              </p>
-            </div>
-          </div>
-        </div>
-      </div>
-    </>
-  );
+function isAudioPath(path: string): boolean {
+  const lower = path.toLowerCase();
+  return AUDIO_EXTENSIONS.some((extension) => lower.endsWith(`.${extension}`));
 }
 
 export default function App() {
@@ -146,9 +73,17 @@ export default function App() {
       return false;
     }
   });
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return parseSidebarCollapsed(window.localStorage.getItem(SIDEBAR_STORAGE_KEY));
+    } catch {
+      return false;
+    }
+  });
   const [audioTools, setAudioTools] = useState<ToolPreflight | null>(null);
   const [backendTools, setBackendTools] = useState<BackendTools | null>(null);
-  const [tab, setTab] = useState<Tab>("workspace");
+  const [toolsChecking, setToolsChecking] = useState(false);
+  const [tab, setTab] = useState<Tab>("transcribe");
   const [toast, setToast] = useState<ToastData | null>(null);
 
   const [jobs, setJobs] = useState<TranscriptionJob[]>([]);
@@ -164,6 +99,8 @@ export default function App() {
   const selectedJobIdRef = useRef<string | null>(null);
 
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
+  const activeJobIdRef = useRef<string | null>(null);
+  const [jobStartedAt, setJobStartedAt] = useState<number | null>(null);
   const [jobProgress, setJobProgress] = useState<Record<string, ProgressEvent>>({});
   // Jobs started from this UI that use an installed model, keyed by job id.
   const [activeModelJobs, setActiveModelJobs] = useState<Record<string, string>>({});
@@ -176,10 +113,11 @@ export default function App() {
   const [audioPath, setAudioPath] = useState<string | null>(null);
   const [audioProbe, setAudioProbe] = useState<AudioProbe | null>(null);
   const [probing, setProbing] = useState(false);
+  const [dragActive, setDragActive] = useState(false);
   const [modelChoice, setModelChoice] = useState("mock");
   const [starting, setStarting] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
-  const [updatesOpen, setUpdatesOpen] = useState(false);
+  const [lastUpdateCheckedAt, setLastUpdateCheckedAt] = useState<number | null>(null);
 
   const notify = useCallback(
     (kind: ToastData["kind"], message: string, title?: string) => {
@@ -189,16 +127,28 @@ export default function App() {
   );
 
   const appUpdates = useAppUpdates(info?.version ?? null, notify);
-  const updatePillBadge = updateBadge(appUpdates.state);
   const installInProgress = appUpdates.state.phase === "installing";
 
   useEffect(() => {
     void appUpdates.runLaunchCheck();
   }, [appUpdates.runLaunchCheck]);
 
+  const previousUpdatePhaseRef = useRef(appUpdates.state.phase);
+  useEffect(() => {
+    const phase = appUpdates.state.phase;
+    if (previousUpdatePhaseRef.current === "checking" && phase !== "checking") {
+      setLastUpdateCheckedAt(Date.now());
+    }
+    previousUpdatePhaseRef.current = phase;
+  }, [appUpdates.state.phase]);
+
   useEffect(() => {
     selectedJobIdRef.current = selectedJobId;
   }, [selectedJobId]);
+
+  useEffect(() => {
+    activeJobIdRef.current = activeJobId;
+  }, [activeJobId]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -222,6 +172,18 @@ export default function App() {
     } catch {
       // Storage can be unavailable; the active theme still applies this run.
     }
+  };
+
+  const toggleSidebar = () => {
+    setSidebarCollapsed((current) => {
+      const next = !current;
+      try {
+        window.localStorage.setItem(SIDEBAR_STORAGE_KEY, sidebarCollapsedValue(next));
+      } catch {
+        // Storage can be unavailable; the collapse state still applies this run.
+      }
+      return next;
+    });
   };
 
   useEffect(() => {
@@ -267,13 +229,37 @@ export default function App() {
     }
   }, []);
 
+  const refreshTools = useCallback(async () => {
+    setToolsChecking(true);
+    try {
+      const [audio, backend] = await Promise.allSettled([
+        api.checkAudioTools(),
+        api.checkBackendTools(),
+      ]);
+      if (audio.status === "fulfilled") setAudioTools(audio.value);
+      if (backend.status === "fulfilled") setBackendTools(backend.value);
+    } finally {
+      setToolsChecking(false);
+    }
+  }, []);
+
   const openJob = useCallback(
-    async (jobId: string) => {
+    async (jobId: string, options?: { running?: boolean }) => {
+      if (options?.running) {
+        setTranscript(null);
+        setSelectedJobId(jobId);
+        setTab("transcribe");
+        setExportOpen(false);
+        finishedJobIdsRef.current.delete(jobId);
+        setActiveJobId(jobId);
+        setJobStartedAt((previous) => previous ?? Date.now());
+        return;
+      }
       try {
         const data = await api.getJobTranscript(jobId);
         setTranscript(data);
         setSelectedJobId(jobId);
-        setTab("workspace");
+        setTab("transcribe");
         setExportOpen(false);
       } catch (error) {
         notify("error", errorMessage(error), "Could not load transcript");
@@ -302,24 +288,11 @@ export default function App() {
         notify("error", errorMessage(error), "Backend unavailable");
       }
     })();
-    void (async () => {
-      try {
-        setAudioTools(await api.checkAudioTools());
-      } catch {
-        // Preflight is a non-blocking notice; a failed check stays silent.
-      }
-    })();
-    void (async () => {
-      try {
-        setBackendTools(await api.checkBackendTools());
-      } catch {
-        // Backend tool hints are best-effort; a failed check stays silent.
-      }
-    })();
+    void refreshTools();
     void refreshJobs();
     void refreshModels();
     void refreshModelUpdates();
-  }, [notify, refreshJobs, refreshModels, refreshModelUpdates]);
+  }, [notify, refreshJobs, refreshModels, refreshModelUpdates, refreshTools]);
 
   useEffect(() => {
     let active = true;
@@ -332,9 +305,15 @@ export default function App() {
             if (!active) return;
             setJobProgress((prev) => ({ ...prev, [payload.job_id]: payload.event }));
             const stage = payload.event.stage;
-            if (!isTerminal(stage)) return;
+            if (!isTerminal(stage)) {
+              setJobStartedAt((previous) => previous ?? Date.now());
+              return;
+            }
 
             clearActiveJob(payload.job_id);
+            if (activeJobIdRef.current === payload.job_id) {
+              setJobStartedAt(null);
+            }
             void refreshJobs();
             if (stage === "failed") {
               notify(
@@ -400,10 +379,8 @@ export default function App() {
     };
   }, [notify, openJob, refreshJobs, refreshModels, clearActiveJob]);
 
-  const handlePickAudio = async () => {
-    try {
-      const path = await api.pickAudioFile();
-      if (!path) return;
+  const probePath = useCallback(
+    async (path: string) => {
       setAudioPath(path);
       setAudioProbe(null);
       setProbing(true);
@@ -414,6 +391,48 @@ export default function App() {
       } finally {
         setProbing(false);
       }
+    },
+    [notify],
+  );
+
+  const dropLockedRef = useRef(false);
+  dropLockedRef.current =
+    tab !== "transcribe" || activeJobId !== null || transcript !== null || starting;
+
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    void (async () => {
+      try {
+        const webview = getCurrentWebview();
+        unlisten = await webview.onDragDropEvent((event) => {
+          if (cancelled) return;
+          if (event.payload.type === "enter" || event.payload.type === "over") {
+            if (!dropLockedRef.current) setDragActive(true);
+          } else if (event.payload.type === "drop") {
+            setDragActive(false);
+            if (dropLockedRef.current) return;
+            const path = event.payload.paths.find(isAudioPath);
+            if (path) void probePath(path);
+          } else {
+            setDragActive(false);
+          }
+        });
+      } catch {
+        // Drag and drop needs the Tauri shell; outside it the picker still works.
+      }
+    })();
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [probePath]);
+
+  const handlePickAudio = async () => {
+    try {
+      const path = await api.pickAudioFile();
+      if (!path) return;
+      await probePath(path);
     } catch (error) {
       notify("error", errorMessage(error), "Could not open file picker");
     }
@@ -443,10 +462,11 @@ export default function App() {
       });
       setSelectedJobId(job.id);
       setTranscript(null);
-      setTab("workspace");
+      setTab("transcribe");
       if (outcome.kind === "active") {
         const activeModelId = outcome.modelId;
         setActiveJobId(outcome.jobId);
+        setJobStartedAt(Date.now());
         if (activeModelId) {
           setActiveModelJobs((prev) => ({ ...prev, [outcome.jobId]: activeModelId }));
         }
@@ -483,6 +503,42 @@ export default function App() {
       }
     } catch (error) {
       notify("error", errorMessage(error), "Could not cancel job");
+    }
+  };
+
+  const handleOpenJob = (jobId: string) => {
+    const job = jobs.find((item) => item.id === jobId) ?? null;
+    if (job && !TERMINAL_STATUSES.has(job.status)) {
+      void openJob(jobId, { running: true });
+      return;
+    }
+    void openJob(jobId);
+  };
+
+  const handleOpenLatestJob = () => {
+    const latest = [...jobs]
+      .filter((job) => job.status === "completed")
+      .sort((a, b) => b.created_at - a.created_at)[0];
+    if (latest) void openJob(latest.id);
+  };
+
+  const handleNewJob = () => {
+    setTranscript(null);
+    setSelectedJobId(null);
+    setExportOpen(false);
+    setAudioPath(null);
+    setAudioProbe(null);
+    setTab("transcribe");
+  };
+
+  const handleChooseAnotherModel = () => {
+    const sourcePath = transcript?.job.source_path ?? null;
+    setTranscript(null);
+    setSelectedJobId(null);
+    setExportOpen(false);
+    setTab("transcribe");
+    if (sourcePath && sourcePath !== audioPath) {
+      void probePath(sourcePath);
     }
   };
 
@@ -601,210 +657,306 @@ export default function App() {
     }
   };
 
+  const handleTab = (next: Tab) => {
+    setTab(next);
+    if (next === "jobs") void refreshJobs();
+    if (next === "models") {
+      void refreshModels();
+      void refreshModelUpdates();
+    }
+  };
+
+  const running = Boolean(activeJobId);
   const progressToShow: ProgressEvent | null = activeJobId
     ? (jobProgress[activeJobId] ?? null)
     : selectedJobId
       ? (jobProgress[selectedJobId] ?? null)
       : null;
+  const runningPercent =
+    activeJobId && progressToShow ? Math.round(progressToShow.percent) : null;
 
-  const toolNotice = audioTools ? formatToolNotice(audioTools) : null;
   const installedModels = models.filter((model) => model.installed).length;
   const activeModelIds = Object.values(activeModelJobs);
-  const running = Boolean(activeJobId);
   const modelDownloadActive = Object.values(downloading).some(Boolean) || updatingModelId !== null;
   const activeWork = { transcriptionRunning: running || starting, modelDownloadActive };
   const installCheck = canInstallUpdate(appUpdates.state, activeWork);
   const installBlockedReason = canStartInstall(appUpdates.state) ? installCheck.reason : null;
 
+  const toolNotice: ToolNotice | null = audioTools ? formatToolNotice(audioTools) : null;
+  const badge = updateBadge(appUpdates.state);
+  const availableLabel =
+    appUpdates.state.phase === "available"
+      ? formatVersion(appUpdates.state.availableVersion).replace(/^v/, "")
+      : "";
+  const updateBadgeLabel = badge.visible && availableLabel ? availableLabel : null;
+
+  // Engine choices: installed models that can run now, plus unavailable ones with a reason.
+  const selectableModels = selectableEngineModels(models);
+  const installedOptions: InstalledEngineOption[] = selectableModels
+    .filter((model) => model.installed && !missingBackendTool(model, backendTools))
+    .map((model) => ({
+      model,
+      hint: engineHint(model.id, models, backendTools) || model.description || "",
+    }));
+  const unavailableOptions: UnavailableEngineOption[] = selectableModels
+    .filter((model) => !model.installed || missingBackendTool(model, backendTools))
+    .map((model) => {
+      const missingTool = missingBackendTool(model, backendTools);
+      const reason = !model.installed
+        ? "Not installed. Download it in Models before running."
+        : missingTool === "whisper-cli"
+          ? "Cannot run: whisper-cli not detected. Install it in About & environment."
+          : "Cannot run: llama-server not detected. Install it in About & environment.";
+      return { model, reason };
+    });
+  const selectedModel = models.find((model) => model.id === modelChoice) ?? null;
+  const selectedModelName =
+    modelChoice === "mock"
+      ? "MockTranscriber"
+      : (selectedModel?.name ?? selectedModel?.id ?? "No model selected");
+  const selectedUnavailable = unavailableOptions.find((item) => item.model.id === modelChoice);
+  const startBlockedReason = selectedUnavailable
+    ? selectedUnavailable.reason
+    : modelChoice !== "mock" && !selectedModel
+      ? "Choose a speech model to start."
+      : null;
+
+  // Running job context.
+  const activeJob = activeJobId ? (jobs.find((job) => job.id === activeJobId) ?? null) : null;
+  const runningFileName = activeJob?.source_path ?? audioPath ?? "Audio file";
+  const runningModelId = activeJobId ? (activeModelJobs[activeJobId] ?? null) : null;
+  const runningModel = runningModelId
+    ? (models.find((model) => model.id === runningModelId) ?? null)
+    : null;
+  const runningModelName = runningModel ? runningModel.name : "MockTranscriber";
+  const runningRuntimeText = modelRuntimeLabel(runningModel);
+
+  // Failed run context.
+  const failedTranscript =
+    transcript && transcript.job.status === "failed" && transcript.segments.length === 0
+      ? transcript
+      : null;
+  const failedModelId =
+    failedTranscript?.runs.find((run) => run.id === failedTranscript.run_id)?.model_id ?? null;
+  const failedModelName = failedModelId
+    ? (models.find((model) => model.id === failedModelId)?.name ??
+      (failedModelId === "mock" ? "MockTranscriber" : failedModelId))
+    : null;
+  const failedError =
+    failedTranscript?.job.error ??
+    (selectedJobId ? (jobProgress[selectedJobId]?.message ?? null) : null);
+
+  const editorModelLabel = (() => {
+    if (!transcript) return "MockTranscriber";
+    const modelId = transcript.runs.find((run) => run.id === transcript.run_id)?.model_id ?? null;
+    if (!modelId) return "MockTranscriber";
+    return models.find((model) => model.id === modelId)?.name ?? modelId;
+  })();
+
+  const editorEditedCount = transcript
+    ? transcript.segments.filter((segment) => segment.edited_text !== null).length
+    : 0;
+
+  const missingToolCount =
+    (audioTools?.missing.length ?? 0) +
+    (backendTools
+      ? (backendTools.whisper_cli ? 0 : 1) + (backendTools.llama_server ? 0 : 1)
+      : 0);
+
+  const sidebarStatus: SidebarStatus = (() => {
+    if (running) return { icon: "autorenew", text: "Job running locally", tone: "accent" };
+    if (missingToolCount > 0) {
+      return {
+        icon: "warning",
+        text: `${missingToolCount} external tool${missingToolCount === 1 ? "" : "s"} missing`,
+        tone: "warn",
+      };
+    }
+    if (appUpdates.state.phase === "available" || appUpdates.state.phase === "downloaded") {
+      const version = formatVersion(appUpdates.state.availableVersion);
+      return {
+        icon: "system_update_alt",
+        text: version ? `Update ${version} ready` : "Update ready",
+        tone: "accent",
+      };
+    }
+    if (installedModels === 0) {
+      return { icon: "info", text: "No local model installed", tone: "warn" };
+    }
+    if (tab === "jobs" && jobs.length > 0) {
+      return {
+        icon: "verified_user",
+        text: `Local SQLite · ${jobs.length} job${jobs.length === 1 ? "" : "s"}`,
+        tone: "ok",
+      };
+    }
+    if (appUpdates.state.phase === "up_to_date") {
+      return { icon: "check_circle", text: "Offline · Up to date", tone: "ok" };
+    }
+    return { icon: "verified_user", text: "Local runtime · Offline", tone: "ok" };
+  })();
+
   return (
     <div className="app-shell">
-      <header className="app-header">
-        <div className="brand-block">
-          <img className="brand-logo" src={logo} alt="AthanScribe logo" />
-          <div className="brand-text">
-            <span className="brand-name">AthanScribe</span>
-            {info && (
-              <button
-                type="button"
-                className="version-pill mono"
-                onClick={() => setUpdatesOpen(true)}
-                aria-label={
-                  updatePillBadge.visible
-                    ? `Version ${info.version}: update available, open software updates`
-                    : `Version ${info.version}: open software updates`
-                }
-                title={updatePillBadge.label || "Check for updates"}
-              >
-                v{info.version}
-                {updatePillBadge.visible && (
-                  <span className="version-pill-dot" aria-hidden="true" />
-                )}
-              </button>
-            )}
-          </div>
-        </div>
+      <Sidebar
+        tab={tab}
+        onTab={handleTab}
+        collapsed={sidebarCollapsed}
+        onToggleCollapsed={toggleSidebar}
+        runningPercent={runningPercent}
+        updateBadgeLabel={updateBadgeLabel}
+        status={sidebarStatus}
+      />
 
-        <nav className="nav-pills" role="tablist" aria-label="Primary navigation">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "workspace"}
-            className={`nav-pill ${tab === "workspace" ? "active" : ""}`}
-            onClick={() => setTab("workspace")}
-          >
-            <Icon name="waveform" size={16} />
-            Transcribe
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "jobs"}
-            className={`nav-pill ${tab === "jobs" ? "active" : ""}`}
-            onClick={() => {
-              setTab("jobs");
-              void refreshJobs();
-            }}
-          >
-            <Icon name="history" size={16} />
-            Jobs
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "models"}
-            className={`nav-pill ${tab === "models" ? "active" : ""}`}
-            onClick={() => {
-              setTab("models");
-              void refreshModels();
-              void refreshModelUpdates();
-            }}
-          >
-            <Icon name="cube" size={16} />
-            Models
-          </button>
-        </nav>
-
-        <div className="header-actions">
-          <button
-            type="button"
-            className="theme-toggle"
-            onClick={toggleTheme}
-            aria-label={themeToggleLabel(theme)}
-            title={themeToggleLabel(theme)}
-          >
-            <Icon name={theme === "dark" ? "sun" : "moon"} size={14} />
-            <span>{themeToggleText(theme)}</span>
-          </button>
-          <div className="header-status">
-            <Icon name="lock" size={14} className="header-status-icon" />
-            <span>Offline · Local SQLite</span>
-          </div>
-        </div>
-      </header>
-
-      <main className="app-main">
-        {toolNotice && (
-          <div className="tool-notice" role="status">
-            <Icon name="alertTriangle" size={16} />
-            <div className="tool-notice-body">
-              <strong>{toolNotice.title}</strong>
-              <p>{toolNotice.detail}</p>
-            </div>
-          </div>
-        )}
-        {tab === "workspace" && (
-          <div className="workspace-grid">
-            <aside className="rail">
-              <AudioDropzone
+      <div className="main-col">
+        {tab === "transcribe" && (
+          <>
+            {failedTranscript ? (
+              <FailedRun
+                fileName={failedTranscript.job.source_path}
+                error={failedError}
+                modelName={failedModelName}
+                theme={theme}
+                onToggleTheme={toggleTheme}
+                onChooseModel={handleChooseAnotherModel}
+                onReturnToJobs={() => handleTab("jobs")}
+              />
+            ) : transcript ? (
+              <TranscriptEditor
+                transcript={transcript}
+                modelLabel={editorModelLabel}
+                theme={theme}
+                onToggleTheme={toggleTheme}
+                onSegmentUpdated={handleSegmentUpdated}
+                notify={notify}
+                onOpenExport={() => setExportOpen(true)}
+                onNewJob={handleNewJob}
+              />
+            ) : activeJobId ? (
+              <TranscribeRunning
+                progress={progressToShow}
+                fileName={runningFileName}
+                probe={audioPath && basename(audioPath) === basename(runningFileName) ? audioProbe : null}
+                modelName={runningModelName}
+                modelRuntimeText={runningRuntimeText}
+                startedAt={jobStartedAt}
+                canCancel={true}
+                theme={theme}
+                onToggleTheme={toggleTheme}
+                onCancel={() => void handleCancelJob()}
+              />
+            ) : (
+              <TranscribeSetup
                 filePath={audioPath}
                 probe={audioProbe}
                 probing={probing}
-                models={models}
+                installedOptions={installedOptions}
+                unavailableOptions={unavailableOptions}
                 modelChoice={modelChoice}
-                backendTools={backendTools}
+                selectedModelName={selectedModelName}
                 starting={starting}
-                locked={running}
                 installLocked={installInProgress}
+                hasLatestJob={jobs.some((job) => job.status === "completed")}
+                startBlockedReason={startBlockedReason}
+                toolNotice={toolNotice}
+                dragActive={dragActive}
+                theme={theme}
+                onToggleTheme={toggleTheme}
                 onPick={() => void handlePickAudio()}
                 onClear={() => {
                   setAudioPath(null);
                   setAudioProbe(null);
                 }}
+                onOpenLatestJob={handleOpenLatestJob}
                 onModelChoice={setModelChoice}
                 onStart={() => void handleStartJob()}
+                onManageModels={() => handleTab("models")}
               />
-
-              {progressToShow && (
-                <JobProgressBar
-                  progress={progressToShow}
-                  canCancel={Boolean(activeJobId)}
-                  onCancel={() => void handleCancelJob()}
-                />
-              )}
-            </aside>
-
-            <section className="workspace-main">
-              {transcript ? (
-                <TranscriptEditor
-                  transcript={transcript}
-                  onSegmentUpdated={handleSegmentUpdated}
-                  notify={notify}
-                  onOpenExport={() => setExportOpen(true)}
-                />
-              ) : (
-                <WorkspacePlaceholder
-                  running={running}
-                  progress={progressToShow}
-                  fileName={audioPath}
-                />
-              )}
-            </section>
-          </div>
+            )}
+          </>
         )}
 
         {tab === "jobs" && (
-          <div className="page">
-            <JobsHistory
-              jobs={jobs}
-              loading={jobsLoading}
-              onOpenJob={(jobId) => void openJob(jobId)}
-              onRefresh={() => void refreshJobs()}
-            />
-          </div>
+          <JobsHistory
+            jobs={jobs}
+            loading={jobsLoading}
+            selectedJobId={selectedJobId}
+            progress={jobProgress}
+            theme={theme}
+            onToggleTheme={toggleTheme}
+            onOpenJob={handleOpenJob}
+            onRefresh={() => void refreshJobs()}
+          />
         )}
 
         {tab === "models" && (
-          <div className="page">
-            <ModelsView
-              models={models}
-              loading={modelsLoading}
-              error={modelsError}
-              updates={modelUpdates}
-              progress={downloadProgress}
-              downloading={downloading}
-              activeModelIds={activeModelIds}
-              backendTools={backendTools}
-              updatingModelId={updatingModelId}
-              installInProgress={installInProgress}
-              onUpdatingChange={setUpdatingModelId}
-              onDownload={(modelId) => void handleDownloadModel(modelId)}
-              onCancel={(modelId) => void handleCancelDownload(modelId)}
-              onRefresh={handleRefreshModels}
-              onRegisterCustom={handleRegisterCustomModel}
-              onRegisterHfDownload={handleRegisterHfDownloadModel}
-              onRemoveCustom={handleRemoveCustomModel}
-              onUninstall={handleUninstallModel}
-              notify={notify}
-            />
-          </div>
+          <ModelsView
+            models={models}
+            loading={modelsLoading}
+            error={modelsError}
+            updates={modelUpdates}
+            progress={downloadProgress}
+            downloading={downloading}
+            activeModelIds={activeModelIds}
+            backendTools={backendTools}
+            updatingModelId={updatingModelId}
+            installInProgress={installInProgress}
+            theme={theme}
+            onToggleTheme={toggleTheme}
+            onUpdatingChange={setUpdatingModelId}
+            onDownload={(modelId) => void handleDownloadModel(modelId)}
+            onCancel={(modelId) => void handleCancelDownload(modelId)}
+            onRefresh={handleRefreshModels}
+            onRegisterCustom={handleRegisterCustomModel}
+            onRegisterHfDownload={handleRegisterHfDownloadModel}
+            onRemoveCustom={handleRemoveCustomModel}
+            onUninstall={handleUninstallModel}
+            notify={notify}
+          />
         )}
-      </main>
+
+        {tab === "updates" && (
+          <UpdatesView
+            state={appUpdates.state}
+            installBlockedReason={installBlockedReason}
+            lastCheckedAt={lastUpdateCheckedAt}
+            theme={theme}
+            onToggleTheme={toggleTheme}
+            onCheck={() => void appUpdates.checkForUpdates()}
+            onDownload={() => void appUpdates.downloadUpdate()}
+            onInstall={() => void appUpdates.installUpdate(activeWork)}
+            onRetry={() => void appUpdates.retry(activeWork)}
+            onOpenReleasePage={() => void appUpdates.openReleasePage()}
+          />
+        )}
+
+        {tab === "about" && (
+          <AboutView
+            info={info}
+            audioTools={audioTools}
+            backendTools={backendTools}
+            toolsChecking={toolsChecking}
+            updateState={appUpdates.state}
+            installBlockedReason={installBlockedReason}
+            theme={theme}
+            onToggleTheme={toggleTheme}
+            onRecheckTools={() => void refreshTools()}
+            onCheckUpdates={() => void appUpdates.checkForUpdates()}
+            onDownloadUpdate={() => void appUpdates.downloadUpdate()}
+            onInstallUpdate={() => void appUpdates.installUpdate(activeWork)}
+            onRetryUpdate={() => void appUpdates.retry(activeWork)}
+            onOpenUpdates={() => handleTab("updates")}
+          />
+        )}
+
+      </div>
 
       {exportOpen && transcript && transcript.run_id && (
         <ExportModal
           jobId={transcript.job.id}
           runId={transcript.run_id}
           segmentCount={transcript.segments.length}
+          editedCount={editorEditedCount}
           fileName={basename(transcript.job.source_path)}
           onClose={() => setExportOpen(false)}
           onExported={(path) => notify("success", path, "Export saved")}
@@ -812,28 +964,7 @@ export default function App() {
         />
       )}
 
-      {updatesOpen && (
-        <UpdatePanel
-          state={appUpdates.state}
-          installBlockedReason={installBlockedReason}
-          onClose={() => setUpdatesOpen(false)}
-          onCheck={() => void appUpdates.checkForUpdates()}
-          onDownload={() => void appUpdates.downloadUpdate()}
-          onInstall={() => void appUpdates.installUpdate(activeWork)}
-          onRetry={() => void appUpdates.retry(activeWork)}
-          onOpenReleasePage={() => void appUpdates.openReleasePage()}
-        />
-      )}
-
       <Toast toast={toast} onDismiss={() => setToast(null)} />
-
-      <footer className="app-footer">
-        <span className="footer-burmese">မင်္ဂလာပါ · AthanScribe</span>
-        <span className="footer-meta">
-          {installedModels} model{installedModels === 1 ? "" : "s"} installed · Local data stored on
-          this device
-        </span>
-      </footer>
     </div>
   );
 }

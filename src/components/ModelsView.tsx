@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { api, errorMessage, formatBytes } from "../api";
 import { backendToolHint } from "../backendTools";
@@ -12,6 +12,7 @@ import {
 } from "../hfRepoForm";
 import { modelRuntimeLabel, modelSourceLabel } from "../modelRuntime";
 import { canRunUpdate, shouldReopenRepoBrowser, updateBadge } from "../modelUpdates";
+import type { Theme } from "../theme";
 import type {
   BackendTools,
   CustomModelSpec,
@@ -25,8 +26,10 @@ import type {
   ModelMetadata,
   ModelSourceKind,
 } from "../types";
+import ContextHeader from "./ContextHeader";
 import Icon from "./Icon";
 import ModalDialog from "./ModalDialog";
+import ThemeToggle from "./ThemeToggle";
 import type { ToastData } from "./Toast";
 
 interface Props {
@@ -40,6 +43,8 @@ interface Props {
   backendTools: BackendTools | null;
   updatingModelId: string | null;
   installInProgress: boolean;
+  theme: Theme;
+  onToggleTheme: () => void;
   onUpdatingChange: (modelId: string | null) => void;
   onDownload: (modelId: string) => void;
   onCancel: (modelId: string) => void;
@@ -81,11 +86,43 @@ function backendLabel(backend: ModelBackend): string {
   }
 }
 
+function runtimeStatus(
+  backend: ModelBackend,
+  backendTools: BackendTools | null,
+): { tone: "ok" | "warn" | "muted"; text: string } | null {
+  if (backend === "gguf") {
+    if (!backendTools) return null;
+    return backendTools.whisper_cli
+      ? { tone: "ok", text: "whisper-cli detected and ready" }
+      : { tone: "warn", text: "whisper-cli not detected. Install it before running this model." };
+  }
+  if (backend === "qwen3_asr") {
+    if (!backendTools) return null;
+    return backendTools.llama_server
+      ? { tone: "ok", text: "llama-server detected and ready" }
+      : { tone: "warn", text: "llama-server not detected. Install it before running this model." };
+  }
+  if (backend === "onnx") {
+    return {
+      tone: "muted",
+      text: "ONNX models run natively in-process with a vocabulary file, otherwise through the Python sidecar.",
+    };
+  }
+  return {
+    tone: "muted",
+    text: "Python sidecar backends need Python 3 and their backend packages on PATH.",
+  };
+}
+
 type DialogKind = "uninstall" | "remove";
 
 interface DialogAction {
   kind: DialogKind;
   model: ModelMetadata;
+}
+
+function isCatalogFamily(model: ModelMetadata): boolean {
+  return model.source_kind === "catalog" || model.source_kind === "hf_download";
 }
 
 export default function ModelsView({
@@ -99,6 +136,8 @@ export default function ModelsView({
   backendTools,
   updatingModelId,
   installInProgress,
+  theme,
+  onToggleTheme,
   onUpdatingChange,
   onDownload,
   onCancel,
@@ -125,12 +164,24 @@ export default function ModelsView({
   const [submitting, setSubmitting] = useState(false);
   const [repickModelId, setRepickModelId] = useState<string | null>(null);
   const inspectionSeqRef = useRef(0);
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
 
   const [dialogAction, setDialogAction] = useState<DialogAction | null>(null);
   const [installInfo, setInstallInfo] = useState<ModelInstallInfo | null>(null);
   const [infoError, setInfoError] = useState<string | null>(null);
   const [dialogError, setDialogError] = useState<string | null>(null);
   const [dialogBusy, setDialogBusy] = useState(false);
+
+  useEffect(() => {
+    if (!openMenuId) return;
+    const onDown = (event: MouseEvent) => {
+      if (!(event.target instanceof Element)) return;
+      if (event.target.closest(".model-menu-wrap")) return;
+      setOpenMenuId(null);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [openMenuId]);
 
   const chooseModelPath = async () => {
     try {
@@ -235,14 +286,32 @@ export default function ModelsView({
   const repickBlocked = Boolean(
     repickModelId && updatingModelId && updatingModelId !== repickModelId,
   );
-  const canSubmit = !submitting && !repickBlocked && !installInProgress && (
-    isHfSource
+  const canSubmit =
+    !submitting &&
+    !repickBlocked &&
+    !installInProgress &&
+    (isHfSource
       ? !checkingRepo && Boolean(inspection) && Boolean(hfBuild?.ok)
       : name.trim().length > 0 &&
         modelPath.trim().length > 0 &&
         (backend !== "qwen3_asr" ||
-          (sourceKind === "local_file" && projectorPath.trim().length > 0))
-  );
+          (sourceKind === "local_file" && projectorPath.trim().length > 0)));
+
+  const submitBlockedReason = isHfSource
+    ? !inspection
+      ? "Enter a repository ID and check it to see its files."
+      : hfValidationReason ?? (name.trim().length === 0 ? "Enter a display name." : null)
+    : name.trim().length === 0
+      ? "Enter a display name."
+      : modelPath.trim().length === 0
+        ? sourceKind === "local_dir"
+          ? "Choose a model folder."
+          : "Choose a model file."
+        : backend === "qwen3_asr" &&
+            sourceKind === "local_file" &&
+            projectorPath.trim().length === 0
+          ? "Choose the projector GGUF required by Qwen3-ASR."
+          : null;
 
   const checkRepository = async (
     id: string,
@@ -258,9 +327,7 @@ export default function ModelsView({
       const result = await api.inspectHfRepo(id);
       if (inspectionSeqRef.current !== requestId) return;
       setInspection(result);
-      const kept = options?.paths?.length
-        ? selectionForPaths(result, options.paths)
-        : [];
+      const kept = options?.paths?.length ? selectionForPaths(result, options.paths) : [];
       const hasKeptMain = kept.some((path) =>
         result.files.some(
           (file) => file.path === path && file.role === "main" && file.enabled,
@@ -421,6 +488,7 @@ export default function ModelsView({
   };
 
   const openDialog = async (kind: DialogKind, model: ModelMetadata) => {
+    setOpenMenuId(null);
     setDialogAction({ kind, model });
     setInstallInfo(null);
     setInfoError(null);
@@ -459,437 +527,518 @@ export default function ModelsView({
   };
 
   const dialogModel = dialogAction?.model ?? null;
-  const modelsErrorCard = error ? (
-    <div className="empty-card" role="alert">
-      <span className="empty-icon">
-        <Icon name="alertTriangle" size={22} />
-      </span>
-      <h3>Could not load models</h3>
-      <p>{error}</p>
-      <button type="button" className="btn btn-secondary" onClick={onRefresh} disabled={loading}>
-        <Icon name="refresh" size={15} className={loading ? "spin" : undefined} />
-        {loading ? "Retrying…" : "Retry"}
-      </button>
-    </div>
-  ) : null;
+  const installedModels = models.filter((model) => model.installed && isCatalogFamily(model));
+  const availableModels = models.filter((model) => !model.installed && isCatalogFamily(model));
+  const customModels = models.filter((model) => !isCatalogFamily(model));
+  const status = runtimeStatus(backend, backendTools);
 
-  return (
-    <>
-      <div className="page-head">
-        <div>
-          <h1>ASR models &amp; runtimes</h1>
-          <p className="page-sub">
-            Download curated Burmese speech models or register your own local weights and Hugging
-            Face repos.
-          </p>
-        </div>
-        <div className="page-actions">
-          <button type="button" className="btn btn-secondary" onClick={onRefresh} disabled={loading}>
-            <Icon name="refresh" size={15} className={loading ? "spin" : undefined} />
-            {loading ? "Refreshing…" : "Refresh"}
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => {
-              if (formOpen) {
-                setFormOpen(false);
-              } else {
-                resetForm();
-                setFormOpen(true);
-              }
-            }}
-          >
-            <Icon name="plus" size={15} />
-            {formOpen ? "Close custom model form" : "Add custom model"}
-          </button>
-        </div>
-      </div>
+  const renderDetails = (model: ModelMetadata) => {
+    const rows: [string, string][] = [];
+    if (model.installed && model.model_path) rows.push(["Local path", model.model_path]);
+    if (model.vocab_path) rows.push(["Vocabulary", model.vocab_path]);
+    if (model.projector_path) rows.push(["Projector", model.projector_path]);
+    if (model.extra_args) rows.push(["Extra arguments", model.extra_args]);
+    if (model.hf_repo) {
+      rows.push([
+        "Hugging Face repository",
+        model.hf_revision
+          ? `${model.hf_repo} @ ${model.hf_revision.slice(0, 12)}`
+          : model.hf_repo,
+      ]);
+    }
+    if (model.hf_files.length > 0) rows.push(["Pinned files", `${model.hf_files.length}`]);
+    if (model.version) rows.push(["Version", model.version]);
+    if (model.license) rows.push(["License", model.license]);
+    if (model.size_bytes) rows.push(["Size", formatBytes(model.size_bytes)]);
+    rows.push(["Runtime", modelRuntimeLabel(model)]);
+    return (
+      <details className="model-details">
+        <summary className="label-md muted">
+          Technical details (paths, revision, vocabulary)
+        </summary>
+        <dl className="details-grid">
+          {rows.map(([term, value]) => (
+            <div key={term} className="details-pair">
+              <dt className="body-sm muted">{term}</dt>
+              <dd className="mono-sm mono-muted-strong break-all">{value}</dd>
+            </div>
+          ))}
+        </dl>
+      </details>
+    );
+  };
 
-      <div className="notice-grid">
-        <div className="notice-card notice-ruby">
-          <span className="notice-icon">
-            <Icon name="alertTriangle" size={18} />
+  const renderProgress = (model: ModelMetadata, dl: DownloadProgress | undefined) => {
+    if (!dl) return null;
+    const percent =
+      dl.total_bytes && dl.total_bytes > 0
+        ? Math.min(100, Math.round((dl.downloaded_bytes / dl.total_bytes) * 100))
+        : null;
+    const detail =
+      dl.total_bytes && dl.total_bytes > 0
+        ? `${formatBytes(dl.downloaded_bytes)} of ${formatBytes(dl.total_bytes)} (${percent ?? 0}%)`
+        : `${formatBytes(dl.downloaded_bytes)} downloaded`;
+    return (
+      <>
+        <div
+          className="download-track"
+          role="progressbar"
+          aria-label={`${model.name} download progress`}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={percent ?? undefined}
+        >
+          <div
+            className={`download-fill${percent === null ? " is-indeterminate" : ""}`}
+            style={percent !== null ? { width: `${percent}%` } : undefined}
+          />
+        </div>
+        <span className="mono-sm mono-muted tabular">{detail}</span>
+      </>
+    );
+  };
+
+  const renderModelMeta = (model: ModelMetadata) => {
+    const isCustom = !isCatalogFamily(model);
+    const license = model.license && model.license !== "unknown" ? model.license : null;
+    const parts = [
+      model.size_bytes ? formatBytes(model.size_bytes) : null,
+      isCustom
+        ? modelSourceLabel(model.source_kind)
+        : license
+          ? `${license}${license.includes("NC") ? " · Non-commercial" : ""}`
+          : null,
+      modelRuntimeLabel(model),
+    ].filter((part): part is string => part !== null);
+    return parts.join(" · ");
+  };
+
+  const renderBadges = (
+    model: ModelMetadata,
+    badge: { visible: boolean; label: string },
+    toolHint: string | null,
+  ) => {
+    const isDownloading = Boolean(downloading[model.id]);
+    return (
+      <>
+        {model.installed ? (
+          <span className="badge badge-success">
+            <span className="label-sm">Installed</span>
           </span>
-          <div>
-            <h3>License &amp; catalog notice</h3>
-            <p>
-              The curated catalog only lists entries verified against upstream releases. The
-              catalog Freococo and TinyASR entries are Apache-2.0. Weights you add or download
-              yourself may carry non-commercial licenses such as <strong>CC BY-NC 4.0</strong>{" "}
-              (for example SeamlessM4T v2); re-check upstream licenses before commercial use.
-            </p>
-          </div>
-        </div>
-        <div className="notice-card">
-          <span className="notice-icon notice-icon-teal">
-            <Icon name="cube" size={18} />
+        ) : isDownloading ? (
+          <span className="badge badge-accent">
+            <span className="label-sm">Downloading</span>
           </span>
-          <div>
-            <h3>Native ONNX vs Python sidecar</h3>
-            <p>
-              Local ONNX CTC models with a <code>vocab.json</code> run natively without Python, and
-              downloaded Hugging Face ONNX + vocab models run natively too. The catalog TinyASR
-              model runs natively in-process with its sibling <code>silero_vad.onnx.gz</code>.
-              Qwen3-ASR GGUFs run locally through llama.cpp (<code>llama-server</code>) with their
-              projector file. Legacy Hugging Face repo registrations use the Python sidecar even
-              with a vocab file, and Seamless, whisper.cpp GGUF, Whisper-ONNX, and custom-sidecar
-              models require the Python sidecar runtime.
-            </p>
-          </div>
-        </div>
-      </div>
-
-      <h2 className="section-title">Model catalog &amp; installed weights</h2>
-
-      {modelsErrorCard && models.length === 0 ? (
-        modelsErrorCard
-      ) : loading && models.length === 0 ? (
-        <div className="empty-card" role="status">
-          <span className="empty-icon">
-            <Icon name="hourglass" size={22} />
+        ) : toolHint ? (
+          <span className="badge badge-error">
+            <span className="label-sm">Missing runtime</span>
           </span>
-          <h3>Loading models…</h3>
-          <p>Reading the local model catalog and installed weights.</p>
-        </div>
-      ) : models.length === 0 ? (
-        <div className="empty-card">
-          <span className="empty-icon">
-            <Icon name="cube" size={22} />
+        ) : (
+          <span className="badge badge-status">
+            <span className="label-sm">Not installed</span>
           </span>
-          <h3>No models registered yet</h3>
-          <p>The curated catalog appears here at startup. Use Refresh or add a custom model.</p>
-        </div>
-      ) : (
-        <>
-          {modelsErrorCard}
-          <ul className="model-grid">
-            {models.map((model) => {
-            const isCustom = model.source_kind !== "catalog";
-            const toolHint = backendToolHint(model, backendTools);
-            const isHfDownload = model.source_kind === "hf_download";
-            const isDownloading = Boolean(downloading[model.id]);
-            const isUpdating = updatingModelId === model.id;
-            const busyReason = installInProgress
-              ? "An update installation is in progress"
-              : isDownloading
-                ? "A download is in progress"
-                : isUpdating
-                  ? "An update is in progress"
-                  : activeModelIds.includes(model.id)
-                    ? "A transcription job is using this model"
-                    : null;
-            const updateState = updates[model.id] ?? null;
-            const badge = updateBadge(updateState);
-            const updateDecision = canRunUpdate(updateState, busyReason, isUpdating);
-            const dl = progress[model.id];
-            const percent =
-              dl && dl.total_bytes && dl.total_bytes > 0
-                ? Math.min(100, Math.round((dl.downloaded_bytes / dl.total_bytes) * 100))
-                : null;
-            const license = model.license ?? "unknown";
-            const nonCommercial = license.includes("NC");
+        )}
+        {isCatalogFamily(model) && badge.visible && (
+          <span className="badge badge-accent">
+            <span className="label-sm">{badge.label}</span>
+          </span>
+        )}
+      </>
+    );
+  };
 
-            return (
-              <li key={model.id} className={`model-card ${isDownloading ? "is-downloading" : ""}`}>
-                <div className="model-card-head">
-                  <div className="model-name-wrap">
-                    <h3>{model.name}</h3>
-                    {isCustom && <span className="pill badge-custom">Custom</span>}
-                  </div>
-                  <span
-                    className={`pill pill-dot ${
-                      model.installed
-                        ? "pill-success"
-                        : isDownloading
-                          ? "pill-teal"
-                          : "pill-neutral"
-                    }`}
-                  >
-                    {model.installed ? "Installed" : isDownloading ? "Downloading" : "Not installed"}
-                  </span>
-                </div>
-
-                <div className="chip-row">
-                  <span className="chip chip-backend">{modelRuntimeLabel(model)}</span>
-                  <span className={nonCommercial ? "chip chip-ruby" : "chip"}>
-                    {license}
-                    {nonCommercial ? " · Non-commercial" : ""}
-                  </span>
-                  <span className="chip mono">{formatBytes(model.size_bytes)}</span>
-                  {isHfDownload && badge.visible && (
-                    <span className="chip chip-teal">{badge.label}</span>
-                  )}
-                  {isCustom && <span className="chip">Source: {modelSourceLabel(model.source_kind)}</span>}
-                </div>
-
-                <p className="model-desc">{model.description ?? model.id}</p>
-
-                {toolHint && <p className="model-tool-hint">{toolHint}</p>}
-
-                {(model.installed && model.model_path) ||
-                model.vocab_path ||
-                model.projector_path ||
-                model.extra_args ? (
-                  <div className="model-paths mono">
-                    {model.installed && model.model_path && (
-                      <span title={model.model_path}>Model: {model.model_path}</span>
-                    )}
-                    {model.vocab_path && <span title={model.vocab_path}>Vocab: {model.vocab_path}</span>}
-                    {model.projector_path && (
-                      <span title={model.projector_path}>Projector: {model.projector_path}</span>
-                    )}
-                    {model.extra_args && <span title={model.extra_args}>Args: {model.extra_args}</span>}
-                  </div>
-                ) : null}
-
-                {dl && (
-                  <div className="model-progress">
-                    <div className="model-progress-top mono">
-                      <span>
-                        {formatBytes(dl.downloaded_bytes)}
-                        {dl.total_bytes ? ` / ${formatBytes(dl.total_bytes)}` : ""}
-                      </span>
-                      {percent !== null && <span>{percent}%</span>}
-                    </div>
-                    <div
-                      className="progress-track"
-                      role="progressbar"
-                      aria-label={`${model.name} download progress`}
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      aria-valuenow={percent ?? 0}
-                    >
-                      <div
-                        className={`progress-fill is-teal ${percent === null ? "is-indeterminate" : ""}`}
-                        style={percent !== null ? { width: `${percent}%` } : undefined}
-                      />
-                    </div>
-                  </div>
-                )}
-
-                <div className="model-actions">
-                  {isHfDownload ? (
-                    <>
-                      {isUpdating ? (
-                        <button
-                          type="button"
-                          className="btn btn-danger btn-sm"
-                          onClick={() => onCancel(model.id)}
-                        >
-                          <Icon name="xCircle" size={14} />
-                          Cancel update
-                        </button>
-                      ) : (
-                        badge.visible && (
-                          <button
-                            type="button"
-                            className="btn btn-primary btn-sm"
-                            onClick={() => void handleUpdate(model)}
-                            disabled={!updateDecision.allowed}
-                            title={updateDecision.reason ?? "Download the latest revision"}
-                          >
-                            <Icon name="refresh" size={14} />
-                            Update
-                          </button>
-                        )
-                      )}
-                      {isDownloading ? (
-                        <button
-                          type="button"
-                          className="btn btn-danger btn-sm"
-                          onClick={() => onCancel(model.id)}
-                        >
-                          <Icon name="xCircle" size={14} />
-                          Cancel download
-                        </button>
-                      ) : (
-                        <>
-                          {model.installed && (
-                            <button
-                              type="button"
-                              className="btn btn-danger btn-sm"
-                              onClick={() => void openDialog("uninstall", model)}
-                              disabled={Boolean(busyReason)}
-                              title={busyReason ?? "Delete the downloaded files for this model"}
-                            >
-                              <Icon name="trash" size={14} />
-                              Uninstall
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className={`btn btn-sm ${model.installed ? "btn-secondary" : "btn-primary"}`}
-                            onClick={() => onDownload(model.id)}
-                            disabled={Boolean(busyReason)}
-                            title={busyReason ?? undefined}
-                          >
-                            <Icon name="download" size={14} />
-                            {model.installed ? "Re-download" : "Download"}
-                          </button>
-                        </>
-                      )}
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => void openDialog("remove", model)}
-                        disabled={Boolean(busyReason)}
-                        title={busyReason ?? "Remove this model and delete its app-owned files"}
-                      >
-                        <Icon name="trash" size={14} />
-                        Remove
-                      </button>
-                    </>
-                  ) : isCustom ? (
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => void openDialog("remove", model)}
-                      disabled={Boolean(busyReason)}
-                      title={busyReason ?? "Remove this custom model registration"}
-                    >
-                      <Icon name="trash" size={14} />
-                      Remove
-                    </button>
-                  ) : isDownloading ? (
-                    <button
-                      type="button"
-                      className="btn btn-danger btn-sm"
-                      onClick={() => onCancel(model.id)}
-                    >
-                      <Icon name="xCircle" size={14} />
-                      Cancel download
-                    </button>
-                  ) : (
-                    <>
-                      {model.installed && (
-                        <button
-                          type="button"
-                          className="btn btn-danger btn-sm"
-                          onClick={() => void openDialog("uninstall", model)}
-                          disabled={Boolean(busyReason)}
-                          title={busyReason ?? "Delete the downloaded files for this model"}
-                        >
-                          <Icon name="trash" size={14} />
-                          Uninstall
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className={`btn btn-sm ${model.installed ? "btn-secondary" : "btn-primary"}`}
-                        onClick={() => onDownload(model.id)}
-                        disabled={Boolean(busyReason)}
-                        title={busyReason ?? undefined}
-                      >
-                        <Icon name="download" size={14} />
-                        {model.installed ? "Re-download" : "Download"}
-                      </button>
-                    </>
-                  )}
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-        </>
-      )}
-
-      <section className="custom-model-card">
-        <div className="custom-model-head">
-          <div>
-            <h2>Add custom model</h2>
-            <p className="page-sub">
-              Register a local model file or folder, or browse a Hugging Face repository and pick
-              the files to download.
-            </p>
-          </div>
-          {!formOpen && (
+  const renderMenu = (
+    model: ModelMetadata,
+    busyReason: string | null,
+    options: { allowUninstall: boolean; allowRemove: boolean },
+  ) => {
+    if (openMenuId !== model.id) return null;
+    const installed = model.installed;
+    const canDownloadAgain = installed && !downloading[model.id];
+    return (
+      <div className="model-menu-row model-menu-wrap">
+        <div role="menu" aria-label={`Model actions for ${model.name}`} className="model-menu">
+          {canDownloadAgain && (
+            <>
+              <button
+                role="menuitem"
+                type="button"
+                className="menu-item"
+                disabled={Boolean(busyReason)}
+                onClick={() => {
+                  setOpenMenuId(null);
+                  onDownload(model.id);
+                }}
+              >
+                <Icon name="refresh" size={16} className="muted-icon" />
+                <span className="body-sm">Re-download model files</span>
+              </button>
+              {(options.allowUninstall || options.allowRemove) && (
+                <div className="menu-divider" role="separator" />
+              )}
+            </>
+          )}
+          {options.allowUninstall && installed && (
             <button
+              role="menuitem"
               type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => setFormOpen(true)}
+              className="menu-item menu-item-danger"
+              disabled={Boolean(busyReason)}
+              onClick={() => void openDialog("uninstall", model)}
             >
-              <Icon name="plus" size={14} />
-              Open form
+              <span className="label-md error-ink">Uninstall</span>
+              <span className="body-sm muted">Delete model files but keep registration</span>
+            </button>
+          )}
+          {options.allowRemove && (
+            <button
+              role="menuitem"
+              type="button"
+              className="menu-item menu-item-danger"
+              disabled={Boolean(busyReason)}
+              onClick={() => void openDialog("remove", model)}
+            >
+              <span className="label-md error-ink">Remove model</span>
+              <span className="body-sm muted">Delete registration and owned files</span>
             </button>
           )}
         </div>
+      </div>
+    );
+  };
 
-        {formOpen && (
-          <div className="custom-form-body">
-            <div className="form-two-col">
-              <label className="field">
-                <span className="field-label">Display name</span>
-                <input
-                  type="text"
-                  value={name}
-                  placeholder="e.g. Burmese News Whisper v3"
-                  onChange={(event) => setName(event.target.value)}
-                />
-              </label>
-              <div className="field">
-                <label className="field-label" htmlFor="custom-model-backend">
-                  Backend runtime
-                </label>
-                <div className="select-wrap">
-                  <select
-                    id="custom-model-backend"
-                    value={backend}
-                    onChange={(event) => selectBackend(event.target.value as ModelBackend)}
+  const renderModelCard = (model: ModelMetadata) => {
+    const isCustom = !isCatalogFamily(model);
+    const toolHint = backendToolHint(model, backendTools);
+    const isHfDownload = model.source_kind === "hf_download";
+    const isDownloading = Boolean(downloading[model.id]);
+    const isUpdating = updatingModelId === model.id;
+    const busyReason = installInProgress
+      ? "An update installation is in progress"
+      : isDownloading
+        ? "A download is in progress"
+        : isUpdating
+          ? "An update is in progress"
+          : activeModelIds.includes(model.id)
+            ? "A transcription job is using this model"
+            : null;
+    const updateState = updates[model.id] ?? null;
+    const badge = updateBadge(updateState);
+    const updateDecision = canRunUpdate(updateState, busyReason, isUpdating);
+    const dl = progress[model.id];
+    const menuOpen = openMenuId === model.id;
+    const canRedownload = !isCustom;
+    const canUninstall = !isCustom && model.installed;
+    const canRemove = isHfDownload;
+    const hasMenu = canRedownload || canUninstall || canRemove;
+
+    return (
+      <div
+        key={model.id}
+        className={`model-card${isDownloading ? " is-downloading" : ""}`}
+      >
+        <div className="model-card-head">
+          <div className="model-card-main">
+            <div className="model-card-title-row">
+              <span className="title-md">{model.name}</span>
+              {renderBadges(model, badge, toolHint)}
+            </div>
+            <p className="body-sm muted">{model.description ?? model.id}</p>
+            <p className="mono-sm mono-muted tabular">{renderModelMeta(model)}</p>
+            {toolHint && <p className="body-sm error-text">{toolHint}</p>}
+          </div>
+
+          <div className="model-card-actions model-menu-wrap">
+            {isCustom ? (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => void openDialog("remove", model)}
+                disabled={Boolean(busyReason)}
+              >
+                <span>Remove</span>
+              </button>
+            ) : isDownloading ? (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => onCancel(model.id)}
+              >
+                <span>Cancel</span>
+              </button>
+            ) : isUpdating ? (
+              <button
+                type="button"
+                className="btn btn-danger btn-sm"
+                onClick={() => onCancel(model.id)}
+              >
+                <span>Cancel update</span>
+              </button>
+            ) : (
+              <>
+                {isHfDownload && badge.visible && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => void handleUpdate(model)}
+                    disabled={!updateDecision.allowed}
+                    title={updateDecision.reason ?? "Download the latest revision"}
                   >
-                    {(isHfSource ? HF_BACKEND_OPTIONS : BACKEND_OPTIONS).map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
-                  <span className="select-caret">
-                    <Icon name="chevronDown" size={14} />
-                  </span>
+                    <span>Update</span>
+                  </button>
+                )}
+                {!model.installed && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => onDownload(model.id)}
+                    disabled={Boolean(busyReason)}
+                  >
+                    <Icon name="download" size={16} />
+                    <span>Download</span>
+                  </button>
+                )}
+                {hasMenu && (
+                  <button
+                    type="button"
+                    className="icon-button"
+                    aria-label={`More actions for ${model.name}`}
+                    aria-expanded={menuOpen}
+                    onClick={() => setOpenMenuId(menuOpen ? null : model.id)}
+                  >
+                    <Icon name="more_horiz" size={18} />
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+
+        {renderProgress(model, dl)}
+
+        {busyReason && !isCustom && !isDownloading && !isUpdating && (
+          <p className="body-sm muted">{busyReason}</p>
+        )}
+
+        {hasMenu && renderMenu(model, busyReason, { allowUninstall: canUninstall, allowRemove: canRemove })}
+
+        {renderDetails(model)}
+      </div>
+    );
+  };
+
+  return (
+    <>
+      <ContextHeader
+        title="Models"
+        subtitle="Local speech recognition engines"
+        theme={theme}
+        onToggleTheme={onToggleTheme}
+      >
+        <button
+          type="button"
+          className="icon-button"
+          onClick={onRefresh}
+          disabled={loading}
+          aria-label="Refresh models"
+          title={loading ? "Refreshing models…" : "Refresh models"}
+        >
+          <Icon name="refresh" size={18} className={loading ? "spin" : undefined} />
+        </button>
+        <button
+          type="button"
+          className="btn btn-primary btn-sm"
+          onClick={() => {
+            if (formOpen) {
+              resetForm();
+              setFormOpen(false);
+            } else {
+              resetForm();
+              setFormOpen(true);
+            }
+          }}
+        >
+          <Icon name="add" size={16} />
+          <span>Add model</span>
+        </button>
+      </ContextHeader>
+
+      <main className="page">
+        {error && models.length === 0 ? (
+          <div className="empty-card" role="alert">
+            <span className="empty-card-icon">
+              <Icon name="error" size={22} />
+            </span>
+            <h3 className="title-md">Could not load models</h3>
+            <p className="body-sm muted">{error}</p>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={onRefresh} disabled={loading}>
+              <Icon name="refresh" size={16} className={loading ? "spin" : undefined} />
+              <span>{loading ? "Retrying…" : "Retry"}</span>
+            </button>
+          </div>
+        ) : loading && models.length === 0 ? (
+          <div className="empty-card" role="status">
+            <span className="empty-card-icon">
+              <Icon name="hourglass_top" size={22} />
+            </span>
+            <h3 className="title-md">Loading models…</h3>
+            <p className="body-sm muted">Reading the local model catalog and installed weights.</p>
+          </div>
+        ) : (
+          <>
+            {error && (
+              <div className="notice notice-error notice-row" role="alert">
+                <div className="notice-main">
+                  <Icon name="error" size={18} className="notice-icon" />
+                  <div className="notice-copy">
+                    <span className="notice-title">Could not refresh models</span>
+                    <span className="notice-detail">{error}</span>
+                  </div>
                 </div>
+              </div>
+            )}
+
+            <section aria-labelledby="installed-heading" className="section-stack">
+              <h2 id="installed-heading" className="title-md headline-font">
+                Installed
+              </h2>
+              <div className="card">
+                {installedModels.length === 0 ? (
+                  <div className="card-empty-row">
+                    <p className="body-sm muted">
+                      No models installed yet. Download one below to transcribe on this device.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="list-divide">
+                    {installedModels.map((model) => renderModelCard(model))}
+                  </div>
+                )}
+              </div>
+            </section>
+
+            <section aria-labelledby="available-heading" className="section-stack">
+              <h2 id="available-heading" className="title-md headline-font">
+                Available to download
+              </h2>
+              <div className="card">
+                {availableModels.length === 0 ? (
+                  <div className="card-empty-row">
+                    <p className="body-sm muted">Every catalog model is installed on this device.</p>
+                  </div>
+                ) : (
+                  <div className="list-divide">
+                    {availableModels.map((model) => renderModelCard(model))}
+                  </div>
+                )}
+              </div>
+            </section>
+
+            <section aria-labelledby="custom-heading" className="section-stack">
+              <h2 id="custom-heading" className="title-md headline-font">
+                Custom models
+              </h2>
+              <div className="card">
+                {customModels.length === 0 ? (
+                  <div className="card-empty-row">
+                    <p className="body-sm muted">
+                      No custom models registered. Use <strong className="strong">Add model</strong> to
+                      register a local file, folder, or Hugging Face repository.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="list-divide">
+                    {customModels.map((model) => renderModelCard(model))}
+                  </div>
+                )}
+              </div>
+            </section>
+          </>
+        )}
+      </main>
+
+      {formOpen && (
+        <ModalDialog
+          className="modal-wide"
+          labelledBy="add-model-title"
+          onEscape={() => {
+            if (submitting) return;
+            resetForm();
+            setFormOpen(false);
+          }}
+          escapeEnabled={!submitting}
+        >
+          <header className="modal-head">
+            <div className="modal-head-copy">
+              <h2 id="add-model-title" className="modal-title">
+                Add or register model
+              </h2>
+              <p className="modal-sub">
+                Register a local model file, folder, or Hugging Face repository.
+              </p>
+            </div>
+            <div className="row-tight">
+              <ThemeToggle theme={theme} onToggle={onToggleTheme} compact />
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Close dialog"
+                disabled={submitting}
+                onClick={() => {
+                  resetForm();
+                  setFormOpen(false);
+                }}
+              >
+                <Icon name="close" size={18} />
+              </button>
+            </div>
+          </header>
+
+          <div className="modal-body">
+            <div className="stack-xs">
+              <span className="label-md">Model source</span>
+              <div role="tablist" aria-label="Model source" className="tab-group">
+                <button
+                  role="tab"
+                  type="button"
+                  aria-selected={sourceKind === "local_file"}
+                  className={sourceKind === "local_file" ? "is-active" : ""}
+                  onClick={() => selectSource("local_file")}
+                >
+                  <span className="label-md">Local file</span>
+                </button>
+                <button
+                  role="tab"
+                  type="button"
+                  aria-selected={sourceKind === "local_dir"}
+                  className={sourceKind === "local_dir" ? "is-active" : ""}
+                  onClick={() => selectSource("local_dir")}
+                >
+                  <span className="label-md">Local folder</span>
+                </button>
+                <button
+                  role="tab"
+                  type="button"
+                  aria-selected={sourceKind === "hf_repo"}
+                  className={sourceKind === "hf_repo" ? "is-active" : ""}
+                  onClick={() => selectSource("hf_repo")}
+                >
+                  <span className="label-md">Hugging Face</span>
+                </button>
               </div>
             </div>
 
-            <div className="field">
-              <label
-                className="field-label"
-                htmlFor={isHfSource ? "model-source-repo" : "model-source-path"}
-              >
-                Model source
-              </label>
-              <div className="source-row">
-                <div className="segmented source-seg" role="group" aria-label="Model source">
-                  <button
-                    type="button"
-                    className={sourceKind === "local_file" ? "active" : ""}
-                    aria-pressed={sourceKind === "local_file"}
-                    onClick={() => selectSource("local_file")}
-                  >
-                    Local file
-                  </button>
-                  <button
-                    type="button"
-                    className={sourceKind === "local_dir" ? "active" : ""}
-                    aria-pressed={sourceKind === "local_dir"}
-                    onClick={() => selectSource("local_dir")}
-                  >
-                    Local folder
-                  </button>
-                  <button
-                    type="button"
-                    className={sourceKind === "hf_repo" ? "active" : ""}
-                    aria-pressed={sourceKind === "hf_repo"}
-                    onClick={() => selectSource("hf_repo")}
-                  >
-                    Hugging Face
-                  </button>
-                </div>
-                {isHfSource ? (
-                  <>
+            {isHfSource ? (
+              <>
+                <div className="stack-xs">
+                  <label className="label-md" htmlFor="hf-repo-input">
+                    Repository ID
+                  </label>
+                  <div className="input-row">
                     <input
+                      id="hf-repo-input"
                       type="text"
-                      id="model-source-repo"
-                      className="mono source-input"
+                      className="field-input mono-sm mono"
                       value={repoId}
                       placeholder="owner/repo"
                       onChange={(event) => {
@@ -903,354 +1052,446 @@ export default function ModelsView({
                     />
                     <button
                       type="button"
-                      className="btn btn-secondary"
+                      className="btn btn-secondary input-row-btn"
                       onClick={() => void handleCheckRepository()}
                       disabled={checkingRepo || repoId.trim().length === 0}
                     >
-                      {checkingRepo ? "Checking…" : "Check repository"}
+                      <span>{checkingRepo ? "Checking…" : "Check repository"}</span>
                     </button>
-                  </>
-                ) : (
-                  <>
-                    <input
-                      type="text"
-                      id="model-source-path"
-                      className="mono source-input"
-                      value={modelPath}
-                      placeholder={
-                        sourceKind === "local_dir"
-                          ? "/path/to/model-folder"
-                          : backend === "qwen3_asr"
-                            ? "/path/to/model.gguf"
-                            : "/path/to/model.onnx"
-                      }
-                      onChange={(event) => setModelPath(event.target.value)}
-                    />
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      onClick={() => void chooseModelPath()}
-                    >
-                      Browse…
-                    </button>
-                  </>
-                )}
-              </div>
-              <p className="field-hint">
-                {isHfSource
-                  ? repickModel
-                    ? `Re-picking files for ${repickModel.name}. Check the repository to see which files changed, then replace the model's files.`
-                    : "Enter a Hugging Face owner/repo id and check it to see its files. Adding pins the chosen files and marks the model Not installed. No download happens yet."
-                  : "Local files and folders must exist on this machine. Files are never modified or deleted by registration."}
-              </p>
-              {repoError && <p className="dialog-error">{repoError}</p>}
-              {isHfSource && inspection && (
-                <div className="hf-inspection">
-                  <p className="field-hint">
-                    Revision <code className="mono">{inspection.revision_sha.slice(0, 12)}</code>
-                    {inspection.suggestions.backend
-                      ? ` (suggested backend: ${backendLabel(inspection.suggestions.backend)})`
-                      : ` (${inspection.suggestions.reason ?? "No usable files for this version yet."})`}
+                  </div>
+                  <p className="body-sm muted">
+                    {repickModel
+                      ? `Re-picking files for ${repickModel.name}. Check the repository to see which files changed, then replace the model's files.`
+                      : "Adding pins the chosen files and marks the model Not installed. No download happens yet."}
                   </p>
-                  <ul className="hf-file-list">
-                    {inspection.files.map((file) => (
-                      <li
-                        key={file.path}
-                        className={`hf-file-row ${file.enabled ? "" : "is-disabled"}`}
-                      >
-                        <label className="hf-file-check">
-                          <input
-                            type="checkbox"
-                            checked={file.enabled && selectedPaths.includes(file.path)}
-                            disabled={!file.enabled}
-                            onChange={() =>
-                              setSelectedPaths((current) =>
-                                toggleHfFile(current, file, inspection.files),
-                              )
-                            }
-                          />
-                          <span className="mono">{file.path}</span>
-                        </label>
-                        <span className="chip">{hfRoleLabel(file.role)}</span>
-                        <span className="chip mono">{formatBytes(file.size_bytes)}</span>
-                        {!file.enabled && (
-                          <span className="hf-disabled-reason">
-                            {file.disabled_reason ?? "Not supported by this version yet"}
-                          </span>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                  {hfValidationReason && <p className="field-hint">{hfValidationReason}</p>}
+                  {repoError && <p className="body-sm error-text">{repoError}</p>}
                 </div>
-              )}
-            </div>
 
-            {!isHfSource && backend === "qwen3_asr" && (
-              <label className="field">
-                <span className="field-label">Projector file (mmproj GGUF)</span>
-                <div className="input-with-btn">
+                {inspection && (
+                  <div className="hf-summary">
+                    <div className="hf-summary-head">
+                      <span className="row-tight">
+                        <Icon name="check_circle" size={18} className="success-ink" />
+                        <span className="title-sm">Repository verified</span>
+                      </span>
+                      <span className="mono-sm mono-muted">
+                        rev {inspection.revision_sha.slice(0, 12)}
+                      </span>
+                    </div>
+                    <div className="stack-xs">
+                      <span className="label-sm muted">Selected files by role</span>
+                      {inspection.files.map((file) => {
+                        const checked = file.enabled && selectedPaths.includes(file.path);
+                        return (
+                          <label
+                            key={file.path}
+                            className={`hf-file-row${file.enabled ? "" : " is-disabled"}`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={!file.enabled}
+                              onChange={() =>
+                                setSelectedPaths((current) =>
+                                  toggleHfFile(current, file, inspection.files),
+                                )
+                              }
+                            />
+                            <span className="hf-file-main">
+                              <span className="label-md">{hfRoleLabel(file.role)}</span>
+                              <span className="mono-sm mono-muted break-all">{file.path}</span>
+                            </span>
+                            <span className="mono-sm mono-muted hf-file-size">
+                              {formatBytes(file.size_bytes)}
+                            </span>
+                            {!file.enabled && (
+                              <span className="body-sm error-text hf-file-reason">
+                                {file.disabled_reason ?? "Not supported by this version yet"}
+                              </span>
+                            )}
+                          </label>
+                        );
+                      })}
+                      {inspection.suggestions.backend ? (
+                        <span className="body-sm muted">
+                          Suggested backend: {backendLabel(inspection.suggestions.backend)}
+                        </span>
+                      ) : (
+                        <span className="body-sm muted">
+                          {inspection.suggestions.reason ?? "No usable files for this version yet."}
+                        </span>
+                      )}
+                      {hfValidationReason && (
+                        <p className="body-sm error-text">{hfValidationReason}</p>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="stack-xs">
+                <label className="label-md" htmlFor="model-source-path">
+                  {sourceKind === "local_dir" ? "Model folder" : "Model file"}
+                </label>
+                <div className="input-row">
                   <input
+                    id="model-source-path"
                     type="text"
-                    className="mono"
-                    value={projectorPath}
-                    placeholder="/path/to/mmproj.gguf"
-                    onChange={(event) => setProjectorPath(event.target.value)}
+                    className="field-input mono-sm mono"
+                    value={modelPath}
+                    placeholder={
+                      sourceKind === "local_dir"
+                        ? "/path/to/model-folder"
+                        : backend === "qwen3_asr"
+                          ? "/path/to/model.gguf"
+                          : "/path/to/model.onnx"
+                    }
+                    onChange={(event) => setModelPath(event.target.value)}
                   />
                   <button
                     type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => void chooseProjectorPath()}
+                    className="btn btn-secondary input-row-btn"
+                    onClick={() => void chooseModelPath()}
                   >
-                    Browse…
+                    <span>Browse…</span>
                   </button>
                 </div>
-                <p className="field-hint">
-                  Required for Qwen3-ASR: llama.cpp loads the main GGUF with its multimodal
-                  projector.
+                <p className="body-sm muted">
+                  Local files and folders must exist on this machine. Files are never modified or
+                  deleted by registration.
                 </p>
-              </label>
+              </div>
             )}
 
-            <div className="form-two-col">
-              {isHfSource ? (
-                <div className="field">
-                  <label className="field-label" htmlFor="hf-vocab-file">
-                    Vocabulary file (ONNX pair)
-                  </label>
-                  <div className="select-wrap">
-                    <select
-                      id="hf-vocab-file"
-                      value={selectedVocabPath}
-                      disabled={!inspection || enabledVocabFiles.length === 0}
-                      onChange={(event) => {
-                        const path = event.target.value;
-                        setSelectedPaths((current) => {
-                          const vocabPaths = new Set(
-                            (inspection?.files ?? [])
-                              .filter((file) => file.role === "vocab")
-                              .map((file) => file.path),
-                          );
-                          const withoutVocab = current.filter(
-                            (selected) => !vocabPaths.has(selected),
-                          );
-                          return path ? [...withoutVocab, path] : withoutVocab;
-                        });
-                      }}
-                    >
-                      <option value="">
-                        {enabledVocabFiles.length === 0 ? "No vocab.json available" : "None"}
-                      </option>
-                      {enabledVocabFiles.map((file) => (
-                        <option key={file.path} value={file.path}>
-                          {file.path}
-                        </option>
-                      ))}
-                    </select>
-                    <span className="select-caret">
-                      <Icon name="chevronDown" size={14} />
-                    </span>
-                  </div>
-                </div>
-              ) : (
-                <label className="field">
-                  <span className="field-label">Optional vocabulary / tokenizer file</span>
-                  <div className="input-with-btn">
-                    <input
-                      type="text"
-                      className="mono"
-                      value={vocabPath}
-                      placeholder="vocab.json or tokenizer.json"
-                      onChange={(event) => setVocabPath(event.target.value)}
-                    />
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => void chooseVocabPath()}
-                    >
-                      Pick…
-                    </button>
-                  </div>
-                </label>
-              )}
-              <label className="field">
-                <span className="field-label">
-                  {isHfSource ? "Optional extra arguments" : "Optional extra sidecar arguments"}
-                </span>
+            <div className="form-grid-2">
+              <label className="stack-xs">
+                <span className="label-md">Display name</span>
                 <input
                   type="text"
-                  className="mono"
-                  value={extraArgs}
-                  placeholder="--beam 5 --hotwords 'my words'"
-                  onChange={(event) => setExtraArgs(event.target.value)}
+                  className="field-input"
+                  value={name}
+                  placeholder="e.g. Burmese News Whisper v3"
+                  onChange={(event) => setName(event.target.value)}
                 />
+              </label>
+              <label className="stack-xs">
+                <span className="label-md">Runtime backend</span>
+                <span className="select-wrap">
+                  <select
+                    id="custom-model-backend"
+                    className="field-input field-select"
+                    value={backend}
+                    onChange={(event) => selectBackend(event.target.value as ModelBackend)}
+                  >
+                    {(isHfSource ? HF_BACKEND_OPTIONS : BACKEND_OPTIONS).map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                  <Icon name="expand_more" size={18} className="select-caret" />
+                </span>
               </label>
             </div>
 
-            <div className="form-actions">
+            {status && (
+              <p
+                className={`body-sm runtime-status runtime-status-${status.tone}`}
+              >
+                <Icon
+                  name={status.tone === "ok" ? "check" : status.tone === "warn" ? "warning" : "info"}
+                  size={15}
+                />
+                <span>{status.text}</span>
+              </p>
+            )}
+
+            <details className="advanced-details">
+              <summary className="label-md muted">
+                Advanced settings (revision pin, custom flags)
+              </summary>
+              <div className="advanced-body">
+                <p className="body-sm muted">
+                  {isHfSource && inspection
+                    ? `Revision pinned to ${inspection.revision_sha.slice(0, 12)}. ` +
+                      "Default validation rules apply; re-check the repository if upstream files change."
+                    : "Default validation rules apply. Pin a specific commit SHA if upstream files change."}
+                </p>
+
+                {backend === "qwen3_asr" && !isHfSource && (
+                  <label className="stack-xs">
+                    <span className="label-md">Projector file (mmproj GGUF)</span>
+                    <div className="input-row">
+                      <input
+                        type="text"
+                        className="field-input mono-sm mono"
+                        value={projectorPath}
+                        placeholder="/path/to/mmproj.gguf"
+                        onChange={(event) => setProjectorPath(event.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-secondary input-row-btn"
+                        onClick={() => void chooseProjectorPath()}
+                      >
+                        <span>Browse…</span>
+                      </button>
+                    </div>
+                    <span className="body-sm muted">
+                      Required for Qwen3-ASR: llama.cpp loads the main GGUF with its multimodal
+                      projector.
+                    </span>
+                  </label>
+                )}
+
+                <div className="form-grid-2">
+                  {isHfSource ? (
+                    <label className="stack-xs">
+                      <span className="label-md">Vocabulary file (ONNX pair)</span>
+                      <span className="select-wrap">
+                        <select
+                          id="hf-vocab-file"
+                          className="field-input field-select"
+                          value={selectedVocabPath}
+                          disabled={!inspection || enabledVocabFiles.length === 0}
+                          onChange={(event) => {
+                            const path = event.target.value;
+                            setSelectedPaths((current) => {
+                              const vocabPaths = new Set(
+                                (inspection?.files ?? [])
+                                  .filter((file) => file.role === "vocab")
+                                  .map((file) => file.path),
+                              );
+                              const withoutVocab = current.filter(
+                                (selected) => !vocabPaths.has(selected),
+                              );
+                              return path ? [...withoutVocab, path] : withoutVocab;
+                            });
+                          }}
+                        >
+                          <option value="">
+                            {enabledVocabFiles.length === 0 ? "No vocab.json available" : "None"}
+                          </option>
+                          {enabledVocabFiles.map((file) => (
+                            <option key={file.path} value={file.path}>
+                              {file.path}
+                            </option>
+                          ))}
+                        </select>
+                        <Icon name="expand_more" size={18} className="select-caret" />
+                      </span>
+                    </label>
+                  ) : (
+                    <label className="stack-xs">
+                      <span className="label-md">Optional vocabulary / tokenizer file</span>
+                      <div className="input-row">
+                        <input
+                          type="text"
+                          className="field-input mono-sm mono"
+                          value={vocabPath}
+                          placeholder="vocab.json or tokenizer.json"
+                          onChange={(event) => setVocabPath(event.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-secondary input-row-btn"
+                          onClick={() => void chooseVocabPath()}
+                        >
+                          <span>Pick…</span>
+                        </button>
+                      </div>
+                    </label>
+                  )}
+                  <label className="stack-xs">
+                    <span className="label-md">
+                      {isHfSource ? "Optional extra arguments" : "Optional extra sidecar arguments"}
+                    </span>
+                    <input
+                      type="text"
+                      className="field-input mono-sm mono"
+                      value={extraArgs}
+                      placeholder="--beam 5 --hotwords 'my words'"
+                      onChange={(event) => setExtraArgs(event.target.value)}
+                    />
+                  </label>
+                </div>
+              </div>
+            </details>
+          </div>
+
+          <footer className="modal-foot">
+            <span className="body-sm muted modal-foot-note">
+              {submitting
+                ? "Saving the model registration…"
+                : repickModel
+                  ? `Re-picking files for ${repickModel.name}.`
+                  : (submitBlockedReason ?? (isHfSource
+                      ? "All files verified for offline execution"
+                      : "Local files are not modified or deleted"))}
+            </span>
+            <div className="row-tight">
               {submitting && isHfSource && repickModelId && updatingModelId === repickModelId && (
-                <button
-                  type="button"
-                  className="btn btn-danger"
-                  onClick={() => onCancel(repickModelId)}
-                >
-                  <Icon name="xCircle" size={14} />
-                  Cancel update
+                <button type="button" className="btn btn-danger btn-sm" onClick={() => onCancel(repickModelId)}>
+                  <span>Cancel update</span>
                 </button>
               )}
               <button
                 type="button"
-                className="btn btn-secondary"
+                className="btn btn-tertiary"
                 onClick={() => {
                   resetForm();
                   setFormOpen(false);
                 }}
                 disabled={submitting}
               >
-                Cancel
+                <span>Cancel</span>
               </button>
               <button
                 type="button"
-                className="btn btn-primary"
+                className="btn btn-primary btn-sm"
                 onClick={() => void handleSubmit()}
                 disabled={!canSubmit}
               >
-                {submitting
-                  ? isHfSource
-                    ? "Adding…"
-                    : "Registering…"
-                  : isHfSource
-                    ? repickModelId
-                      ? "Replace model files"
-                      : "Add model"
-                    : "Register model"}
+                <span>
+                  {submitting
+                    ? isHfSource
+                      ? "Adding…"
+                      : "Registering…"
+                    : isHfSource
+                      ? repickModelId
+                        ? "Replace model files"
+                        : "Register & download"
+                      : "Register model"}
+                </span>
               </button>
             </div>
-          </div>
-        )}
-      </section>
+          </footer>
+        </ModalDialog>
+      )}
 
       {dialogAction && dialogModel && (
         <ModalDialog
-          className="confirm-modal"
-          label="Model action"
+          className="modal-small"
+          labelledBy="model-action-title"
           onEscape={closeDialog}
           escapeEnabled={!dialogBusy}
         >
-            <div className="modal-head">
-              <div className="confirm-title">
-                <span className="confirm-icon">
-                  <Icon name={dialogAction.kind === "uninstall" ? "trash" : "xCircle"} size={17} />
-                </span>
-                <h2>{dialogAction.kind === "uninstall" ? "Uninstall model?" : "Remove custom model?"}</h2>
-              </div>
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={closeDialog}
-                disabled={dialogBusy}
-                aria-label="Close dialog"
-              >
-                <Icon name="close" size={16} />
-              </button>
+          <header className="modal-head">
+            <div className="modal-head-copy">
+              <h2 id="model-action-title" className="modal-title">
+                {dialogAction.kind === "uninstall" ? "Uninstall model?" : "Remove model?"}
+              </h2>
+              <p className="modal-sub">{dialogModel.name}</p>
             </div>
+            <button
+              type="button"
+              className="icon-button"
+              onClick={closeDialog}
+              disabled={dialogBusy}
+              aria-label="Close dialog"
+            >
+              <Icon name="close" size={18} />
+            </button>
+          </header>
 
-            <div className="modal-body">
-              <p className="confirm-model">{dialogModel.name}</p>
-
-              {infoError ? (
-                <p className="dialog-error">{infoError}</p>
-              ) : !installInfo ? (
-                <p className="field-hint">Checking installed files…</p>
-              ) : (
-                <>
-                  {dialogAction.kind === "uninstall" ? (
-                    <>
-                      <p className="dialog-text">
-                        This deletes the downloaded files for this model. The registration stays
-                        and the model can be downloaded again later. Transcripts and job history
-                        are kept.
-                      </p>
-                      {installInfo.directory && (
-                        <div className="path-box mono">
-                          <span className="path-label">Folder</span>
-                          {installInfo.directory}
-                        </div>
-                      )}
-                      <p className="dialog-text">
-                        Disk space to free:{" "}
-                        <strong className="mono">
-                          {installInfo.disk_bytes > 0
-                            ? formatBytes(installInfo.disk_bytes)
-                            : "no files found on disk"}
-                        </strong>
-                      </p>
-                      {!installInfo.installed && (
-                        <p className="field-hint">
-                          This model is already uninstalled; confirming only clears its install
-                          state.
-                        </p>
-                      )}
-                    </>
-                  ) : (
-                    <>
-                      {dialogModel.source_kind === "hf_download" ? (
-                        <>
-                          <p className="dialog-text">
-                            This removes the registration and deletes the model&apos;s app-owned
-                            downloaded files. Local files elsewhere are not touched. Transcripts
-                            are kept, but job history loses the link to this model.
-                          </p>
-                          {installInfo.directory && (
-                            <div className="path-box mono">
-                              <span className="path-label">App-owned folder (deleted)</span>
-                              {installInfo.directory}
-                            </div>
-                          )}
-                        </>
-                      ) : (
-                        <>
-                          <p className="dialog-text">
-                            This removes the custom model registration. Your local model files are
-                            not deleted. Transcripts are kept, but job history loses the link to
-                            this model.
-                          </p>
-                          {installInfo.directory && (
-                            <div className="path-box mono">
-                              <span className="path-label">Model path (not deleted)</span>
-                              {installInfo.directory}
-                            </div>
-                          )}
-                        </>
-                      )}
-                    </>
-                  )}
-
-                  {installInfo.busy_reason && (
-                    <p className="dialog-warning">
-                      In use: {installInfo.busy_reason}. Wait for it to finish, then try again.
+          <div className="modal-body">
+            {infoError ? (
+              <p className="body-sm error-text">{infoError}</p>
+            ) : !installInfo ? (
+              <p className="body-sm muted">Checking installed files…</p>
+            ) : (
+              <>
+                {dialogAction.kind === "uninstall" ? (
+                  <>
+                    <p className="body-md">
+                      This deletes the downloaded files for this model. The registration stays and
+                      the model can be downloaded again later. Transcripts and job history are
+                      kept.
                     </p>
-                  )}
-                  {dialogError && <p className="dialog-error">{dialogError}</p>}
-                </>
-              )}
-            </div>
+                    {installInfo.directory && (
+                      <div className="path-box">
+                        <span className="label-sm muted">Folder</span>
+                        <span className="mono-sm mono-muted-strong break-all">
+                          {installInfo.directory}
+                        </span>
+                      </div>
+                    )}
+                    <p className="body-md">
+                      Disk space to free:{" "}
+                      <strong className="mono strong">
+                        {installInfo.disk_bytes > 0
+                          ? formatBytes(installInfo.disk_bytes)
+                          : "no files found on disk"}
+                      </strong>
+                    </p>
+                    {!installInfo.installed && (
+                      <p className="body-sm muted">
+                        This model is already uninstalled; confirming only clears its install state.
+                      </p>
+                    )}
+                  </>
+                ) : dialogModel.source_kind === "hf_download" ? (
+                  <>
+                    <p className="body-md">
+                      This removes the registration and deletes the model&apos;s app-owned downloaded
+                      files. Local files elsewhere are not touched. Transcripts are kept, but job
+                      history loses the link to this model.
+                    </p>
+                    {installInfo.directory && (
+                      <div className="path-box">
+                        <span className="label-sm muted">App-owned folder (deleted)</span>
+                        <span className="mono-sm mono-muted-strong break-all">
+                          {installInfo.directory}
+                        </span>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <p className="body-md">
+                      This removes the custom model registration. Your local model files are not
+                      deleted. Transcripts are kept, but job history loses the link to this model.
+                    </p>
+                    {installInfo.directory && (
+                      <div className="path-box">
+                        <span className="label-sm muted">Model path (not deleted)</span>
+                        <span className="mono-sm mono-muted-strong break-all">
+                          {installInfo.directory}
+                        </span>
+                      </div>
+                    )}
+                  </>
+                )}
 
-            <div className="modal-foot">
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={closeDialog}
-                disabled={dialogBusy}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="btn btn-danger"
-                onClick={() => void confirmDialog()}
-                disabled={dialogBusy || !installInfo || installInfo.in_use}
-              >
+                {installInfo.busy_reason && (
+                  <div className="notice notice-warning notice-inline">
+                    <Icon name="warning" size={15} className="warning-icon" />
+                    <span className="body-sm">
+                      In use: {installInfo.busy_reason}. Wait for it to finish, then try again.
+                    </span>
+                  </div>
+                )}
+                {dialogError && <p className="body-sm error-text">{dialogError}</p>}
+              </>
+            )}
+          </div>
+
+          <footer className="modal-foot modal-foot-end">
+            <button
+              type="button"
+              className="btn btn-tertiary"
+              onClick={closeDialog}
+              disabled={dialogBusy}
+            >
+              <span>Cancel</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger btn-sm"
+              onClick={() => void confirmDialog()}
+              disabled={dialogBusy || !installInfo || installInfo.in_use}
+            >
+              <span>
                 {dialogBusy
                   ? dialogAction.kind === "uninstall"
                     ? "Uninstalling…"
@@ -1258,8 +1499,9 @@ export default function ModelsView({
                   : dialogAction.kind === "uninstall"
                     ? "Uninstall model"
                     : "Remove model"}
-              </button>
-            </div>
+              </span>
+            </button>
+          </footer>
         </ModalDialog>
       )}
     </>

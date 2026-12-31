@@ -1,106 +1,191 @@
-import { basename, formatDateTime, formatTimestamp, statusLabel } from "../api";
-import type { JobStatus, TranscriptionJob } from "../types";
-import Icon, { type IconName } from "./Icon";
+import { useMemo, useState } from "react";
+
+import { basename, formatDateTime, formatDuration, statusLabel } from "../api";
+import type { Theme } from "../theme";
+import type { JobStatus, ProgressEvent, TranscriptionJob } from "../types";
+import ContextHeader from "./ContextHeader";
+import Icon from "./Icon";
 
 interface Props {
   jobs: TranscriptionJob[];
   loading: boolean;
+  selectedJobId: string | null;
+  progress: Record<string, ProgressEvent>;
+  theme: Theme;
+  onToggleTheme: () => void;
   onOpenJob: (jobId: string) => void;
   onRefresh: () => void;
 }
 
-const STATUS_ICONS: Record<JobStatus, IconName> = {
-  queued: "clock",
-  preprocessing: "sliders",
-  transcribing: "waveform",
-  merging: "layers",
-  completed: "fileAudio",
-  failed: "alertTriangle",
-  cancelled: "xCircle",
-};
+const TERMINAL_STATUSES: JobStatus[] = ["completed", "failed", "cancelled"];
 
-function statusSubline(job: TranscriptionJob): string {
-  if (job.status === "failed" && job.error) return job.error;
-  switch (job.status) {
-    case "queued":
-      return "Waiting in local queue";
-    case "preprocessing":
-      return "Transcoding to 16 kHz mono";
-    case "transcribing":
-      return "Transcribing audio chunks";
-    case "merging":
-      return "De-duplicating chunk overlaps";
-    case "completed":
-      return "Transcription completed (open to review and edit)";
-    case "failed":
-      return "Transcription failed";
-    case "cancelled":
-      return "Cancelled";
-    default:
-      return statusLabel(job.status);
-  }
+function isTerminal(status: JobStatus): boolean {
+  return TERMINAL_STATUSES.includes(status);
 }
 
-export default function JobsHistory({ jobs, loading, onOpenJob, onRefresh }: Props) {
+function StatusBadge({ job, percent }: { job: TranscriptionJob; percent: number | null }) {
+  if (job.status === "completed") {
+    return (
+      <span className="badge badge-success">
+        <Icon name="check_circle" size={13} />
+        <span className="label-sm">Completed</span>
+      </span>
+    );
+  }
+  if (job.status === "failed") {
+    return (
+      <span className="badge badge-error">
+        <Icon name="error" size={13} />
+        <span className="label-sm">Failed</span>
+      </span>
+    );
+  }
+  if (job.status === "cancelled") {
+    return (
+      <span className="badge badge-status">
+        <span className="label-sm">Cancelled</span>
+      </span>
+    );
+  }
+  return (
+    <span className="badge badge-accent">
+      <span className="badge-dot" aria-hidden="true" />
+      <span className="label-sm">
+        {percent !== null ? `Running · ${percent}%` : statusLabel(job.status)}
+      </span>
+    </span>
+  );
+}
+
+export default function JobsHistory({
+  jobs,
+  loading,
+  selectedJobId,
+  progress,
+  theme,
+  onToggleTheme,
+  onOpenJob,
+  onRefresh,
+}: Props) {
+  const [filter, setFilter] = useState("");
+  const query = filter.trim().toLowerCase();
+  const filtered = useMemo(
+    () =>
+      query === ""
+        ? jobs
+        : jobs.filter((job) => basename(job.source_path).toLowerCase().includes(query)),
+    [jobs, query],
+  );
+  const countLabel =
+    query === ""
+      ? `Showing ${jobs.length} local job${jobs.length === 1 ? "" : "s"}`
+      : `Showing ${filtered.length} of ${jobs.length} local jobs`;
+
   return (
     <>
-      <div className="page-head">
-        <div>
-          <h1>Jobs history</h1>
-          <p className="page-sub">
-            All local transcription jobs, newest first. Click any job to open it in the Transcribe
-            editor.
-          </p>
-        </div>
-        <div className="page-actions">
-          <button type="button" className="btn btn-secondary" onClick={onRefresh} disabled={loading}>
-            <Icon name="refresh" size={15} />
-            {loading ? "Refreshing…" : "Refresh"}
-          </button>
-        </div>
-      </div>
+      <ContextHeader
+        title="Jobs"
+        subtitle="Local transcription history"
+        theme={theme}
+        onToggleTheme={onToggleTheme}
+      >
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          onClick={onRefresh}
+          disabled={loading}
+        >
+          <Icon name="refresh" size={16} className={loading ? "spin" : undefined} />
+          <span>{loading ? "Refreshing…" : "Refresh"}</span>
+        </button>
+      </ContextHeader>
 
-      {jobs.length === 0 ? (
-        <div className="empty-card">
-          <span className="empty-icon">
-            <Icon name="history" size={22} />
-          </span>
-          <h3>No transcription jobs yet</h3>
-          <p>
-            Start one from the Transcribe tab. Completed and failed jobs stay here on this device
-            so you can reopen or export them later.
-          </p>
+      <main className="page">
+        <div className="page-filter-row">
+          <div className="search-field">
+            <Icon name="search" size={16} className="search-icon" />
+            <input
+              type="search"
+              className="field-input field-input-sm search-input"
+              aria-label="Filter jobs by filename"
+              placeholder="Filter by filename…"
+              value={filter}
+              onChange={(event) => setFilter(event.target.value)}
+            />
+          </div>
+          <span className="body-sm muted">{countLabel}</span>
         </div>
-      ) : (
-        <ul className="job-list">
-          {jobs.map((job) => (
-            <li key={job.id}>
-              <button
-                type="button"
-                className={`job-row job-${job.status}`}
-                onClick={() => onOpenJob(job.id)}
-              >
-                <span className="job-icon">
-                  <Icon name={STATUS_ICONS[job.status]} size={19} />
-                </span>
-                <span className="job-main">
-                  <span className="job-name">{basename(job.source_path)}</span>
-                  <span className={`job-sub ${job.status === "failed" ? "is-error" : ""}`}>
-                    {statusSubline(job)}
-                  </span>
-                </span>
-                <span className="mono job-duration">
-                  {job.duration_ms !== null ? formatTimestamp(job.duration_ms) : "-"}
-                </span>
-                <span className="mono job-date">{formatDateTime(job.created_at)}</span>
-                <span className={`pill pill-dot job-status status-${job.status}`}>
-                  {statusLabel(job.status)}
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
+
+        {jobs.length === 0 ? (
+          <div className="empty-card">
+            <span className="empty-card-icon">
+              <Icon name="history" size={22} />
+            </span>
+            <h3 className="title-md">No transcription jobs yet</h3>
+            <p className="body-sm muted">
+              Start one from the Transcribe view. Completed and failed jobs stay here on this
+              device so you can reopen or export them later.
+            </p>
+          </div>
+        ) : filtered.length === 0 ? (
+          <div className="empty-card">
+            <span className="empty-card-icon">
+              <Icon name="search" size={22} />
+            </span>
+            <h3 className="title-md">No jobs match “{filter.trim()}”</h3>
+            <p className="body-sm muted">Try a different part of the file name.</p>
+          </div>
+        ) : (
+          <div className="list-card">
+            {filtered.map((job) => {
+              const rawPercent = progress[job.id]?.percent ?? null;
+              const percent =
+                rawPercent !== null && rawPercent >= 0
+                  ? Math.min(100, Math.round(rawPercent))
+                  : null;
+              const date = formatDateTime(job.created_at).slice(0, 10);
+              const duration = formatDuration(job.duration_ms);
+              const subParts = duration === "-" ? [date] : [duration, date];
+              const terminal = isTerminal(job.status);
+              const isSelected = selectedJobId === job.id;
+              return (
+                <div key={job.id} className={`list-row${isSelected ? " is-selected" : ""}`}>
+                  <div className="list-row-main">
+                    <div className="list-row-title">
+                      <span className="title-md break-all">{basename(job.source_path)}</span>
+                      <StatusBadge job={job} percent={percent} />
+                      {isSelected && <span className="label-sm accent-ink">Currently open</span>}
+                    </div>
+                    <p className="body-sm muted">
+                      <span className="mono-sm">{subParts.join(" · ")}</span>
+                    </p>
+                    {job.status === "failed" && (
+                      <p className="body-sm error-text">
+                        {(job.error ?? "").trim() || "Transcription failed without a message."}
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${
+                      job.status === "completed" && isSelected ? "btn-primary" : "btn-secondary"
+                    }`}
+                    onClick={() => onOpenJob(job.id)}
+                  >
+                    <span>
+                      {!terminal
+                        ? "View progress"
+                        : job.status === "failed"
+                          ? "Inspect error"
+                          : "Open transcript"}
+                    </span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </main>
     </>
   );
 }

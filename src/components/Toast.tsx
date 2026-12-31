@@ -17,20 +17,25 @@ const DEFAULT_TITLE: Record<ToastData["kind"], string> = {
   info: "Notice",
 };
 
+const TOAST_ICON: Record<ToastData["kind"], string> = {
+  success: "check_circle",
+  error: "error",
+  info: "info",
+};
+
 export default function Toast({ toast, onDismiss }: Props) {
   if (!toast) return null;
-  const icon = toast.kind === "success" ? "checkCircle" : toast.kind === "error" ? "xCircle" : "info";
   return (
     <div className={`toast toast-${toast.kind}`} role={toast.kind === "error" ? "alert" : "status"}>
       <span className="toast-icon">
-        <Icon name={icon} size={18} />
+        <Icon name={TOAST_ICON[toast.kind]} size={18} />
       </span>
       <div className="toast-body">
         <strong>{toast.title ?? DEFAULT_TITLE[toast.kind]}</strong>
         <span className="toast-detail">{toast.message}</span>
       </div>
-      <button type="button" className="toast-close" onClick={onDismiss} aria-label="Dismiss">
-        <Icon name="close" size={14} />
+      <button type="button" className="icon-button toast-close" onClick={onDismiss} aria-label="Dismiss">
+        <Icon name="close" size={16} />
       </button>
     </div>
   );
