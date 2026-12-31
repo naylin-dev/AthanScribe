@@ -35,3 +35,8 @@ export function themeToggleLabel(theme: Theme): string {
 export function themeToggleText(theme: Theme): string {
   return theme === "light" ? "Dark" : "Light";
 }
+
+/** Name of the active theme as shown on the workspace theme toggle. */
+export function themeName(theme: Theme): string {
+  return theme === "light" ? "Warm Ivory" : "Inkwell Studio";
+}
