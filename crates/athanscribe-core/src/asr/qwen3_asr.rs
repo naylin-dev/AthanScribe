@@ -592,7 +592,7 @@ mod tests {
     use std::process::Command;
 
     const STUB_SERVER: &str = r#"#!/usr/bin/env python3
-import argparse, json, os, sys, time
+import argparse, json, os, socketserver, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 parser = argparse.ArgumentParser()
@@ -691,7 +691,16 @@ class Handler(BaseHTTPRequestHandler):
         except BrokenPipeError:
             pass
 
-server = ThreadingHTTPServer((args.host, args.port), Handler)
+class FastHTTPServer(ThreadingHTTPServer):
+    def server_bind(self):
+        # HTTPServer.server_bind does a reverse-DNS getfqdn() lookup, which can
+        # stall CI runners; the stub only needs the local socket listening.
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = host
+        self.server_port = port
+
+server = FastHTTPServer((args.host, args.port), Handler)
 if args.port_file:
     with open(args.port_file, "w") as fh:
         fh.write(str(server.server_address[1]))
