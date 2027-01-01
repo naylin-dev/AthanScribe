@@ -5,7 +5,7 @@ AthanScribe has two frontend test runners: the existing Node test runner for pur
 ## Commands
 
 - `npm test` — runs the Node suite and the UI suite sequentially through the cross-platform orchestrator. Both suites always execute even if the first one fails, and the command exits non-zero if either suite fails.
-- `npm run test:node` — runs only the Node tests under `tests/` (`node --test`).
+- `npm run test:node` — runs only the Node tests under `tests/` through the Node test runner (`node --test` on discovered `*.test.mjs`, `*.test.js`, and `*.test.cjs` files).
 - `npm run test:typecheck` — type-checks test setup, test files, and the Vitest configuration with strict TypeScript settings.
 - `npm run test:ui` — runs the test type-check and then the non-watch Vitest suite.
 - `npm run build` — unchanged production TypeScript check and Vite build.
