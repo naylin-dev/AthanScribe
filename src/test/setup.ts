@@ -30,6 +30,7 @@ afterEach(() => {
   cleanup();
   document.body.replaceChildren();
   vi.useRealTimers();
+  vi.restoreAllMocks();
   resetTauriMocks();
   resetLayoutMocks();
 });
