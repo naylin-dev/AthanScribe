@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
 
-const read = (path) => readFile(new URL(`../${path}`, import.meta.url), "utf8");
+const read = async (path) =>
+  (await readFile(new URL(`../${path}`, import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 
 const releaseWorkflow = await read(".github/workflows/release.yml");
 const ciWorkflow = await read(".github/workflows/ci.yml");
@@ -117,7 +118,9 @@ async function runPreflight(envOverrides = {}) {
   await mkdir(binDir);
   await mkdir(runnerTemp);
   const stubPath = join(binDir, "gh");
+  const scriptPath = join(root, "preflight.sh");
   await writeFile(stubPath, STUB_GH);
+  await writeFile(scriptPath, targetPreflightScript);
   await chmod(stubPath, 0o755);
   const env = {
     ...process.env,
@@ -137,7 +140,7 @@ async function runPreflight(envOverrides = {}) {
     ...envOverrides,
   };
   try {
-    const result = spawnSync("bash", ["-c", targetPreflightScript], {
+    const result = spawnSync("bash", ["preflight.sh"], {
       env,
       cwd: root,
       encoding: "utf8",

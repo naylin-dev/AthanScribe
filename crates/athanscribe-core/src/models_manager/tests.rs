@@ -51,6 +51,25 @@ fn make_symlink(original: &Path, link: &Path) -> bool {
     }
 }
 
+/// Remove a symlink to a directory portably (Windows needs remove_dir).
+fn remove_directory_symlink(link: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        std::fs::remove_dir(link)
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::remove_file(link)
+    }
+}
+
+/// Compare a recorded path string against an expected path across separators.
+fn assert_same_path(actual: Option<&str>, expected: &Path) {
+    let actual = actual.expect("recorded path").replace('\\', "/");
+    let expected = expected.to_string_lossy().replace('\\', "/");
+    assert_eq!(actual, expected);
+}
+
 fn test_entry(bytes: &[u8], sha256: Option<String>, url: &str) -> ModelCatalogEntry {
     ModelCatalogEntry {
         model_id: "test-model".to_string(),
@@ -1156,7 +1175,7 @@ fn uninstall_refuses_non_catalog_and_unsafe_paths() {
         assert!(matches!(err, CoreError::Model(message) if message.contains("symbolic link")));
         assert!(outside.join("freococo.onnx").exists());
         assert!(db.get_model(model_id).expect("row").installed);
-        std::fs::remove_file(&symlink_dir).expect("remove symlink");
+        remove_directory_symlink(&symlink_dir).expect("remove symlink");
     } else {
         eprintln!("skipping symlink assertion: platform could not create a symlink");
     }
@@ -1911,14 +1930,8 @@ async fn hf_download_model_downloads_pinned_files_records_checksums_and_verifies
     assert_eq!(std::fs::read(&vocab_path).expect("vocab"), vocab_bytes);
 
     assert!(stored.installed);
-    assert_eq!(
-        stored.model_path.as_deref(),
-        Some(main_path.to_string_lossy().as_ref())
-    );
-    assert_eq!(
-        stored.vocab_path.as_deref(),
-        Some(vocab_path.to_string_lossy().as_ref())
-    );
+    assert_same_path(stored.model_path.as_deref(), &main_path);
+    assert_same_path(stored.vocab_path.as_deref(), &vocab_path);
     let expected_total = (main_bytes.len() + vocab_bytes.len()) as u64;
     assert_eq!(stored.size_bytes, Some(expected_total));
     assert_eq!(stored.sha256.as_deref(), Some(main_sha.as_str()));
@@ -2343,7 +2356,7 @@ fn hf_download_remove_deletes_app_folder_and_row_and_refuses_unsafe_paths() {
         );
         assert!(outside.join("model.gguf").exists());
         assert!(db.get_model(&model2.id).is_ok());
-        std::fs::remove_file(&dir2).expect("remove symlink");
+        remove_directory_symlink(&dir2).expect("remove symlink");
     }
     std::fs::create_dir_all(&dir2).expect("dir2");
 
@@ -3092,13 +3105,13 @@ async fn hf_repick_updates_existing_model_record_for_vanished_files() {
         "actual vocab checksum is recorded"
     );
     assert!(updated.installed);
-    assert_eq!(
+    assert_same_path(
         updated.model_path.as_deref(),
-        Some(model_dir.join("onnx").join("new-model.onnx").to_string_lossy().as_ref())
+        &model_dir.join("onnx").join("new-model.onnx"),
     );
-    assert_eq!(
+    assert_same_path(
         updated.vocab_path.as_deref(),
-        Some(model_dir.join("vocab_new.json").to_string_lossy().as_ref())
+        &model_dir.join("vocab_new.json"),
     );
     assert_eq!(
         std::fs::read(model_dir.join("onnx").join("new-model.onnx")).expect("new main"),

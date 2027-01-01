@@ -965,6 +965,8 @@ mod tests {
 
     const STUB_SCRIPT: &str = r#"
 import argparse, json, sys
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
 parser = argparse.ArgumentParser()
 parser.add_argument("--audio")
 parser.add_argument("--model", default=None)
