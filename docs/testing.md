@@ -35,6 +35,43 @@ Mock at the external Tauri boundary, not at internal `api.ts` helpers.
 
 The actual mocked modules are `@tauri-apps/api/core`, `@tauri-apps/api/event`, `@tauri-apps/api/webview`, and the process, dialog, opener, os, and updater plugins. Extend this list only when the frontend import graph actually needs another API.
 
+### Tauri event mocks (`src/test/tauriMocks.ts`)
+
+Event listening is mocked in-memory so components can be exercised without a Tauri runtime:
+
+- `listen(eventName, handler)` (through `listenMock`) returns a Promise resolving to a `vi.fn` unlisten function. Calling `unlisten` marks the subscription inactive, removes it, and stops later delivery. The call count stays observable, and repeated calls are safe/idempotent.
+- Only currently active subscribers for the matching event name receive emissions. Multiple handlers per event are independent, other event names are isolated, and events emitted before a subscription are not replayed.
+- `emitTauriEvent<T>(eventName, payload)` delivers `{ event, id, payload }` to active listeners for that event name. The payload type is inferred from the argument.
+- `getActiveEventListenerCount(eventName?)` reports the number of active listeners, optionally scoped to one event name.
+- Components that subscribe via `listen` must still call their unlisten function in their effect cleanup; tests can assert `getActiveEventListenerCount(...)` returns to 0 after unmount.
+- Event subscriptions are cleared and reinstalled by `resetTauriMocks()` before and after every test, so listeners never leak between tests even when a test fails.
+
+### Fake timers (`src/test/timers.ts`)
+
+Use these helpers instead of calling `vi.useFakeTimers()` directly so timer state is cleaned up deterministically:
+
+- `enableFakeTimers({ now? })` — enable Vitest fake timers, optionally at a fixed clock.
+- `advanceTimersByTime(ms)`, `advanceTimersByTimeAsync(ms)`, `runAllTimers()`, `runAllTimersAsync()`, `setSystemTime(time)` — deterministic timer and clock control.
+- `pendingTimerCount()` — number of pending fake timers; returns `0` while real timers are active.
+- `restoreTestTimers()` — clears pending fake timers and restores real timers. Called automatically in `afterEach`, so fake timers never leak even when a test throws after scheduling work.
+
+### ResizeObserver mock (`src/test/resizeObserver.ts`)
+
+jsdom has no `ResizeObserver`, so the setup installs a controllable global double:
+
+- `new ResizeObserver(callback)` registers a mock observer supporting `observe`, `unobserve`, and `disconnect` for multiple observers and targets.
+- `notifyResizeObserver(target, { contentRect? })` calls each observer watching `target` with a single entry containing `target` and a full `contentRect` (defaults to `{ x: 0, y: 0, width: 100, height: 20 }`, overridable per call) plus empty box-size arrays. Returns the number of observers notified.
+- `getActiveResizeObservers()` and `getObservedResizeTargets(observer)` inspect current mock state.
+- `resetResizeObserverMock()` clears observers and targets; called automatically before and after each test. `installResizeObserverMock()` / `restoreResizeObserverMock()` run in `beforeAll` / `afterAll`.
+
+### Failure cleanup
+
+Each seam resets in `afterEach` even when a test fails or throws, and the contract tests verify this with `it.fails` tests followed by cleanup assertions. If you add a new global seam, wire its reset into `src/test/setup.ts` in both `beforeEach` and `afterEach`, and add a failing-then-cleanup contract test.
+
+### TranscriptEditor smoke (`src/components/TranscriptEditor.test.tsx`)
+
+The editor smoke test renders `TranscriptEditor` with supplied transcript data and mocks only the Tauri `invoke` boundary (`update_segment_text`). It verifies the rendered segment and accessible controls, that saving an edit invokes `update_segment_text` with `{ segmentId, editedText }`, and that the successful save shows the updated text and saved status. Unsaved-edit protection, revision conflict handling, and the U1 save coordinator are intentionally out of scope.
+
 ### Layout and visibility mocks (`src/test/layoutMocks.ts`)
 
 jsdom has no layout engine, so the setup installs deterministic `getClientRects`, `getBoundingClientRect`, and `checkVisibility` behavior with predictable defaults:
@@ -51,8 +88,8 @@ jsdom has no layout engine, so the setup installs deterministic `getClientRects`
 
 ### Setup lifecycle (`src/test/setup.ts`)
 
-`beforeAll` installs layout mocks once per test file. `beforeEach` resets Tauri and layout mocks. `afterEach` runs Testing Library cleanup, clears the document body, restores real timers, and resets mocks/overrides even when a test fails. `afterAll` restores the original jsdom prototype methods.
+`beforeAll` installs layout mocks and the ResizeObserver double once per test file. `beforeEach` resets Tauri command/event/plugin mocks, layout overrides, and ResizeObserver state. `afterEach` runs Testing Library cleanup, clears the document body, restores real timers, and resets mocks/overrides even when a test fails. `afterAll` restores the original jsdom prototype methods and ResizeObserver global.
 
 ## Scope boundaries
 
-T1 covers only the DOM test foundation and existing-behavior smoke tests (ModalDialog in this slice). Do not fix component defects or add unsaved-edit/save-coordinator/export/virtualization behavior as part of the test-stack work; later PRs add their own behavior tests on these seams.
+T1 covers only the DOM test foundation and existing-behavior smoke tests (ModalDialog and TranscriptEditor in this slice). Do not fix component defects or add unsaved-edit/save-coordinator/export/virtualization behavior as part of the test-stack work; later PRs add their own behavior tests on these seams.

@@ -126,4 +126,16 @@ describe("layout mock helpers", () => {
     resetLayoutMocks();
     expect(isElementVisible(element)).toBe(true);
   });
+
+  const failedLayoutElement = document.createElement("div");
+
+  it.fails("leaves a layout override active when a test throws", () => {
+    setElementVisibility(failedLayoutElement, false);
+    expect(isElementVisible(failedLayoutElement)).toBe(false);
+    throw new Error("expected test failure");
+  });
+
+  it("clears layout overrides after a failing test", () => {
+    expect(isElementVisible(failedLayoutElement)).toBe(true);
+  });
 });

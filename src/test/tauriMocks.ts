@@ -13,7 +13,23 @@ export type TauriCommandHandler<TResult = unknown> = (
   args: TauriCommandArgs,
 ) => TResult | Promise<TResult>;
 
+export interface TauriEvent<T> {
+  event: string;
+  id: number;
+  payload: T;
+}
+
+export type TauriEventHandler<T> = (event: TauriEvent<T>) => void;
+
+interface EventSubscription {
+  eventName: string;
+  handler: TauriEventHandler<unknown>;
+  active: boolean;
+}
+
 const commandHandlers = new Map<string, TauriCommandHandler>();
+let eventSubscriptions = new Set<EventSubscription>();
+let nextEventId = 1;
 
 export const invokeMock = vi.mocked(invoke);
 export const listenMock = vi.mocked(listen);
@@ -40,6 +56,22 @@ function installInvokeImplementation(): void {
   }) as unknown as typeof invoke);
 }
 
+function installListenImplementation(): void {
+  eventSubscriptions = new Set<EventSubscription>();
+  nextEventId = 1;
+  listenMock.mockReset();
+  listenMock.mockImplementation(((eventName: string, handler: TauriEventHandler<unknown>) => {
+    const subscription: EventSubscription = { eventName, handler, active: true };
+    eventSubscriptions.add(subscription);
+    const unlisten: UnlistenFn = vi.fn(async () => {
+      if (!subscription.active) return;
+      subscription.active = false;
+      eventSubscriptions.delete(subscription);
+    });
+    return Promise.resolve(unlisten);
+  }) as unknown as typeof listen);
+}
+
 function createUnlisten(): UnlistenFn {
   return async () => {};
 }
@@ -48,6 +80,30 @@ function createWebviewStub(): ReturnType<typeof getCurrentWebview> {
   return {
     onDragDropEvent: vi.fn(async () => createUnlisten()),
   } as unknown as ReturnType<typeof getCurrentWebview>;
+}
+
+/**
+ * Emit a typed Tauri event payload to the currently active listeners for that
+ * event name. Emissions before subscription are not replayed.
+ */
+export function emitTauriEvent<T>(eventName: string, payload: T): void {
+  const event: TauriEvent<T> = { event: eventName, id: nextEventId++, payload };
+  for (const subscription of [...eventSubscriptions]) {
+    if (subscription.active && subscription.eventName === eventName) {
+      subscription.handler(event as TauriEvent<unknown>);
+    }
+  }
+}
+
+/** Number of currently active event listeners, optionally filtered by event name. */
+export function getActiveEventListenerCount(eventName?: string): number {
+  let count = 0;
+  for (const subscription of eventSubscriptions) {
+    if (subscription.active && (eventName === undefined || subscription.eventName === eventName)) {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 /**
@@ -80,15 +136,13 @@ export function clearTauriCommands(): void {
 }
 
 /**
- * Reset all Tauri boundary mocks and their default implementations.
+ * Reset all Tauri boundary mocks, event listeners, and default implementations.
  * Invoked automatically before and after each UI test.
  */
 export function resetTauriMocks(): void {
   commandHandlers.clear();
   installInvokeImplementation();
-
-  listenMock.mockReset();
-  listenMock.mockResolvedValue(createUnlisten() as Awaited<ReturnType<typeof listen>>);
+  installListenImplementation();
 
   openDialogMock.mockReset();
   openDialogMock.mockResolvedValue(null);
