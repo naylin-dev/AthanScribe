@@ -9,7 +9,7 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# Least privilege for the default GITHUB_TOKEN: both jobs only need to read
+# Least privilege for the default GITHUB_TOKEN: jobs only need to read
 # the repository (checkout); caches use the runner's runtime token.
 permissions:
   contents: read
@@ -19,24 +19,65 @@ env:
 
 jobs:
   rust:
-    name: Rust check and core tests
-    # The prebuilt ONNX Runtime static library that `ort-sys` downloads needs
-    # glibc 2.38+ symbols (__isoc23_strtol*) and a GCC 13+ libstdc++
-    # (_M_replace_cold), which Ubuntu 22.04 does not provide; 24.04 does.
-    runs-on: ubuntu-24.04
+    name: Rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The prebuilt ONNX Runtime static library that `ort-sys` downloads
+        # needs glibc 2.38+ symbols (__isoc23_strtol*) and a GCC 13+
+        # libstdc++ (_M_replace_cold), which Ubuntu 22.04 does not provide;
+        # 24.04 does.
+        os: [ubuntu-24.04, macos-latest, windows-latest]
     steps:
       # This repository uses the SHA-256 git object format. actions/checkout
       # v6+ detects it via the API and runs `git init --object-format=sha256`;
       # v4 inits a SHA-1 repo and fails fetching SHA-256 commits.
       - uses: actions/checkout@v7
 
-      - name: Install Linux system dependencies (Tauri v2, ffmpeg)
+      # Node runs the cross-platform tool/native-library preflight validation.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Linux system dependencies (Tauri v2, ffmpeg, jq)
+        if: runner.os == 'Linux'
+        shell: bash
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential curl wget file libssl-dev libgtk-3-dev \
             libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
-            patchelf libxdo-dev pkg-config ffmpeg
+            patchelf libxdo-dev pkg-config ffmpeg jq python3
+
+      - name: Install macOS ffmpeg
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            brew install ffmpeg
+          fi
+
+      - name: Prepare Windows test tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          choco install ffmpeg jq -y --no-progress
+          "C:\Program Files\Git\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $python = (Get-Command python).Source
+          $python3 = Join-Path (Split-Path $python) "python3.exe"
+          if (-not (Test-Path $python3)) {
+            Copy-Item $python $python3
+          }
+
+      - name: Preflight tools and native libraries
+        run: node scripts/preflight-ci-tools.mjs
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -49,15 +90,19 @@ jobs:
       - name: Check workspace
         run: cargo check --workspace
 
-      - name: Test core crate
-        run: cargo test -p athanscribe-core
+      - name: Test workspace
+        run: cargo test --workspace
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
   frontend:
-    name: Frontend build
-    runs-on: ubuntu-22.04
+    name: Frontend (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
     steps:
       # This repository uses the SHA-256 git object format. actions/checkout
       # v6+ detects it via the API and runs `git init --object-format=sha256`;
@@ -68,6 +113,45 @@ jobs:
         with:
           node-version: 22
           cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Linux system dependencies (Tauri v2, ffmpeg, jq)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential curl wget file libssl-dev libgtk-3-dev \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            patchelf libxdo-dev pkg-config ffmpeg jq python3
+
+      - name: Install macOS ffmpeg
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            brew install ffmpeg
+          fi
+
+      - name: Prepare Windows test tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          choco install ffmpeg jq -y --no-progress
+          "C:\Program Files\Git\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $python = (Get-Command python).Source
+          $python3 = Join-Path (Split-Path $python) "python3.exe"
+          if (-not (Test-Path $python3)) {
+            Copy-Item $python $python3
+          }
+
+      - name: Preflight tools and native libraries
+        run: node scripts/preflight-ci-tools.mjs
 
       - name: Install dependencies
         run: npm ci

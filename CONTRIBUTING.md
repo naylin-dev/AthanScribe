@@ -21,10 +21,10 @@ the codebase and model catalog healthy.
   - Linux: `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`,
     `librsvg2-dev`, `patchelf`, `libssl-dev`, `libxdo-dev`, `build-essential`
   - Windows: WebView2 (preinstalled on Windows 10/11) and the MSVC toolchain
-- **Python 3.10+** (optional): ONNX CTC and TinyASR models run natively in
-  Rust via `ort` and `tinyasr`; Python is only needed for the sidecar backends
-  (`seamless`, `gguf`, Whisper ONNX without a vocab, custom sidecars) and their
-  tests
+- **Python 3.10+**: required for sidecar tests and the sidecar backends
+  (`seamless`, `gguf`, Whisper ONNX without a vocab, custom sidecars); CI
+  installs it on all three operating systems. ONNX CTC and TinyASR models run
+  natively in Rust via `ort` and `tinyasr` without Python
 
 ## Repository layout
 
@@ -41,13 +41,18 @@ Run these before opening a pull request:
 
 ```sh
 cargo check --workspace        # type-check every Rust crate
-cargo test -p athanscribe-core # core unit/integration tests
+cargo test --workspace         # core and desktop app tests
 npm ci && npm test && npm run build # frontend tests, TypeScript check + Vite production build
 ```
 
 ffmpeg-dependent tests skip themselves when `ffprobe`/`ffmpeg` are missing and
 Python-dependent sidecar checks skip when `python3` is missing, so install the
-prerequisites above to exercise the full suite.
+prerequisites above to exercise the full suite. CI installs or prepares
+`ffmpeg`, `ffprobe`, `python3`, `bash`, `jq`, and the Linux Tauri/GTK/WebKit
+packages on Ubuntu 24.04, macOS, and Windows, validates them with
+`node scripts/preflight-ci-tools.mjs`, and runs these same workspace and
+frontend checks on all three operating systems; see the
+[CI and platform matrix](docs/development.md#ci-and-platform-matrix).
 
 ## Engineering rules
 

@@ -33,8 +33,9 @@ changes healthy and the model catalog trustworthy, see
   - Windows: WebView2 (preinstalled on Windows 10/11) and the MSVC toolchain
 - `ffmpeg` and `ffprobe` on `PATH`: required at runtime for audio probing and
   transcoding (see [Runtime requirements](inference.md#runtime-requirements))
-- Python 3.10+ (optional): only the sidecar backends need it; native ONNX CTC
-  and Qwen3-ASR llama.cpp models run without Python
+- Python 3.10+: required for sidecar tests and the sidecar backends (installed
+  by CI on all three operating systems); native ONNX CTC and Qwen3-ASR
+  llama.cpp models run without Python
 
 ## Development commands
 
@@ -44,8 +45,9 @@ npm run tauri dev        # launch the desktop app
 npm run build            # build the frontend into dist/
 npm test                 # run Node and UI test suites
 cargo check --workspace  # type-check all Rust crates
-cargo test -p athanscribe-core
+cargo test --workspace   # run core and desktop app tests
 cargo run -p athanscribe-cli
+node scripts/preflight-ci-tools.mjs # validate required test tools/native libraries
 ```
 
 See [Frontend testing](testing.md) for the DOM test stack, test commands, and Tauri/layout mock seams.
@@ -61,9 +63,16 @@ mandatory through the preflight secret check.
 
 ## GitHub Actions
 
-- `.github/workflows/ci.yml`: on push/PR, installs Linux Tauri v2 + ffmpeg
-  dependencies, runs `cargo check --workspace`, `cargo test -p athanscribe-core`
-  and `npm ci && npm run build`.
+- `.github/workflows/ci.yml`: on push/PR, runs two independent 3-OS matrix jobs
+  (Ubuntu 24.04, macOS, Windows) for the Rust workspace and the frontend. Each
+  OS installs or prepares `ffmpeg`, `ffprobe`, `python3`, `bash`, `jq`, and the
+  Linux Tauri v2/GTK/WebKit native development packages (`pkg-config
+  --modversion webkit2gtk-4.1` and `gtk+-3.0` validated), then runs
+  `node scripts/preflight-ci-tools.mjs` and fails fast if any prerequisite is
+  missing. The Rust job runs `cargo check --workspace`, `cargo test --workspace`
+  (including desktop app crate tests), and `cargo clippy --workspace
+  --all-targets -- -D warnings`; the frontend job runs `npm ci`, `npm test`,
+  and `npm run build`.
 - `.github/workflows/release.yml`: on tag push (`v*`) or manual dispatch,
   first verifies the updater signing secrets with a fail-fast preflight job,
   then builds Tauri v2 bundles with `tauri-apps/tauri-action` for macOS Apple
@@ -88,6 +97,35 @@ Packaging assumptions and follow-ups:
 - **Python sidecar**: the released app ships the script but not Python or the
   ML packages; local model inference requires the user's environment described
   in [Local inference](inference.md).
+
+## CI and platform matrix
+
+| OS | GitHub runner | Required tools and native dependencies |
+| --- | --- | --- |
+| Linux | `ubuntu-24.04` | `ffmpeg`/`ffprobe`, `python3`, `bash`, `jq`; Tauri v2 packages: `build-essential`, `curl`, `wget`, `file`, `libssl-dev`, `libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `patchelf`, `libxdo-dev`, `pkg-config`; preflight also validates `pkg-config --modversion webkit2gtk-4.1` and `gtk+-3.0` |
+| macOS | `macos-latest` | Xcode Command Line Tools, `ffmpeg`/`ffprobe` (installed via Homebrew when missing), `python3`, `bash`, `jq` |
+| Windows | `windows-latest` | MSVC toolchain and WebView2, `ffmpeg`/`ffprobe` and `jq` (Chocolatey), Git Bash (`bash`) and `jq` on `PATH`, working `python3` command via `setup-python` plus a `python3.exe` shim when needed |
+
+Every OS runs the same checks through `node scripts/preflight-ci-tools.mjs`
+before the test steps; missing or failing tools/native libraries stop the job
+with platform-specific installation hints. Both the Rust and frontend jobs run
+their full command sets on all three operating systems:
+
+- Rust: `cargo check --workspace`, `cargo test --workspace` (including
+  `src-tauri` tests), and `cargo clippy --workspace --all-targets -- -D warnings`.
+- Frontend: `npm ci`, `npm test`, and `npm run build`.
+
+Platform limitations and evidence policy:
+
+- **qwen3 ASR tests are Unix-gated** (`#[cfg(all(test, unix))]`); they are
+  **not compiled or tested on Windows**, so no Windows qwen3 coverage is
+  claimed. Sidecar tests run on all three OSes when `python3` is available.
+- **Manual GUI evidence:** a macOS manual GUI checklist is a **mandatory** gate
+  for applicable PRs and milestone closure. **Windows/Linux manual GUI** checks
+  are documented **outstanding limitations** and are **never claimed passed**;
+  they do not block closure. Three-OS automated CI (and any required platform
+  evidence from separate spikes) remain hard gates, and platform/test results
+  are only claimed when CI actually executed them.
 
 ## Releasing updates
 
