@@ -42,10 +42,13 @@ changes healthy and the model catalog trustworthy, see
 npm install
 npm run tauri dev        # launch the desktop app
 npm run build            # build the frontend into dist/
+npm test                 # run Node and UI test suites
 cargo check --workspace  # type-check all Rust crates
 cargo test -p athanscribe-core
 cargo run -p athanscribe-cli
 ```
+
+See [Frontend testing](testing.md) for the DOM test stack, test commands, and Tauri/layout mock seams.
 
 Before opening a pull request, run the local verification commands in
 [CONTRIBUTING](../CONTRIBUTING.md#local-verification).

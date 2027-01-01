@@ -1,0 +1,58 @@
+# Frontend testing
+
+AthanScribe has two frontend test runners: the existing Node test runner for pure helpers, configuration, and source-level checks, and Vitest + React Testing Library + jsdom for interactive React component tests.
+
+## Commands
+
+- `npm test` — runs the Node suite and the UI suite sequentially through the cross-platform orchestrator. Both suites always execute even if the first one fails, and the command exits non-zero if either suite fails.
+- `npm run test:node` — runs only the Node tests under `tests/` (`node --test`).
+- `npm run test:typecheck` — type-checks test setup, test files, and the Vitest configuration with strict TypeScript settings.
+- `npm run test:ui` — runs the test type-check and then the non-watch Vitest suite.
+- `npm run build` — unchanged production TypeScript check and Vite build.
+
+## Test locations and conventions
+
+- Component/DOM tests live beside the frontend source they test and use the `*.test.ts` or `*.test.tsx` naming convention under `src/**`. Vitest discovers these files and excludes `tests/**`.
+- Node tests stay under `tests/` and are not executed by Vitest.
+- Tests use explicit imports from `vitest` and stay under strict TypeScript. Do not rely on implicit globals or `any` casts.
+- Component tests render real components with public props and query accessible roles, labels, and text. Assert observable DOM behavior, focus, ARIA state, and state transitions rather than CSS classes, implementation details, or geometry.
+- Use `@testing-library/user-event` for realistic keyboard/pointer interaction; use `fireEvent` only for lower-level event dispatch.
+
+## Public test-helper interfaces
+
+The shared setup runs automatically before each UI test file. It installs the jsdom layout mocks, mocks the Tauri IPC/plugin boundary, resets mocks and overrides before and after each test, cleans up Testing Library renders, clears the test body, and restores real timers.
+
+### Tauri boundary mocks (`src/test/tauriMocks.ts`)
+
+Mock at the external Tauri boundary, not at internal `api.ts` helpers.
+
+- `mockTauriCommand(command, resultOrHandler)` — register a typed fixture value or handler for one mocked `invoke` command. Handlers receive the command arguments object or `undefined`.
+- `mockTauriCommandError(command, error)` — register a rejecting command.
+- `clearTauriCommands()` — clear command fixtures while preserving the explicit unhandled-command failure behavior.
+- `resetTauriMocks()` — reset all command and plugin mocks to defaults; called automatically before and after each test.
+- `invokeMock` — the mocked `invoke` function for call assertions (`toHaveBeenCalledWith`, `mock.calls`, etc.). Unconfigured commands reject with `Unhandled Tauri command: <name>` so missing backend setup is visible.
+- Plugin doubles exported for the APIs imported by the frontend graph: `listenMock`, `openDialogMock`, `saveDialogMock`, `openUrlMock`, `platformMock`, `relaunchMock`, `checkForUpdatesMock`, `getCurrentWebviewMock`. Each has deterministic defaults and can be configured per test; no native dialogs, processes, network, or real WebView are used.
+
+The actual mocked modules are `@tauri-apps/api/core`, `@tauri-apps/api/event`, `@tauri-apps/api/webview`, and the process, dialog, opener, os, and updater plugins. Extend this list only when the frontend import graph actually needs another API.
+
+### Layout and visibility mocks (`src/test/layoutMocks.ts`)
+
+jsdom has no layout engine, so the setup installs deterministic `getClientRects`, `getBoundingClientRect`, and `checkVisibility` behavior with predictable defaults:
+
+- Elements are visible by default unless they are hidden or inside a `hidden` or `aria-hidden="true"` ancestor, or have inline `display: none` / `visibility: hidden`.
+- Per-element overrides let a test control visibility or rect responses without a global "everything is visible" switch:
+  - `isElementVisible(element)`
+  - `setElementVisibility(element, visible)`
+  - `setElementRect(element, { x?, y?, width?, height? })`
+  - `setElementLayout(element, { visible?, rect? })`
+  - `clearElementLayout(element)`
+  - `resetLayoutMocks()` — clears test overrides; called automatically before and after each test.
+- Hidden elements remain testable as hidden. Do not rely on geometry for assertions; use overrides only to drive visibility/focus behavior.
+
+### Setup lifecycle (`src/test/setup.ts`)
+
+`beforeAll` installs layout mocks once per test file. `beforeEach` resets Tauri and layout mocks. `afterEach` runs Testing Library cleanup, clears the document body, restores real timers, and resets mocks/overrides even when a test fails. `afterAll` restores the original jsdom prototype methods.
+
+## Scope boundaries
+
+T1 covers only the DOM test foundation and existing-behavior smoke tests (ModalDialog in this slice). Do not fix component defects or add unsaved-edit/save-coordinator/export/virtualization behavior as part of the test-stack work; later PRs add their own behavior tests on these seams.
