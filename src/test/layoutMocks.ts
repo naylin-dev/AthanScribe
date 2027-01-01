@@ -24,7 +24,8 @@ let layoutOverrides = new WeakMap<Element, ElementLayoutOptions>();
 let installed = false;
 const originalDescriptors = new Map<PropertyKey, PropertyDescriptor | undefined>();
 
-function createRect(input: TestRectInput): DOMRect {
+/** Build a deterministic DOMRect from explicit coordinates. */
+export function createTestRect(input: TestRectInput): DOMRect {
   const x = input.x;
   const y = input.y;
   const width = input.width;
@@ -116,15 +117,15 @@ export function installLayoutMocks(): void {
   installed = true;
 
   patchPrototype("getClientRects", function getClientRects(this: Element): DOMRectList {
-    const rects = isElementVisible(this) ? [createRect(rectFor(this))] : [];
+    const rects = isElementVisible(this) ? [createTestRect(rectFor(this))] : [];
     return createRectList(rects);
   });
 
   patchPrototype("getBoundingClientRect", function getBoundingClientRect(this: Element): DOMRect {
     if (!isElementVisible(this)) {
-      return createRect({ x: 0, y: 0, width: 0, height: 0 });
+      return createTestRect({ x: 0, y: 0, width: 0, height: 0 });
     }
-    return createRect(rectFor(this));
+    return createTestRect(rectFor(this));
   });
 
   patchPrototype("checkVisibility", function checkVisibility(this: Element): boolean {

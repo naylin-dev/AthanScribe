@@ -4,6 +4,7 @@ import {
   advanceTimersByTime,
   advanceTimersByTimeAsync,
   enableFakeTimers,
+  lastRestoredTimerCount,
   pendingTimerCount,
   restoreTestTimers,
   runAllTimers,
@@ -56,6 +57,7 @@ describe("timer mock helpers", () => {
     restoreTestTimers();
     expect(vi.isFakeTimers()).toBe(false);
     expect(pendingTimerCount()).toBe(0);
+    expect(lastRestoredTimerCount()).toBe(1);
   });
 
   it.fails("leaves a scheduled timer when a test throws", () => {
@@ -65,8 +67,9 @@ describe("timer mock helpers", () => {
     throw new Error("expected test failure");
   });
 
-  it("restores real timers after a failing test", () => {
+  it("restores real timers and clears scheduled work after a failing test", () => {
     expect(vi.isFakeTimers()).toBe(false);
     expect(pendingTimerCount()).toBe(0);
+    expect(lastRestoredTimerCount()).toBe(1);
   });
 });

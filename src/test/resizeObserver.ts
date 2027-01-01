@@ -1,4 +1,4 @@
-import type { TestRectInput } from "./layoutMocks";
+import { createTestRect, type TestRectInput } from "./layoutMocks";
 
 export interface ResizeNotificationOptions {
   contentRect?: Partial<TestRectInput>;
@@ -15,27 +15,8 @@ let observers = new Set<ObserverRecord>();
 let installed = false;
 let previousDescriptor: PropertyDescriptor | undefined;
 
-function createRect(input: TestRectInput): DOMRect {
-  const x = input.x;
-  const y = input.y;
-  const width = input.width;
-  const height = input.height;
-  const rect = {
-    x,
-    y,
-    width,
-    height,
-    top: y,
-    left: x,
-    right: x + width,
-    bottom: y + height,
-    toJSON: () => ({ x, y, width, height, top: y, left: x, right: x + width, bottom: y + height }),
-  };
-  return rect as unknown as DOMRect;
-}
-
 function createEntry(target: Element, options: ResizeNotificationOptions): ResizeObserverEntry {
-  const contentRect = createRect({ ...DEFAULT_RECT, ...options.contentRect });
+  const contentRect = createTestRect({ ...DEFAULT_RECT, ...options.contentRect });
   return {
     target,
     contentRect,

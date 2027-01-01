@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -48,48 +47,18 @@ function makeTranscript(): JobTranscript {
   };
 }
 
-function EditorHarness({
-  initialTranscript,
-  onSegmentUpdated,
-  notify,
-}: {
-  initialTranscript: JobTranscript;
-  onSegmentUpdated: (segment: TranscriptSegment) => void;
-  notify: (kind: "success" | "error" | "info", message: string) => void;
-}) {
-  const [transcript, setTranscript] = useState(initialTranscript);
-
-  const handleUpdated = (updated: TranscriptSegment) => {
-    onSegmentUpdated(updated);
-    setTranscript((current) => ({
-      ...current,
-      segments: current.segments.map((segment) =>
-        segment.id === updated.id ? updated : segment,
-      ),
-    }));
-  };
-
-  return (
-    <TranscriptEditor
-      transcript={transcript}
-      modelLabel="Mock model"
-      theme="dark"
-      onToggleTheme={vi.fn()}
-      onSegmentUpdated={handleUpdated}
-      notify={notify}
-      onOpenExport={vi.fn()}
-      onNewJob={vi.fn()}
-    />
-  );
-}
-
 describe("TranscriptEditor smoke", () => {
   it("renders supplied segment data with accessible controls", () => {
     render(
-      <EditorHarness
-        initialTranscript={makeTranscript()}
+      <TranscriptEditor
+        transcript={makeTranscript()}
+        modelLabel="Mock model"
+        theme="dark"
+        onToggleTheme={vi.fn()}
         onSegmentUpdated={vi.fn()}
         notify={vi.fn()}
+        onOpenExport={vi.fn()}
+        onNewJob={vi.fn()}
       />,
     );
 
@@ -100,6 +69,7 @@ describe("TranscriptEditor smoke", () => {
 
   it("saves an edited segment through mocked invoke and shows the successful state", async () => {
     const user = userEvent.setup();
+    const transcript = makeTranscript();
     const onSegmentUpdated = vi.fn<(segment: TranscriptSegment) => void>();
     const notify = vi.fn<(kind: "success" | "error" | "info", message: string) => void>();
     const updatedSegment: TranscriptSegment = {
@@ -108,13 +78,18 @@ describe("TranscriptEditor smoke", () => {
       updated_at: baseSegment.updated_at + 1,
     };
     mockTauriCommand("update_segment_text", updatedSegment);
+    const editorProps = {
+      modelLabel: "Mock model",
+      theme: "dark" as const,
+      onToggleTheme: vi.fn(),
+      onSegmentUpdated,
+      notify,
+      onOpenExport: vi.fn(),
+      onNewJob: vi.fn(),
+    };
 
-    render(
-      <EditorHarness
-        initialTranscript={makeTranscript()}
-        onSegmentUpdated={onSegmentUpdated}
-        notify={notify}
-      />,
+    const { rerender } = render(
+      <TranscriptEditor {...editorProps} transcript={transcript} />,
     );
 
     await user.click(screen.getByRole("button", { name: "Edit segment 001" }));
@@ -131,8 +106,16 @@ describe("TranscriptEditor smoke", () => {
       editedText: "Updated transcript",
     });
     expect(notify).toHaveBeenCalledWith("success", "Segment #001 saved");
-    expect(await screen.findByText("Updated transcript")).toBeTruthy();
     expect(screen.getByText("Segment #001 saved")).toBeTruthy();
     expect(screen.queryByLabelText("Transcript text for segment 001")).toBeNull();
+
+    // The editor's owner feeds the saved segment back through props.
+    rerender(
+      <TranscriptEditor
+        {...editorProps}
+        transcript={{ ...transcript, segments: [updatedSegment] }}
+      />,
+    );
+    expect(screen.getByText("Updated transcript")).toBeTruthy();
   });
 });

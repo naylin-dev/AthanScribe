@@ -54,6 +54,7 @@ Use these helpers instead of calling `vi.useFakeTimers()` directly so timer stat
 - `advanceTimersByTime(ms)`, `advanceTimersByTimeAsync(ms)`, `runAllTimers()`, `runAllTimersAsync()`, `setSystemTime(time)` — deterministic timer and clock control.
 - `pendingTimerCount()` — number of pending fake timers; returns `0` while real timers are active.
 - `restoreTestTimers()` — clears pending fake timers and restores real timers. Called automatically in `afterEach`, so fake timers never leak even when a test throws after scheduling work.
+- `lastRestoredTimerCount()` — number of pending fake timers cleared by the most recent `restoreTestTimers()` call, useful for asserting failure-path cleanup.
 
 ### ResizeObserver mock (`src/test/resizeObserver.ts`)
 
@@ -119,7 +120,34 @@ it("reacts to a backend event and a scheduled timeout", async () => {
 });
 ```
 
-ResizeObserver-driven layouts follow the same shape: observe the element, call `notifyResizeObserver(element, { contentRect: { width: 640, height: 320 } })`, and assert visible behavior. Use `getActiveResizeObservers()` / `getObservedResizeTargets()` when the observer lifecycle itself matters.
+ResizeObserver-driven layouts follow the same shape:
+
+```tsx
+const target = document.createElement("div");
+document.body.append(target);
+const observer = new ResizeObserver(callback);
+observer.observe(target);
+notifyResizeObserver(target, { contentRect: { width: 640, height: 320 } });
+// assert the component's visible behavior, then clean up if testing lifecycle
+observer.disconnect();
+```
+
+Use `getActiveResizeObservers()` / `getObservedResizeTargets()` when the observer lifecycle itself matters.
+
+Layout overrides drive visibility-dependent behavior without a real layout engine:
+
+```tsx
+import { isElementVisible, setElementRect, setElementVisibility } from "../test/layoutMocks";
+
+const hiddenTrigger = screen.getByRole("button", { name: "Hidden action" });
+hiddenTrigger.hidden = true;
+expect(isElementVisible(hiddenTrigger)).toBe(false);
+
+setElementVisibility(hiddenTrigger, true);
+setElementRect(hiddenTrigger, { width: 120, height: 32 });
+expect(hiddenTrigger.getBoundingClientRect().width).toBe(120);
+// Overrides reset automatically after each test.
+```
 
 ### Setup lifecycle (`src/test/setup.ts`)
 

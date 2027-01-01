@@ -4,8 +4,11 @@ export interface FakeTimerOptions {
   now?: number;
 }
 
+let lastRestoredPendingTimerCount = 0;
+
 /** Enable deterministic Vitest fake timers, optionally starting at a fixed clock. */
 export function enableFakeTimers(options: FakeTimerOptions = {}): void {
+  lastRestoredPendingTimerCount = 0;
   if (options.now === undefined) {
     vi.useFakeTimers();
   } else {
@@ -46,8 +49,13 @@ export function pendingTimerCount(): number {
  * every UI test, including passing and failing tests.
  */
 export function restoreTestTimers(): void {
-  if (vi.isFakeTimers()) {
-    vi.clearAllTimers();
-    vi.useRealTimers();
-  }
+  if (!vi.isFakeTimers()) return;
+  lastRestoredPendingTimerCount = vi.getTimerCount();
+  vi.clearAllTimers();
+  vi.useRealTimers();
+}
+
+/** Pending fake timers cleared by the most recent `restoreTestTimers()` call. */
+export function lastRestoredTimerCount(): number {
+  return lastRestoredPendingTimerCount;
 }
