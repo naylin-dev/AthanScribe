@@ -40,44 +40,7 @@ jobs:
         with:
           node-version: 22
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install Linux system dependencies (Tauri v2, ffmpeg, jq)
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential curl wget file libssl-dev libgtk-3-dev \
-            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
-            patchelf libxdo-dev pkg-config ffmpeg jq python3
-
-      - name: Install macOS ffmpeg
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          if ! command -v ffmpeg >/dev/null 2>&1; then
-            brew install ffmpeg
-          fi
-
-      - name: Prepare Windows test tools
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          choco install ffmpeg jq -y --no-progress
-          "C:\Program Files\Git\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          $python = (Get-Command python).Source
-          $python3 = Join-Path (Split-Path $python) "python3.exe"
-          if (-not (Test-Path $python3)) {
-            Copy-Item $python $python3
-          }
-
-      - name: Preflight tools and native libraries
-        run: node scripts/preflight-ci-tools.mjs
+      - uses: ./.github/actions/prepare-ci-host
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -114,44 +77,7 @@ jobs:
           node-version: 22
           cache: npm
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install Linux system dependencies (Tauri v2, ffmpeg, jq)
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential curl wget file libssl-dev libgtk-3-dev \
-            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
-            patchelf libxdo-dev pkg-config ffmpeg jq python3
-
-      - name: Install macOS ffmpeg
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          if ! command -v ffmpeg >/dev/null 2>&1; then
-            brew install ffmpeg
-          fi
-
-      - name: Prepare Windows test tools
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          choco install ffmpeg jq -y --no-progress
-          "C:\Program Files\Git\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          $python = (Get-Command python).Source
-          $python3 = Join-Path (Split-Path $python) "python3.exe"
-          if (-not (Test-Path $python3)) {
-            Copy-Item $python $python3
-          }
-
-      - name: Preflight tools and native libraries
-        run: node scripts/preflight-ci-tools.mjs
+      - uses: ./.github/actions/prepare-ci-host
 
       - name: Install dependencies
         run: npm ci

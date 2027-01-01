@@ -1,11 +1,19 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import process from "node:process";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
   main,
   normalizePlatform,
   runPreflight,
 } from "../scripts/preflight-ci-tools.mjs";
+
+const SCRIPT_PATH = fileURLToPath(new URL("../scripts/preflight-ci-tools.mjs", import.meta.url));
 
 const TOOL_VERSIONS = {
   ffmpeg: "ffmpeg version 6.1.1",
@@ -248,6 +256,24 @@ test("fails when a Linux native library is missing from pkg-config", () => {
   }
 });
 
+test("names pkg-config itself in the hint when Linux native checks cannot run", () => {
+  const runner = makeRunner({ "pkg-config": missingTool("pkg-config") });
+  const output = capture();
+  const result = runPreflight({
+    platform: "linux",
+    runCommand: runner.runCommand,
+    write: output.write,
+    writeError: output.writeError,
+  });
+
+  assert.equal(result.exitCode, 1);
+  assert.equal(result.failures.length, 2);
+  assert.ok(result.failures.every((failure) => failure.detail.includes("ENOENT")));
+  const errors = output.err.join("\n");
+  assert.match(errors, /pkg-config ENOENT/);
+  assert.match(errors, /apt-get install -y pkg-config/);
+});
+
 test("main returns the process exit code for passing and failing preflights", () => {
   const passing = capture();
   assert.equal(
@@ -271,4 +297,31 @@ test("main returns the process exit code for passing and failing preflights", ()
     1,
   );
   assert.ok(failing.err.some((line) => line.includes("bash")));
+});
+
+test("CLI help and missing-tool runs set real process exit codes", async () => {
+  const help = spawnSync(process.execPath, [SCRIPT_PATH, "--help"], {
+    encoding: "utf8",
+    env: process.env,
+  });
+  assert.equal(help.status, 0);
+  assert.match(help.stdout, /Usage: node scripts\/preflight-ci-tools\.mjs/);
+
+  const emptyDir = await mkdtemp(path.join(tmpdir(), "athanscribe-preflight-cli-"));
+  try {
+    const env = { ...process.env };
+    for (const key of Object.keys(env)) {
+      if (key.toLowerCase() === "path") delete env[key];
+    }
+    env.PATH = emptyDir;
+    const result = spawnSync(process.execPath, [SCRIPT_PATH], {
+      encoding: "utf8",
+      env,
+      cwd: emptyDir,
+    });
+    assert.equal(result.status, 1, "missing tools must exit with status 1");
+    assert.match(result.stderr, /missing or failing prerequisite/);
+  } finally {
+    await rm(emptyDir, { recursive: true, force: true });
+  }
 });

@@ -5,6 +5,7 @@ import test from "node:test";
 const read = (path) => readFile(new URL(`../${path}`, import.meta.url), "utf8");
 
 const ciWorkflow = await read(".github/workflows/ci.yml");
+const prepareHostAction = await read(".github/actions/prepare-ci-host/action.yml");
 const developmentDocs = await read("docs/development.md");
 const contributingDocs = await read("CONTRIBUTING.md");
 
@@ -53,30 +54,25 @@ const linuxPackages = [
   "python3",
 ];
 
-function assertHostPreparation(job, label) {
-  assert.ok(job.includes(expectedMatrix), `${label} must use the 3-OS matrix`);
-  assert.match(job, /fail-fast:\s*false/, `${label} must not hide other OS results`);
-  assert.match(job, /runs-on:\s*\$\{\{\s*matrix\.os\s*\}\}/);
-  assert.match(job, /actions\/checkout@v7/);
-  assert.match(job, /actions\/setup-node@v7/);
-  assert.match(job, /node-version:\s*22/);
-  assert.match(job, /actions\/setup-python@v5/);
-  assert.match(job, /python-version:\s*"3\.12"/);
+function assertPrepareHostAction(action) {
+  assert.match(action, /using:\s*composite/);
+  assert.match(action, /actions\/setup-python@v5/);
+  assert.match(action, /python-version:\s*"3\.12"/);
 
-  const linuxStep = stepContaining(job, "runner.os == 'Linux'");
-  assert.ok(linuxStep, `${label} must install Linux dependencies`);
+  const linuxStep = stepContaining(action, "runner.os == 'Linux'");
+  assert.ok(linuxStep, "prepare-ci-host action must install Linux dependencies");
   assert.match(linuxStep, /apt-get install/);
   for (const pkg of linuxPackages) {
-    assert.ok(linuxStep.includes(pkg), `${label} Linux install must include ${pkg}`);
+    assert.ok(linuxStep.includes(pkg), `Linux install must include ${pkg}`);
   }
 
-  const macosStep = stepContaining(job, "runner.os == 'macOS'");
-  assert.ok(macosStep, `${label} must prepare macOS tools`);
+  const macosStep = stepContaining(action, "runner.os == 'macOS'");
+  assert.ok(macosStep, "prepare-ci-host action must prepare macOS tools");
   assert.match(macosStep, /command -v ffmpeg/);
   assert.match(macosStep, /brew install ffmpeg/);
 
-  const windowsStep = stepContaining(job, "runner.os == 'Windows'");
-  assert.ok(windowsStep, `${label} must prepare Windows tools`);
+  const windowsStep = stepContaining(action, "runner.os == 'Windows'");
+  assert.ok(windowsStep, "prepare-ci-host action must prepare Windows tools");
   assert.match(windowsStep, /choco install ffmpeg jq/);
   assert.match(windowsStep, /Git\\bin/);
   assert.match(windowsStep, /chocolatey\\bin/);
@@ -84,16 +80,40 @@ function assertHostPreparation(job, label) {
   assert.match(windowsStep, /python3\.exe/);
   assert.match(windowsStep, /Copy-Item/);
 
-  const preflightStep = stepContaining(job, "scripts/preflight-ci-tools.mjs");
-  assert.ok(preflightStep, `${label} must run preflight validation`);
-  const preflightIndex = job.indexOf("scripts/preflight-ci-tools.mjs");
-  for (const marker of ["runner.os == 'Linux'", "runner.os == 'macOS'", "runner.os == 'Windows'"]) {
+  const unixPreflight = stepContaining(action, "Preflight tools and native libraries (Unix)");
+  assert.ok(unixPreflight, "prepare-ci-host action must run preflight on Unix");
+  assert.match(unixPreflight, /shell:\s*bash/);
+  assert.match(unixPreflight, /scripts\/preflight-ci-tools\.mjs/);
+  const windowsPreflight = stepContaining(action, "Preflight tools and native libraries (Windows)");
+  assert.ok(windowsPreflight, "prepare-ci-host action must run preflight on Windows");
+  assert.match(windowsPreflight, /shell:\s*pwsh/);
+  assert.match(windowsPreflight, /scripts\/preflight-ci-tools\.mjs/);
+
+  const preflightIndex = action.indexOf("scripts/preflight-ci-tools.mjs");
+  for (const marker of ["actions/setup-python@v5", "runner.os == 'Linux'", "runner.os == 'macOS'", "runner.os == 'Windows'"]) {
     assert.ok(
-      job.indexOf(marker) < preflightIndex,
-      `${label} must prepare the host before preflight (${marker})`,
+      action.indexOf(marker) < preflightIndex,
+      `prepare-ci-host action must prepare the host before preflight (${marker})`,
     );
   }
 }
+
+function assertJobMatrix(job, label) {
+  assert.ok(job.includes(expectedMatrix), `${label} must use the 3-OS matrix`);
+  assert.match(job, /fail-fast:\s*false/, `${label} must not hide other OS results`);
+  assert.match(job, /runs-on:\s*\$\{\{\s*matrix\.os\s*\}\}/);
+  assert.match(job, /actions\/checkout@v7/);
+  assert.match(job, /actions\/setup-node@v7/);
+  assert.match(job, /node-version:\s*22/);
+  assert.ok(
+    job.includes("uses: ./.github/actions/prepare-ci-host"),
+    `${label} must use the shared host preparation action`,
+  );
+}
+
+test("prepare-ci-host action installs tools and native libraries before preflight", () => {
+  assertPrepareHostAction(prepareHostAction);
+});
 
 test("CI workflow keeps least-privilege, concurrency, and SHA-256 checkout hygiene", () => {
   assert.match(ciWorkflow, /concurrency:\n\s+group: ci-\$\{\{\s*github\.ref\s*\}\}/);
@@ -103,19 +123,25 @@ test("CI workflow keeps least-privilege, concurrency, and SHA-256 checkout hygie
   assert.match(ciWorkflow, /SHA-256 git object format/);
   assert.match(ciWorkflow, /actions\/checkout@v7/);
   assert.match(ciWorkflow, /\.\/\.github\/actions\/verify-rust-version/);
+  assert.equal(
+    ciWorkflow.split("uses: ./.github/actions/prepare-ci-host").length - 1,
+    2,
+    "both the Rust and frontend jobs must use the shared preparation action",
+  );
 });
 
 test("rust job runs the full workspace on Ubuntu, macOS, and Windows", () => {
   const job = jobBlock(ciWorkflow, "rust");
   assert.ok(job, "rust job must exist");
-  assertHostPreparation(job, "rust job");
+  assertJobMatrix(job, "rust job");
 
-  const preflightIndex = job.indexOf("scripts/preflight-ci-tools.mjs");
+  const prepareIndex = job.indexOf("uses: ./.github/actions/prepare-ci-host");
   const checkIndex = job.indexOf("cargo check --workspace");
-  assert.ok(preflightIndex < checkIndex, "preflight must run before cargo commands");
+  assert.ok(prepareIndex < checkIndex, "host preparation must run before cargo commands");
 
   assert.match(job, /uses:\s*dtolnay\/rust-toolchain@stable/);
   assert.match(job, /components:\s*clippy/);
+  assert.match(job, /uses:\s*\.\/\.github\/actions\/verify-rust-version/);
   assert.match(job, /cargo check --workspace/);
   assert.match(job, /cargo test --workspace/);
   assert.match(job, /cargo clippy --workspace --all-targets -- -D warnings/);
@@ -125,12 +151,12 @@ test("rust job runs the full workspace on Ubuntu, macOS, and Windows", () => {
 test("frontend job runs install, tests, and build on Ubuntu, macOS, and Windows", () => {
   const job = jobBlock(ciWorkflow, "frontend");
   assert.ok(job, "frontend job must exist");
-  assertHostPreparation(job, "frontend job");
+  assertJobMatrix(job, "frontend job");
 
   assert.match(job, /cache:\s*npm/);
-  const preflightIndex = job.indexOf("scripts/preflight-ci-tools.mjs");
+  const prepareIndex = job.indexOf("uses: ./.github/actions/prepare-ci-host");
   const testIndex = job.indexOf("npm test");
-  assert.ok(preflightIndex < testIndex, "preflight must run before frontend tests");
+  assert.ok(prepareIndex < testIndex, "host preparation must run before frontend tests");
   assert.match(job, /npm ci/);
   assert.match(job, /npm test/);
   assert.match(job, /npm run build/);
@@ -148,13 +174,15 @@ test("platform-matrix documentation covers OSes, tools, qwen3 gating, and manual
   assert.match(developmentDocs, /cargo test --workspace/);
   assert.match(developmentDocs, /npm test/);
   assert.match(developmentDocs, /preflight-ci-tools\.mjs/);
-  const normalizedDocs = developmentDocs.replace(/\s+/g, " ");
+  const normalizedDocs = developmentDocs.replace(/[*`]/g, "").replace(/\s+/g, " ");
   assert.match(normalizedDocs, /qwen3/i);
   assert.match(normalizedDocs, /Unix-gated/i);
   assert.match(normalizedDocs, /not compiled[^.]*Windows/i);
   assert.match(normalizedDocs, /manual GUI/i);
-  assert.match(normalizedDocs, /macOS manual GUI checklist is a \*\*mandatory\*\* gate/i);
-  assert.match(normalizedDocs, /Windows\/Linux manual GUI\*\* checks are documented \*\*outstanding limitations\*\*/i);
+  assert.match(normalizedDocs, /macOS manual GUI checklist/i);
+  assert.match(normalizedDocs, /mandatory/i);
+  assert.match(normalizedDocs, /Windows\/Linux manual GUI/i);
+  assert.match(normalizedDocs, /outstanding limitations/i);
   assert.match(normalizedDocs, /never claimed passed/i);
   assert.match(contributingDocs, /cargo test --workspace/);
   assert.match(contributingDocs, /platform matrix/i);

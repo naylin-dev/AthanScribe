@@ -145,7 +145,7 @@ export function runPreflight(options = {}) {
         failures.push({
           label: library.name,
           detail: outcome.detail,
-          hint: `sudo apt-get install -y ${library.package}`,
+          hint: `sudo apt-get install -y pkg-config ${library.package}`,
         });
       }
     }
