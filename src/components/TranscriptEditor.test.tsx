@@ -107,11 +107,7 @@ describe("TranscriptEditor smoke", () => {
       edited_text: "Updated transcript",
       updated_at: baseSegment.updated_at + 1,
     };
-    let receivedArgs: Record<string, unknown> | undefined;
-    mockTauriCommand("update_segment_text", (args) => {
-      receivedArgs = args;
-      return updatedSegment;
-    });
+    mockTauriCommand("update_segment_text", updatedSegment);
 
     render(
       <EditorHarness
@@ -134,7 +130,6 @@ describe("TranscriptEditor smoke", () => {
       segmentId: 7,
       editedText: "Updated transcript",
     });
-    expect(receivedArgs).toEqual({ segmentId: 7, editedText: "Updated transcript" });
     expect(notify).toHaveBeenCalledWith("success", "Segment #001 saved");
     expect(await screen.findByText("Updated transcript")).toBeTruthy();
     expect(screen.getByText("Segment #001 saved")).toBeTruthy();

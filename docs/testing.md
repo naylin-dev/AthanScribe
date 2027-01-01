@@ -86,6 +86,41 @@ jsdom has no layout engine, so the setup installs deterministic `getClientRects`
   - `resetLayoutMocks()` — clears test overrides; called automatically before and after each test.
 - Hidden elements remain testable as hidden. Do not rely on geometry for assertions; use overrides only to drive visibility/focus behavior.
 
+### Usage example
+
+```tsx
+import { listen } from "@tauri-apps/api/event";
+
+import {
+  emitTauriEvent,
+  getActiveEventListenerCount,
+  mockTauriCommand,
+} from "../test/tauriMocks";
+import { advanceTimersByTime, enableFakeTimers, pendingTimerCount } from "../test/timers";
+import { notifyResizeObserver } from "../test/resizeObserver";
+
+it("reacts to a backend event and a scheduled timeout", async () => {
+  mockTauriCommand("job_status", { status: "running" });
+  enableFakeTimers();
+
+  const unlisten = await listen<{ jobId: string }>("job-updated", (event) => {
+    // update observable UI state, then assert on it
+  });
+  emitTauriEvent("job-updated", { jobId: "job-1" });
+  expect(getActiveEventListenerCount("job-updated")).toBe(1);
+
+  window.setTimeout(() => {}, 250);
+  expect(pendingTimerCount()).toBe(1);
+  advanceTimersByTime(250);
+
+  await unlisten(); // repeated calls are safe
+  await unlisten();
+  expect(getActiveEventListenerCount("job-updated")).toBe(0);
+});
+```
+
+ResizeObserver-driven layouts follow the same shape: observe the element, call `notifyResizeObserver(element, { contentRect: { width: 640, height: 320 } })`, and assert visible behavior. Use `getActiveResizeObservers()` / `getObservedResizeTargets()` when the observer lifecycle itself matters.
+
 ### Setup lifecycle (`src/test/setup.ts`)
 
 `beforeAll` installs layout mocks and the ResizeObserver double once per test file. `beforeEach` resets Tauri command/event/plugin mocks, layout overrides, and ResizeObserver state. `afterEach` runs Testing Library cleanup, clears the document body, restores real timers, and resets mocks/overrides even when a test fails. `afterAll` restores the original jsdom prototype methods and ResizeObserver global.
