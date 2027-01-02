@@ -218,13 +218,15 @@ with the package from `via.name`. The filter classifies four outcomes:
   exception. Otherwise it fails and lists each unmatched advisory id, package,
   and scope.
 - `tool-failure`: spawn error, signal termination, an exit status outside the
-  documented `0`/`1`, an explicit top-level error payload, or missing report
-  output accompanied by stderr or non-zero status. Exceptions cannot excuse
-  tool failures.
-- `invalid-report`: missing or zero-byte report, invalid JSON, wrong top-level
-  shape or schema version, missing required report fields, malformed advisory
-  entries (missing id/package/name or wrong types), or status/report
-  inconsistency (exit `0` with advisories or exit `1` with none). Only valid
+  documented `0`/`1`, an explicit top-level error payload, or missing,
+  unparseable, or structurally invalid report output accompanied by stderr (or
+  missing/empty output with non-zero status). Exceptions cannot excuse tool
+  failures.
+- `invalid-report`: missing or zero-byte report with clean status and empty
+  stderr, invalid JSON, wrong top-level shape or schema version, missing
+  required report fields, malformed advisory entries (missing id/package/name
+  or wrong types), or status/report inconsistency (exit `0` with advisories or
+  exit `1` with none), when no stderr error indicates a tool failure. Only valid
   parsed advisories are evaluated; malformed entries are never ignored or
   matched.
 
@@ -235,8 +237,9 @@ npm advisory URL), `package`, `scope` (`prod` or `full`), `reason`, `owner`, and
 `expires` (ISO date `YYYY-MM-DD`). Missing, empty, wrong, unknown, invalid, or
 duplicate entries fail CI. Each advisory is owned by the named `owner`, who must
 review and renew it before `expires`; expired exceptions fail CI even when no
-matching advisory appears. Matching is exact on `ecosystem`, `id`, `package`,
-and `scope` with no wildcards or blanket entries: a `prod` exception matches
+matching advisory appears and are not used to match advisories. Matching is
+exact on `ecosystem`, `id`, `package`, and `scope` with no wildcards or blanket
+entries: a `prod` exception matches
 production advisories in both `prod` and `full` reports, while a `full`
 exception covers only full/dev-only advisories in `full` reports. The checked-in
 file covers only the current owned, time-bounded exceptions for the existing

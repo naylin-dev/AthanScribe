@@ -172,6 +172,28 @@ function runCli(args) {
   return spawnSync(process.execPath, [SCRIPT_PATH, ...args], { encoding: "utf8" });
 }
 
+function auditCliArgs(paths, options = {}) {
+  const args = [];
+  if (options.captured !== false) args.push("--captured");
+  args.push(
+    "--ecosystem",
+    options.ecosystem ?? "cargo",
+    "--scope",
+    options.scope ?? "prod",
+    "--report",
+    paths.reportPath,
+    "--stderr",
+    paths.stderrPath,
+    "--status",
+    paths.statusPath,
+    "--today",
+    options.today ?? TODAY,
+  );
+  if (options.exceptionsPath) args.push("--exceptions", options.exceptionsPath);
+  if (options.command) args.push("--", ...options.command);
+  return args;
+}
+
 test("parseCargoReport extracts advisory id and package names and reports malformed entries", () => {
   const parsed = parseCargoReport(
     cargoReport([cargoItem("RUSTSEC-2026-0001", "openssl"), cargoItem("RUSTSEC-2026-0002", "ring")]),
@@ -505,6 +527,30 @@ test("classifyAuditReport fails closed with invalid-report for missing, malforme
   });
   assert.equal(malformedNpm.outcome, "invalid-report");
   assert.match(malformedNpm.errors.join("\n"), /auditReportVersion/);
+
+  const malformedWithStderr = classifyAuditReport({
+    ecosystem: "cargo",
+    scope: "prod",
+    reportText: JSON.stringify({}),
+    stderr: "cargo audit warning/error",
+    exitStatus: 1,
+    signal: null,
+    spawnError: null,
+  });
+  assert.equal(malformedWithStderr.outcome, "tool-failure");
+  assert.match(malformedWithStderr.errors.join("\n"), /malformed report output with stderr/);
+
+  const wrongShapeWithStderr = classifyAuditReport({
+    ecosystem: "cargo",
+    scope: "prod",
+    reportText: "[]",
+    stderr: "tool crashed",
+    exitStatus: 1,
+    signal: null,
+    spawnError: null,
+  });
+  assert.equal(wrongShapeWithStderr.outcome, "tool-failure");
+  assert.match(wrongShapeWithStderr.errors.join("\n"), /wrong top-level shape with stderr/);
 });
 
 test("validateExceptions enforces exact fields, dates, duplicates, and expiry boundaries", () => {
@@ -553,6 +599,7 @@ test("validateExceptions enforces exact fields, dates, duplicates, and expiry bo
   assert.deepEqual(validateExceptions([exceptionEntry({ expires: TODAY })], TODAY).errors, []);
   const expired = validateExceptions([exceptionEntry({ expires: "2027-01-01" })], TODAY);
   assert.match(expired.errors.join("\n"), /expired on 2027-01-01/);
+  assert.equal(expired.exceptions.length, 0, "expired entries must not be used for matching");
 });
 
 test("runAdvisoryCheck passes clean reports and matched advisories with summary counts", async () => {
@@ -648,6 +695,26 @@ test("runAdvisoryCheck fails on expired or invalid exceptions even when the repo
     );
     assert.equal(missing.result.exitCode, 1);
     assert.match(missing.result.errors.join("\n"), /failed to read/);
+  });
+
+  await withTempDir(async (directory) => {
+    const expiredMatch = await runCaptured(
+      directory,
+      {
+        report: cargoReport([cargoItem("RUSTSEC-2026-0001", "openssl")]),
+        exitStatus: 1,
+      },
+      { exceptions: [exceptionEntry({ expires: "2027-01-01" })] },
+    );
+    assert.equal(expiredMatch.result.exitCode, 1);
+    assert.equal(expiredMatch.result.outcome, "advisories");
+    assert.deepEqual(expiredMatch.result.counts, { advisories: 1, excepted: 0, unexpected: 1 });
+    const errorText = expiredMatch.result.errors.join("\n");
+    assert.match(errorText, /expired on 2027-01-01/);
+    assert.match(
+      errorText,
+      /unmatched advisory: cargo RUSTSEC-2026-0001 package=openssl scope=prod/,
+    );
   });
 });
 
@@ -936,61 +1003,20 @@ test("CLI prints usage and exits non-zero for usage, tool, report, and exception
 
   await withTempDir(async (directory) => {
     const paths = await writeCaptureFiles(directory, { report: cargoReport(), exitStatus: 0 });
-    const noMode = runCli([
-      "--ecosystem",
-      "cargo",
-      "--scope",
-      "prod",
-      "--report",
-      paths.reportPath,
-      "--stderr",
-      paths.stderrPath,
-      "--status",
-      paths.statusPath,
-      "--today",
-      TODAY,
-    ]);
+    const noMode = runCli(auditCliArgs(paths, { captured: false }));
     assert.equal(noMode.status, 1);
     assert.match(noMode.stderr, /either --captured or an audit command after --/);
 
-    const conflicting = runCli([
-      "--captured",
-      "--ecosystem",
-      "cargo",
-      "--scope",
-      "prod",
-      "--report",
-      paths.reportPath,
-      "--stderr",
-      paths.stderrPath,
-      "--status",
-      paths.statusPath,
-      "--",
-      process.execPath,
-      "-e",
-      "",
-    ]);
+    const conflicting = runCli(
+      auditCliArgs(paths, { command: [process.execPath, "-e", ""] }),
+    );
     assert.equal(conflicting.status, 1);
     assert.match(conflicting.stderr, /cannot be combined/);
   });
 
   await withTempDir(async (directory) => {
     const paths = await writeCaptureFiles(directory, { report: cargoReport(), exitStatus: 0 });
-    const clean = runCli([
-      "--captured",
-      "--ecosystem",
-      "cargo",
-      "--scope",
-      "prod",
-      "--report",
-      paths.reportPath,
-      "--stderr",
-      paths.stderrPath,
-      "--status",
-      paths.statusPath,
-      "--today",
-      TODAY,
-    ]);
+    const clean = runCli(auditCliArgs(paths));
     assert.equal(clean.status, 0, clean.stderr);
     assert.match(clean.stdout, /\[advisory-check\] outcome: clean/);
   });
@@ -1001,23 +1027,7 @@ test("CLI prints usage and exits non-zero for usage, tool, report, and exception
       exitStatus: 1,
     });
     const exceptionsPath = await writeExceptions(directory, []);
-    const unmatched = runCli([
-      "--captured",
-      "--ecosystem",
-      "cargo",
-      "--scope",
-      "prod",
-      "--report",
-      paths.reportPath,
-      "--stderr",
-      paths.stderrPath,
-      "--status",
-      paths.statusPath,
-      "--exceptions",
-      exceptionsPath,
-      "--today",
-      TODAY,
-    ]);
+    const unmatched = runCli(auditCliArgs(paths, { exceptionsPath }));
     assert.equal(unmatched.status, 1);
     assert.match(unmatched.stdout, /\[advisory-check\] outcome: advisories/);
     assert.match(
@@ -1032,23 +1042,7 @@ test("CLI prints usage and exits non-zero for usage, tool, report, and exception
       exitStatus: 0,
     });
     const exceptionsPath = await writeExceptions(directory, []);
-    const malformed = runCli([
-      "--captured",
-      "--ecosystem",
-      "cargo",
-      "--scope",
-      "prod",
-      "--report",
-      paths.reportPath,
-      "--stderr",
-      paths.stderrPath,
-      "--status",
-      paths.statusPath,
-      "--exceptions",
-      exceptionsPath,
-      "--today",
-      TODAY,
-    ]);
+    const malformed = runCli(auditCliArgs(paths, { exceptionsPath }));
     assert.equal(malformed.status, 1);
     assert.match(malformed.stdout, /\[advisory-check\] outcome: invalid-report/);
     assert.match(malformed.stderr, /not valid JSON/);
@@ -1064,23 +1058,7 @@ test("CLI prints usage and exits non-zero for usage, tool, report, and exception
       }),
     });
     const exceptionsPath = await writeExceptions(directory, []);
-    const toolFailure = runCli([
-      "--captured",
-      "--ecosystem",
-      "cargo",
-      "--scope",
-      "prod",
-      "--report",
-      paths.reportPath,
-      "--stderr",
-      paths.stderrPath,
-      "--status",
-      paths.statusPath,
-      "--exceptions",
-      exceptionsPath,
-      "--today",
-      TODAY,
-    ]);
+    const toolFailure = runCli(auditCliArgs(paths, { exceptionsPath }));
     assert.equal(toolFailure.status, 1);
     assert.match(toolFailure.stdout, /\[advisory-check\] outcome: tool-failure/);
     assert.match(toolFailure.stderr, /failed to start/);
@@ -1095,26 +1073,12 @@ test("CLI run mode captures audit command output to files and exits with the fil
     const exceptionsPath = await writeExceptions(directory, [exceptionEntry()]);
     const stdout = JSON.stringify(cargoReport([cargoItem("RUSTSEC-2026-0001", "openssl")]));
     const script = `process.stdout.write(${JSON.stringify(stdout)}); process.stderr.write("audit warning"); process.exit(1);`;
-    const result = runCli([
-      "--ecosystem",
-      "cargo",
-      "--scope",
-      "prod",
-      "--report",
-      reportPath,
-      "--stderr",
-      stderrPath,
-      "--status",
-      statusPath,
-      "--exceptions",
-      exceptionsPath,
-      "--today",
-      TODAY,
-      "--",
-      process.execPath,
-      "-e",
-      script,
-    ]);
+    const result = runCli(
+      auditCliArgs(
+        { reportPath, stderrPath, statusPath },
+        { captured: false, exceptionsPath, command: [process.execPath, "-e", script] },
+      ),
+    );
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /\[advisory-check\] outcome: advisories/);
     assert.match(result.stdout, /\[advisory-check\] excepted: 1/);
@@ -1132,26 +1096,16 @@ test("CLI run mode captures audit command output to files and exits with the fil
     const stderrPath = path.join(directory, "cargo.stderr");
     const statusPath = path.join(directory, "cargo.status.json");
     const exceptionsPath = await writeExceptions(directory, []);
-    const result = runCli([
-      "--ecosystem",
-      "cargo",
-      "--scope",
-      "prod",
-      "--report",
-      reportPath,
-      "--stderr",
-      stderrPath,
-      "--status",
-      statusPath,
-      "--exceptions",
-      exceptionsPath,
-      "--today",
-      TODAY,
-      "--",
-      process.execPath,
-      "-e",
-      "process.stderr.write('boom'); process.exit(2);",
-    ]);
+    const result = runCli(
+      auditCliArgs(
+        { reportPath, stderrPath, statusPath },
+        {
+          captured: false,
+          exceptionsPath,
+          command: [process.execPath, "-e", "process.stderr.write('boom'); process.exit(2);"],
+        },
+      ),
+    );
     assert.equal(result.status, 1);
     assert.match(result.stdout, /\[advisory-check\] outcome: tool-failure/);
     assert.match(result.stderr, /exited with status 2/);

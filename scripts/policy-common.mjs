@@ -13,6 +13,10 @@ export function utcToday(now = new Date()) {
   return now.toISOString().slice(0, 10);
 }
 
+export function errorMessage(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
 export function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
