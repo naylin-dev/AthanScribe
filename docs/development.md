@@ -127,6 +127,57 @@ Platform limitations and evidence policy:
   evidence from separate spikes) remain hard gates, and platform/test results
   are only claimed when CI actually executed them.
 
+## Test skip policy
+
+Rust tests record structured skips through the test-only support helper:
+
+- `ATHANSCRIBE_TEST_SKIP_LOG` names a per-run skip-log directory. Each test
+  binary writes its own per-binary `<binary>-<pid>.jsonl` file with exact
+  `test_id`, `platform`, `tool`, and `reason` fields; canonical `test_id` values
+  are repository-relative forward-slash paths plus exact module and test names.
+  When the variable is unset locally, skips print a message and create no files.
+- `ATHANSCRIBE_REQUIRE_TEST_TOOLS=1` makes missing required `ffmpeg`,
+  `ffprobe`, or `python3` fail the test with tool and test id instead of
+  skipping. Optional skips (opt-in ONNX model env vars, symlink capability)
+  still log entries under strict mode.
+- The Rust CI matrix jobs create a fresh skip-log directory per run, attempt,
+  and OS under `runner.temp`, set both environment variables for
+  `cargo test --workspace`, clean the directory before tests with
+  `node scripts/check-test-skips.mjs --prepare-log`, run
+  `node scripts/check-test-skips.mjs` with `if: always()` after the workspace
+  tests/clippy, and remove the directory with `--clean-log` in an always-run
+  cleanup step.
+
+The skip checker aggregates top-level `*.jsonl` files in sorted filename order,
+ignores blank lines, deduplicates identical valid entries, prints total,
+allowlisted, unexpected, per-platform, and per-tool counts plus per-entry
+details, and fails closed on malformed JSON/objects/fields with `file:line`
+diagnostics, unreadable `.jsonl` files or directories, and non-directory log
+targets. A missing or empty log directory means zero skips while allowlist
+validation still runs.
+
+`ci/test-skip-allowlist.json` is a JSON array whose entries require exact
+non-empty `test_id`, `platform`, `tool`, `reason`, `owner`, and `expires`
+(`YYYY-MM-DD`) fields. Matching is exact on `test_id`, `platform`, and `tool`
+with no wildcards; entries must be reviewed and renewed by their owner before
+expiry. Missing/empty/wrong/unknown fields, invalid platforms/dates, duplicate
+`test_id`/`platform`/`tool` entries, and expired entries are rejected; expiry
+uses an injectable UTC check date and expired entries fail even when the test
+did not skip. The initial allowlist covers only the opt-in ONNX model skips on
+all three operating systems.
+
+Local reproduction:
+
+```sh
+ATHANSCRIBE_TEST_SKIP_LOG=/tmp/athanscribe-skips ATHANSCRIBE_REQUIRE_TEST_TOOLS=1 cargo test --workspace
+node scripts/check-test-skips.mjs --log-dir /tmp/athanscribe-skips --allowlist ci/test-skip-allowlist.json
+node scripts/check-test-skips.mjs --log-dir /tmp/athanscribe-skips --today 2027-01-02
+```
+
+On Windows PowerShell set the variables with
+`$env:ATHANSCRIBE_TEST_SKIP_LOG=...` and
+`$env:ATHANSCRIBE_REQUIRE_TEST_TOOLS=1`, then run the same commands.
+
 ## Releasing updates
 
 AthanScribe updates itself with Tauri's updater plugin. Installed apps fetch

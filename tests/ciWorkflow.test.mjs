@@ -149,6 +149,62 @@ test("rust job runs the full workspace on Ubuntu, macOS, and Windows", () => {
   assert.ok(!job.includes("cargo test -p athanscribe-core"));
 });
 
+test("rust job enforces structured skip logs with the allowlist policy", () => {
+  const job = jobBlock(ciWorkflow, "rust");
+  assert.ok(job, "rust job must exist");
+  assert.match(
+    job,
+    /ATHANSCRIBE_TEST_SKIP_LOG:\s*\$\{\{\s*runner\.temp\s*\}\}\/athanscribe-test-skips-\$\{\{\s*github\.run_id\s*\}\}-\$\{\{\s*github\.run_attempt\s*\}\}-\$\{\{\s*matrix\.os\s*\}\}/,
+    "skip log directory must be fresh per run, attempt, and OS under runner.temp",
+  );
+  assert.match(job, /ATHANSCRIBE_REQUIRE_TEST_TOOLS:\s*["']1["']/);
+
+  const prepareStep = stepContaining(job, "Prepare skip log directory");
+  assert.ok(prepareStep, "rust job must prepare a clean skip log directory");
+  assert.match(prepareStep, /node scripts\/check-test-skips\.mjs --prepare-log/);
+
+  const checkStep = stepContaining(job, "Check test skips");
+  assert.ok(checkStep, "rust job must check test skips");
+  assert.match(checkStep, /if:\s*always\(\)/);
+  assert.match(checkStep, /run:\s*node scripts\/check-test-skips\.mjs\s*$/m);
+  assert.ok(!checkStep.includes("--prepare-log"));
+  assert.ok(!checkStep.includes("--clean-log"));
+
+  const cleanupStep = stepContaining(job, "Remove skip log directory");
+  assert.ok(cleanupStep, "rust job must clean the skip log directory");
+  assert.match(cleanupStep, /if:\s*always\(\)/);
+  assert.match(cleanupStep, /node scripts\/check-test-skips\.mjs --clean-log/);
+
+  const prepareIndex = job.indexOf("Prepare skip log directory");
+  const testIndex = job.indexOf("name: Test workspace");
+  const checkIndex = job.indexOf("name: Check test skips");
+  const cleanupIndex = job.indexOf("name: Remove skip log directory");
+  assert.ok(prepareIndex < testIndex, "skip log prep must run before tests");
+  assert.ok(testIndex < checkIndex, "skip checker must run after tests");
+  assert.ok(checkIndex < cleanupIndex, "skip log cleanup must run after checking");
+});
+
+test("skip policy documentation covers logging, allowlist, cleanup, and local commands", () => {
+  const normalizedDocs = developmentDocs.replace(/[*`]/g, "").replace(/\s+/g, " ");
+  for (const topic of [
+    "ATHANSCRIBE_TEST_SKIP_LOG",
+    "ATHANSCRIBE_REQUIRE_TEST_TOOLS",
+    "ci/test-skip-allowlist.json",
+    "--prepare-log",
+    "--clean-log",
+    "owner",
+    "expires",
+    "per-binary",
+    "malformed",
+    "deduplicat",
+  ]) {
+    assert.ok(normalizedDocs.includes(topic), `skip policy docs must cover ${topic}`);
+  }
+  assert.match(normalizedDocs, /test skip policy/i);
+  assert.match(normalizedDocs, /node scripts\/check-test-skips\.mjs/);
+  assert.match(normalizedDocs, /local reproduction/i);
+});
+
 test("frontend job runs install, tests, and build on Ubuntu, macOS, and Windows", () => {
   const job = jobBlock(ciWorkflow, "frontend");
   assert.ok(job, "frontend job must exist");

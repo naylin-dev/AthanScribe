@@ -1,0 +1,50 @@
+[
+  {
+    "test_id": "crates/athanscribe-core/src/asr/onnx.rs::athanscribe_core::asr::onnx::tests::real_freococo_model_runs_when_configured",
+    "platform": "linux",
+    "tool": "onnx-model",
+    "reason": "opt-in ONNX model env vars are not configured in CI",
+    "owner": "naylin-dev",
+    "expires": "2028-06-30"
+  },
+  {
+    "test_id": "crates/athanscribe-core/src/asr/onnx.rs::athanscribe_core::asr::onnx::tests::real_freococo_model_runs_when_configured",
+    "platform": "macos",
+    "tool": "onnx-model",
+    "reason": "opt-in ONNX model env vars are not configured in CI",
+    "owner": "naylin-dev",
+    "expires": "2028-06-30"
+  },
+  {
+    "test_id": "crates/athanscribe-core/src/asr/onnx.rs::athanscribe_core::asr::onnx::tests::real_freococo_model_runs_when_configured",
+    "platform": "windows",
+    "tool": "onnx-model",
+    "reason": "opt-in ONNX model env vars are not configured in CI",
+    "owner": "naylin-dev",
+    "expires": "2028-06-30"
+  },
+  {
+    "test_id": "crates/athanscribe-core/src/asr/onnx.rs::athanscribe_core::asr::onnx::tests::short_clip_returns_empty_transcript_without_inference",
+    "platform": "linux",
+    "tool": "onnx-model",
+    "reason": "opt-in ONNX model env vars are not configured in CI",
+    "owner": "naylin-dev",
+    "expires": "2028-06-30"
+  },
+  {
+    "test_id": "crates/athanscribe-core/src/asr/onnx.rs::athanscribe_core::asr::onnx::tests::short_clip_returns_empty_transcript_without_inference",
+    "platform": "macos",
+    "tool": "onnx-model",
+    "reason": "opt-in ONNX model env vars are not configured in CI",
+    "owner": "naylin-dev",
+    "expires": "2028-06-30"
+  },
+  {
+    "test_id": "crates/athanscribe-core/src/asr/onnx.rs::athanscribe_core::asr::onnx::tests::short_clip_returns_empty_transcript_without_inference",
+    "platform": "windows",
+    "tool": "onnx-model",
+    "reason": "opt-in ONNX model env vars are not configured in CI",
+    "owner": "naylin-dev",
+    "expires": "2028-06-30"
+  }
+]
