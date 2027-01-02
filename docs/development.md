@@ -169,9 +169,11 @@ all three operating systems.
 Local reproduction:
 
 ```sh
+node scripts/check-test-skips.mjs --log-dir /tmp/athanscribe-skips --prepare-log
 ATHANSCRIBE_TEST_SKIP_LOG=/tmp/athanscribe-skips ATHANSCRIBE_REQUIRE_TEST_TOOLS=1 cargo test --workspace
 node scripts/check-test-skips.mjs --log-dir /tmp/athanscribe-skips --allowlist ci/test-skip-allowlist.json
 node scripts/check-test-skips.mjs --log-dir /tmp/athanscribe-skips --today 2027-01-02
+node scripts/check-test-skips.mjs --log-dir /tmp/athanscribe-skips --clean-log
 ```
 
 On Windows PowerShell set the variables with

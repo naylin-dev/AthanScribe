@@ -152,21 +152,30 @@ test("rust job runs the full workspace on Ubuntu, macOS, and Windows", () => {
 test("rust job enforces structured skip logs with the allowlist policy", () => {
   const job = jobBlock(ciWorkflow, "rust");
   assert.ok(job, "rust job must exist");
-  assert.match(
-    job,
-    /ATHANSCRIBE_TEST_SKIP_LOG:\s*\$\{\{\s*runner\.temp\s*\}\}\/athanscribe-test-skips-\$\{\{\s*github\.run_id\s*\}\}-\$\{\{\s*github\.run_attempt\s*\}\}-\$\{\{\s*matrix\.os\s*\}\}/,
-    "skip log directory must be fresh per run, attempt, and OS under runner.temp",
+  const skipLogEnv =
+    /ATHANSCRIBE_TEST_SKIP_LOG:\s*\$\{\{\s*runner\.temp\s*\}\}\/athanscribe-test-skips-\$\{\{\s*github\.run_id\s*\}\}-\$\{\{\s*github\.run_attempt\s*\}\}-\$\{\{\s*matrix\.os\s*\}\}/;
+  const preamble = job.slice(0, job.indexOf("    steps:"));
+  assert.ok(
+    !preamble.includes("runner.temp"),
+    "runner.temp must be used in step-level env, not job-level env",
   );
-  assert.match(job, /ATHANSCRIBE_REQUIRE_TEST_TOOLS:\s*["']1["']/);
+  assert.ok(!preamble.includes("ATHANSCRIBE_TEST_SKIP_LOG"), "skip log env must be step-level");
 
   const prepareStep = stepContaining(job, "Prepare skip log directory");
   assert.ok(prepareStep, "rust job must prepare a clean skip log directory");
   assert.match(prepareStep, /node scripts\/check-test-skips\.mjs --prepare-log/);
+  assert.match(prepareStep, skipLogEnv);
+
+  const testStep = stepContaining(job, "name: Test workspace");
+  assert.ok(testStep, "rust job must run workspace tests");
+  assert.match(testStep, skipLogEnv);
+  assert.match(testStep, /ATHANSCRIBE_REQUIRE_TEST_TOOLS:\s*["']1["']/);
 
   const checkStep = stepContaining(job, "Check test skips");
   assert.ok(checkStep, "rust job must check test skips");
   assert.match(checkStep, /if:\s*always\(\)/);
   assert.match(checkStep, /run:\s*node scripts\/check-test-skips\.mjs\s*$/m);
+  assert.match(checkStep, skipLogEnv);
   assert.ok(!checkStep.includes("--prepare-log"));
   assert.ok(!checkStep.includes("--clean-log"));
 
@@ -174,6 +183,7 @@ test("rust job enforces structured skip logs with the allowlist policy", () => {
   assert.ok(cleanupStep, "rust job must clean the skip log directory");
   assert.match(cleanupStep, /if:\s*always\(\)/);
   assert.match(cleanupStep, /node scripts\/check-test-skips\.mjs --clean-log/);
+  assert.match(cleanupStep, skipLogEnv);
 
   const prepareIndex = job.indexOf("Prepare skip log directory");
   const testIndex = job.indexOf("name: Test workspace");

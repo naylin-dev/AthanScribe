@@ -46,6 +46,37 @@ function compareNames(left, right) {
   return 0;
 }
 
+/**
+ * Validate the shared required/allowed string fields for an allowlist or log entry.
+ * Returns formatted error messages (empty when valid).
+ */
+function validateEntryStrings(value, fields, prefix) {
+  const errors = [];
+  const keys = Object.keys(value);
+  const missing = fields.filter((field) => !Object.hasOwn(value, field));
+  const unknown = keys.filter((field) => !fields.includes(field));
+  if (missing.length > 0) {
+    errors.push(`${prefix}missing required field(s): ${missing.join(", ")}`);
+  }
+  if (unknown.length > 0) {
+    errors.push(`${prefix}unknown field(s): ${unknown.join(", ")}`);
+  }
+  for (const field of fields) {
+    if (!Object.hasOwn(value, field)) continue;
+    if (typeof value[field] !== "string" || value[field].trim().length === 0) {
+      errors.push(`${prefix}field \`${field}\` must be a non-empty string`);
+    }
+  }
+  if (
+    typeof value.platform === "string" &&
+    value.platform.trim() &&
+    !PLATFORMS.includes(value.platform)
+  ) {
+    errors.push(`${prefix}invalid platform \`${value.platform}\``);
+  }
+  return errors;
+}
+
 export function validateAllowlist(value, today) {
   const errors = [];
   if (!isValidIsoDate(today)) {
@@ -64,34 +95,16 @@ export function validateAllowlist(value, today) {
       errors.push(`${label} must be an object`);
       continue;
     }
-    let valid = true;
-    const keys = Object.keys(item);
-    const missing = ALLOWLIST_FIELDS.filter((field) => !Object.hasOwn(item, field));
-    const unknown = keys.filter((field) => !ALLOWLIST_FIELDS.includes(field));
-    if (missing.length > 0) {
-      errors.push(`${label} missing required field(s): ${missing.join(", ")}`);
-      valid = false;
+    const itemErrors = validateEntryStrings(item, ALLOWLIST_FIELDS, `${label} `);
+    if (
+      typeof item.expires === "string" &&
+      item.expires.trim() &&
+      !isValidIsoDate(item.expires)
+    ) {
+      itemErrors.push(`${label} invalid expires date \`${item.expires}\``);
     }
-    if (unknown.length > 0) {
-      errors.push(`${label} has unknown field(s): ${unknown.join(", ")}`);
-      valid = false;
-    }
-    for (const field of ALLOWLIST_FIELDS) {
-      if (!Object.hasOwn(item, field)) continue;
-      if (typeof item[field] !== "string" || item[field].trim().length === 0) {
-        errors.push(`${label} field \`${field}\` must be a non-empty string`);
-        valid = false;
-      }
-    }
-    if (typeof item.platform === "string" && item.platform.trim() && !PLATFORMS.includes(item.platform)) {
-      errors.push(`${label} has invalid platform \`${item.platform}\``);
-      valid = false;
-    }
-    if (typeof item.expires === "string" && item.expires.trim() && !isValidIsoDate(item.expires)) {
-      errors.push(`${label} has invalid expires date \`${item.expires}\``);
-      valid = false;
-    }
-    if (!valid) continue;
+    errors.push(...itemErrors);
+    if (itemErrors.length > 0) continue;
     if (isValidIsoDate(today) && item.expires < today) {
       errors.push(`${label} expired on ${item.expires}: ${item.test_id} (${item.platform})`);
     }
@@ -128,25 +141,8 @@ export function parseLogLine(rawLine, fileName, lineNumber) {
   if (!isPlainObject(value)) {
     return { entries: [], errors: [`${prefix}: entry must be an object`] };
   }
-  const errors = [];
-  const keys = Object.keys(value);
-  const missing = LOG_FIELDS.filter((field) => !Object.hasOwn(value, field));
-  const unknown = keys.filter((field) => !LOG_FIELDS.includes(field));
-  if (missing.length > 0) errors.push(`${prefix}: missing required field(s): ${missing.join(", ")}`);
-  if (unknown.length > 0) errors.push(`${prefix}: unknown field(s): ${unknown.join(", ")}`);
-  let valid = errors.length === 0;
-  for (const field of LOG_FIELDS) {
-    if (!Object.hasOwn(value, field)) continue;
-    if (typeof value[field] !== "string" || value[field].trim().length === 0) {
-      errors.push(`${prefix}: field \`${field}\` must be a non-empty string`);
-      valid = false;
-    }
-  }
-  if (typeof value.platform === "string" && value.platform.trim() && !PLATFORMS.includes(value.platform)) {
-    errors.push(`${prefix}: invalid platform \`${value.platform}\``);
-    valid = false;
-  }
-  if (!valid) return { entries: [], errors };
+  const errors = validateEntryStrings(value, LOG_FIELDS, `${prefix}: `);
+  if (errors.length > 0) return { entries: [], errors };
   return {
     entries: [
       {

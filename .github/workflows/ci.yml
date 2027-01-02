@@ -21,9 +21,6 @@ jobs:
   rust:
     name: Rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    env:
-      ATHANSCRIBE_TEST_SKIP_LOG: ${{ runner.temp }}/athanscribe-test-skips-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.os }}
-      ATHANSCRIBE_REQUIRE_TEST_TOOLS: "1"
     strategy:
       fail-fast: false
       matrix:
@@ -57,9 +54,14 @@ jobs:
         run: cargo check --workspace
 
       - name: Prepare skip log directory
+        env:
+          ATHANSCRIBE_TEST_SKIP_LOG: ${{ runner.temp }}/athanscribe-test-skips-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.os }}
         run: node scripts/check-test-skips.mjs --prepare-log
 
       - name: Test workspace
+        env:
+          ATHANSCRIBE_TEST_SKIP_LOG: ${{ runner.temp }}/athanscribe-test-skips-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.os }}
+          ATHANSCRIBE_REQUIRE_TEST_TOOLS: "1"
         run: cargo test --workspace
 
       - name: Clippy
@@ -67,10 +69,14 @@ jobs:
 
       - name: Check test skips
         if: always()
+        env:
+          ATHANSCRIBE_TEST_SKIP_LOG: ${{ runner.temp }}/athanscribe-test-skips-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.os }}
         run: node scripts/check-test-skips.mjs
 
       - name: Remove skip log directory
         if: always()
+        env:
+          ATHANSCRIBE_TEST_SKIP_LOG: ${{ runner.temp }}/athanscribe-test-skips-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.os }}
         run: node scripts/check-test-skips.mjs --clean-log
 
   frontend:
