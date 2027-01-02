@@ -221,6 +221,7 @@ dependencies = [
  "async-trait",
  "docx-rs",
  "flate2",
+ "libc",
  "ort",
  "reqwest 0.12.28",
  "rusqlite",
@@ -232,6 +233,7 @@ dependencies = [
  "tokio",
  "unicode-segmentation",
  "uuid",
+ "windows-sys 0.101.0",
  "zip 8.6.0",
 ]
 

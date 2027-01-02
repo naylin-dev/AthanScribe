@@ -1136,24 +1136,6 @@ time.sleep(30)
         fs::read_to_string(path).ok()?.trim().parse().ok()
     }
 
-    /// Whether `pid` is still a live process (reaped children stop existing).
-    #[cfg(unix)]
-    fn process_alive(pid: u32) -> bool {
-        std::process::Command::new("kill")
-            .arg("-0")
-            .arg(pid.to_string())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false)
-    }
-
-    #[cfg(not(unix))]
-    fn process_alive(_pid: u32) -> bool {
-        false
-    }
-
     #[tokio::test]
     async fn sidecar_cancellation_kills_child_and_returns_cancelled_promptly() {
         crate::skip_test_if_missing_tool!(
@@ -1196,7 +1178,7 @@ time.sleep(30)
             "sidecar cancel was not prompt: {elapsed:?}"
         );
         let pid = read_pid(&pid_file).expect("stub wrote its pid");
-        assert!(!process_alive(pid), "sidecar child {pid} still running");
+        crate::test_support::assert_process_terminated(pid, "sidecar cancellation must reap child");
     }
 
     #[tokio::test]
@@ -1233,7 +1215,7 @@ time.sleep(30)
         }
         assert!(elapsed < Duration::from_secs(10), "timeout took {elapsed:?}");
         if let Some(pid) = read_pid(&pid_file) {
-            assert!(!process_alive(pid), "timed-out sidecar child {pid} still running");
+            crate::test_support::assert_process_terminated(pid, "sidecar timeout must reap child");
         }
     }
 
@@ -1507,7 +1489,7 @@ for raw in sys.stdin:
         );
         assert!(elapsed < Duration::from_secs(5), "cancel took {elapsed:?}");
         let pid = read_pid(&pid_file).expect("worker wrote its pid");
-        assert!(!process_alive(pid), "worker process {pid} still running");
+        crate::test_support::assert_process_terminated(pid, "worker process must be reaped");
         transcriber.end_job().await;
     }
 
@@ -1545,7 +1527,7 @@ for raw in sys.stdin:
         }
         assert!(elapsed < Duration::from_secs(10), "timeout took {elapsed:?}");
         if let Some(pid) = read_pid(&pid_file) {
-            assert!(!process_alive(pid), "worker process {pid} still running");
+            crate::test_support::assert_process_terminated(pid, "worker process must be reaped");
         }
         transcriber.end_job().await;
     }

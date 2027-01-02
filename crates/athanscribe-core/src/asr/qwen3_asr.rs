@@ -589,7 +589,6 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
-    use std::process::Command;
 
     const STUB_SERVER: &str = r#"#!/usr/bin/env python3
 import argparse, json, os, socketserver, sys, time
@@ -751,17 +750,6 @@ server.serve_forever()
         fs::read_to_string(path).ok()?.trim().parse().ok()
     }
 
-    fn process_alive(pid: u32) -> bool {
-        Command::new("kill")
-            .arg("-0")
-            .arg(pid.to_string())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false)
-    }
-
     async fn wait_for_file(path: &Path) {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while !path.exists() && std::time::Instant::now() < deadline {
@@ -797,7 +785,7 @@ server.serve_forever()
             .await
             .expect("health wait succeeds");
         let pid = read_pid(&pid_file).expect("stub wrote pid");
-        assert!(process_alive(pid));
+        crate::test_support::assert_process_alive(pid, "llama-server must be running");
         wait_for_file(&port_file).await;
         let port: u16 = fs::read_to_string(&port_file)
             .expect("port file")
@@ -827,7 +815,7 @@ server.serve_forever()
             reqwest::StatusCode::UNAUTHORIZED
         );
         transcriber.end_job().await;
-        assert!(!process_alive(pid), "end_job must kill and reap the server");
+        crate::test_support::assert_process_terminated(pid, "end_job must kill and reap the server");
 
         let args = fs::read_to_string(&args_out).expect("args recorded");
         let parsed: serde_json::Value = serde_json::from_str(&args).expect("args json");
@@ -860,7 +848,7 @@ server.serve_forever()
             "the per-job API key is appended after user args"
         );
         assert!(!values[api_key_pos + 1].is_empty());
-        assert!(!process_alive(pid));
+        crate::test_support::assert_process_terminated(pid, "server must be reaped");
     }
 
     #[tokio::test]
@@ -900,7 +888,7 @@ server.serve_forever()
         assert_eq!(second.segments.len(), 1);
         assert_eq!(second.segments[0].start_ms, 58_000);
         assert_eq!(second.segments[0].end_ms, 118_000);
-        assert!(process_alive(pid), "one server stays up for the whole job");
+        crate::test_support::assert_process_alive(pid, "one server stays up for the whole job");
 
         let body = fs::read(&body_out).expect("body recorded");
         let body_text = String::from_utf8_lossy(&body);
@@ -924,7 +912,7 @@ server.serve_forever()
         );
 
         transcriber.end_job().await;
-        assert!(!process_alive(pid), "end_job reaps the server");
+        crate::test_support::assert_process_terminated(pid, "end_job reaps the server");
     }
 
     #[tokio::test]
@@ -972,7 +960,7 @@ server.serve_forever()
         assert!(message.contains("exited during startup"), "{message}");
         assert!(message.contains("model load exploded"), "{message}");
         if let Some(pid) = read_pid(&pid_file) {
-            assert!(!process_alive(pid), "crashed server is reaped");
+            crate::test_support::assert_process_terminated(pid, "crashed server is reaped");
         }
 
         let missing_binary = Qwen3AsrTranscriber::new(&fx.main, &fx.mmproj)
@@ -1029,7 +1017,7 @@ server.serve_forever()
         assert!(message.contains("did not become healthy"), "{message}");
         assert!(message.contains(QWEN3_TIMEOUT_ENV), "{message}");
         if let Some(pid) = read_pid(&pid_file) {
-            assert!(!process_alive(pid), "timed-out startup server is reaped");
+            crate::test_support::assert_process_terminated(pid, "timed-out startup server is reaped");
         }
     }
 
@@ -1062,7 +1050,7 @@ server.serve_forever()
         assert!(message.contains("timed out"), "{message}");
         assert!(message.contains("chunk 3"), "{message}");
         assert!(message.contains(QWEN3_TIMEOUT_ENV), "{message}");
-        assert!(!process_alive(pid), "timed-out server is killed and reaped");
+        crate::test_support::assert_process_terminated(pid, "timed-out server is killed and reaped");
         transcriber.end_job().await;
     }
 
@@ -1108,7 +1096,7 @@ server.serve_forever()
             matches!(result, Err(CoreError::Cancelled)),
             "got {result:?}"
         );
-        assert!(!process_alive(pid), "cancelled server is killed and reaped");
+        crate::test_support::assert_process_terminated(pid, "cancelled server is killed and reaped");
         transcriber.end_job().await;
     }
 }

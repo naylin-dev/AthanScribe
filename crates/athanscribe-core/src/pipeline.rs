@@ -1153,20 +1153,11 @@ for raw in sys.stdin:
         );
 
         // The pipeline's end-of-job cleanup terminates the worker process.
-        #[cfg(unix)]
         if let Some(pid) = std::fs::read_to_string(&pid_file)
             .ok()
             .and_then(|text| text.trim().parse::<u32>().ok())
         {
-            let alive = std::process::Command::new("kill")
-                .arg("-0")
-                .arg(pid.to_string())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .map(|status| status.success())
-                .unwrap_or(false);
-            assert!(!alive, "sidecar worker {pid} still running after the job");
+            crate::test_support::assert_process_terminated(pid, "sidecar worker must be reaped after the job");
         }
     }
 
@@ -1250,20 +1241,11 @@ for raw in sys.stdin:
             RunStatus::Cancelled
         );
         assert!(db.list_segments(&run.id).expect("segments").is_empty());
-        #[cfg(unix)]
         if let Some(pid) = std::fs::read_to_string(&pid_file)
             .ok()
             .and_then(|text| text.trim().parse::<u32>().ok())
         {
-            let alive = std::process::Command::new("kill")
-                .arg("-0")
-                .arg(pid.to_string())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .map(|status| status.success())
-                .unwrap_or(false);
-            assert!(!alive, "sidecar worker {pid} still running after cancel");
+            crate::test_support::assert_process_terminated(pid, "sidecar worker must be reaped after cancel");
         }
     }
 

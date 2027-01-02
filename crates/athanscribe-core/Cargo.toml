@@ -23,6 +23,12 @@ uuid = { version = "1", features = ["v4", "serde"] }
 [dev-dependencies]
 zip = "8.6"
 
+[target.'cfg(unix)'.dev-dependencies]
+libc = "=0.2.192"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "=0.101.0", features = ["Win32_Foundation", "Win32_System_Threading"] }
+
 [features]
 default = ["onnx"]
 onnx = ["dep:ort"]
