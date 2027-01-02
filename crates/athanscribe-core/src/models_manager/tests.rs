@@ -1177,7 +1177,11 @@ fn uninstall_refuses_non_catalog_and_unsafe_paths() {
         assert!(db.get_model(model_id).expect("row").installed);
         remove_directory_symlink(&symlink_dir).expect("remove symlink");
     } else {
-        eprintln!("skipping symlink assertion: platform could not create a symlink");
+        crate::record_optional_test_skip!(
+            uninstall_refuses_non_catalog_and_unsafe_paths,
+            "symlink",
+            "platform could not create a symlink"
+        );
     }
 
     // Recorded model_path outside the expected install folder is refused.
@@ -2357,6 +2361,12 @@ fn hf_download_remove_deletes_app_folder_and_row_and_refuses_unsafe_paths() {
         assert!(outside.join("model.gguf").exists());
         assert!(db.get_model(&model2.id).is_ok());
         remove_directory_symlink(&dir2).expect("remove symlink");
+    } else {
+        crate::record_optional_test_skip!(
+            hf_download_remove_deletes_app_folder_and_row_and_refuses_unsafe_paths,
+            "symlink",
+            "platform could not create a symlink"
+        );
     }
     std::fs::create_dir_all(&dir2).expect("dir2");
 

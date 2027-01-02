@@ -542,28 +542,6 @@ mod tests {
         }
     }
 
-    fn has_tool(name: &str) -> bool {
-        std::process::Command::new(name)
-            .arg("-version")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok()
-    }
-
-    fn ffmpeg_available() -> bool {
-        has_tool("ffprobe") && has_tool("ffmpeg")
-    }
-
-    fn python_available() -> bool {
-        std::process::Command::new("python3")
-            .arg("--version")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok()
-    }
-
     /// Write a canonical 16 kHz mono 16-bit PCM WAV of `duration_ms` silence.
     fn write_silence_wav(path: &Path, duration_ms: u64) {
         let data_len = (duration_ms * 32) as u32; // 16000 Hz * 2 bytes / 1000 ms
@@ -628,10 +606,11 @@ mod tests {
 
     #[tokio::test]
     async fn pipeline_runs_end_to_end_and_persists_deduplicated_transcript() {
-        if !ffmpeg_available() {
-            eprintln!("skipping: ffmpeg/ffprobe not installed");
-            return;
-        }
+        crate::skip_test_if_missing_tools!(
+            pipeline_runs_end_to_end_and_persists_deduplicated_transcript,
+            ["ffprobe", "ffmpeg"],
+            "ffmpeg/ffprobe not installed"
+        );
 
         let (work, chunk_config) = pipeline_fixture();
         let source = work.path().join("source.wav");
@@ -737,10 +716,11 @@ mod tests {
 
     #[tokio::test]
     async fn pipeline_marks_job_and_run_failed_on_transcriber_error() {
-        if !ffmpeg_available() {
-            eprintln!("skipping: ffmpeg/ffprobe not installed");
-            return;
-        }
+        crate::skip_test_if_missing_tools!(
+            pipeline_marks_job_and_run_failed_on_transcriber_error,
+            ["ffprobe", "ffmpeg"],
+            "ffmpeg/ffprobe not installed"
+        );
         let (work, chunk_config) = pipeline_fixture();
         let source = work.path().join("source.wav");
         let db = Database::open_in_memory().expect("db");
@@ -787,10 +767,11 @@ mod tests {
 
     #[tokio::test]
     async fn pipeline_marks_job_and_run_cancelled_on_cancel_token() {
-        if !ffmpeg_available() {
-            eprintln!("skipping: ffmpeg/ffprobe not installed");
-            return;
-        }
+        crate::skip_test_if_missing_tools!(
+            pipeline_marks_job_and_run_cancelled_on_cancel_token,
+            ["ffprobe", "ffmpeg"],
+            "ffmpeg/ffprobe not installed"
+        );
         let (work, chunk_config) = pipeline_fixture();
         let source = work.path().join("source.wav");
         let db = Database::open_in_memory().expect("db");
@@ -837,10 +818,11 @@ mod tests {
 
     #[tokio::test]
     async fn pipeline_marks_failed_when_source_audio_is_missing() {
-        if !ffmpeg_available() {
-            eprintln!("skipping: ffmpeg/ffprobe not installed");
-            return;
-        }
+        crate::skip_test_if_missing_tools!(
+            pipeline_marks_failed_when_source_audio_is_missing,
+            ["ffprobe", "ffmpeg"],
+            "ffmpeg/ffprobe not installed"
+        );
         let work = TempWorkDir::new("athanscribe-pipeline-missing").expect("temp dir");
         let db = Database::open_in_memory().expect("db");
         let job = db.create_job("/nonexistent/source.wav").expect("job");
@@ -870,10 +852,11 @@ mod tests {
 
     #[tokio::test]
     async fn pipeline_removes_work_dir_and_clears_chunk_paths_after_success() {
-        if !ffmpeg_available() {
-            eprintln!("skipping: ffmpeg/ffprobe not installed");
-            return;
-        }
+        crate::skip_test_if_missing_tools!(
+            pipeline_removes_work_dir_and_clears_chunk_paths_after_success,
+            ["ffprobe", "ffmpeg"],
+            "ffmpeg/ffprobe not installed"
+        );
         let (work, chunk_config) = pipeline_fixture();
         let source = work.path().join("source.wav");
         let db = Database::open_in_memory().expect("db");
@@ -910,10 +893,11 @@ mod tests {
 
     #[tokio::test]
     async fn pipeline_removes_work_dir_after_failure() {
-        if !ffmpeg_available() {
-            eprintln!("skipping: ffmpeg/ffprobe not installed");
-            return;
-        }
+        crate::skip_test_if_missing_tools!(
+            pipeline_removes_work_dir_after_failure,
+            ["ffprobe", "ffmpeg"],
+            "ffmpeg/ffprobe not installed"
+        );
         let (work, chunk_config) = pipeline_fixture();
         let source = work.path().join("source.wav");
         let db = Database::open_in_memory().expect("db");
@@ -946,10 +930,11 @@ mod tests {
 
     #[tokio::test]
     async fn pipeline_removes_work_dir_after_cancellation() {
-        if !ffmpeg_available() {
-            eprintln!("skipping: ffmpeg/ffprobe not installed");
-            return;
-        }
+        crate::skip_test_if_missing_tools!(
+            pipeline_removes_work_dir_after_cancellation,
+            ["ffprobe", "ffmpeg"],
+            "ffmpeg/ffprobe not installed"
+        );
         let (work, chunk_config) = pipeline_fixture();
         let source = work.path().join("source.wav");
         let db = Database::open_in_memory().expect("db");
@@ -1018,10 +1003,11 @@ mod tests {
 
     #[tokio::test]
     async fn pipeline_external_cancel_interrupts_slow_transcriber_and_marks_cancelled() {
-        if !ffmpeg_available() {
-            eprintln!("skipping: ffmpeg/ffprobe not installed");
-            return;
-        }
+        crate::skip_test_if_missing_tools!(
+            pipeline_external_cancel_interrupts_slow_transcriber_and_marks_cancelled,
+            ["ffprobe", "ffmpeg"],
+            "ffmpeg/ffprobe not installed"
+        );
         let (work, chunk_config) = pipeline_fixture();
         let source = work.path().join("source.wav");
         let db = Database::open_in_memory().expect("db");
@@ -1108,10 +1094,11 @@ for raw in sys.stdin:
 
     #[tokio::test]
     async fn pipeline_sidecar_worker_transcribes_all_chunks_with_one_process() {
-        if !ffmpeg_available() || !python_available() {
-            eprintln!("skipping: ffmpeg/ffprobe or python3 not installed");
-            return;
-        }
+        crate::skip_test_if_missing_tools!(
+            pipeline_sidecar_worker_transcribes_all_chunks_with_one_process,
+            ["ffprobe", "ffmpeg", "python3"],
+            "ffmpeg/ffprobe or python3 not installed"
+        );
         let (work, chunk_config) = pipeline_fixture();
         let source = work.path().join("source.wav");
         let db = Database::open_in_memory().expect("db");
@@ -1185,10 +1172,11 @@ for raw in sys.stdin:
 
     #[tokio::test]
     async fn pipeline_sidecar_worker_cancel_marks_job_cancelled_and_reaps_worker() {
-        if !ffmpeg_available() || !python_available() {
-            eprintln!("skipping: ffmpeg/ffprobe or python3 not installed");
-            return;
-        }
+        crate::skip_test_if_missing_tools!(
+            pipeline_sidecar_worker_cancel_marks_job_cancelled_and_reaps_worker,
+            ["ffprobe", "ffmpeg", "python3"],
+            "ffmpeg/ffprobe or python3 not installed"
+        );
         let (work, chunk_config) = pipeline_fixture();
         let source = work.path().join("source.wav");
         let db = Database::open_in_memory().expect("db");
@@ -1281,10 +1269,11 @@ for raw in sys.stdin:
 
     #[tokio::test]
     async fn pipeline_persists_timed_subsegments_with_dedup_and_speakers() {
-        if !ffmpeg_available() {
-            eprintln!("skipping: ffmpeg/ffprobe not installed");
-            return;
-        }
+        crate::skip_test_if_missing_tools!(
+            pipeline_persists_timed_subsegments_with_dedup_and_speakers,
+            ["ffprobe", "ffmpeg"],
+            "ffmpeg/ffprobe not installed"
+        );
         let (work, chunk_config) = pipeline_fixture();
         let source = work.path().join("source.wav");
         let db = Database::open_in_memory().expect("db");
@@ -1370,10 +1359,11 @@ for raw in sys.stdin:
 
     #[tokio::test]
     async fn pipeline_normalizes_malformed_subsegment_timestamps_before_persisting() {
-        if !ffmpeg_available() {
-            eprintln!("skipping: ffmpeg/ffprobe not installed");
-            return;
-        }
+        crate::skip_test_if_missing_tools!(
+            pipeline_normalizes_malformed_subsegment_timestamps_before_persisting,
+            ["ffprobe", "ffmpeg"],
+            "ffmpeg/ffprobe not installed"
+        );
         let (work, chunk_config) = pipeline_fixture();
         let source = work.path().join("source.wav");
         let db = Database::open_in_memory().expect("db");

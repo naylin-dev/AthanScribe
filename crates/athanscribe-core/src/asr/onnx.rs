@@ -490,7 +490,11 @@ mod tests {
             let result = transcriber.transcribe(&request, None).await.expect("short clip");
             assert!(result.segments.is_empty());
         } else {
-            eprintln!("skipping native ONNX session test: set ATHANSCRIBE_TEST_ONNX_MODEL / ATHANSCRIBE_TEST_ONNX_VOCAB");
+            crate::record_optional_test_skip!(
+                short_clip_returns_empty_transcript_without_inference,
+                "onnx-model",
+                "set ATHANSCRIBE_TEST_ONNX_MODEL / ATHANSCRIBE_TEST_ONNX_VOCAB"
+            );
         }
     }
 
@@ -500,8 +504,11 @@ mod tests {
             std::env::var("ATHANSCRIBE_TEST_ONNX_MODEL"),
             std::env::var("ATHANSCRIBE_TEST_ONNX_VOCAB"),
         ) else {
-            eprintln!("skipping native ONNX model test: set ATHANSCRIBE_TEST_ONNX_MODEL / ATHANSCRIBE_TEST_ONNX_VOCAB");
-            return;
+            crate::skip_optional_test!(
+                real_freococo_model_runs_when_configured,
+                "onnx-model",
+                "set ATHANSCRIBE_TEST_ONNX_MODEL / ATHANSCRIBE_TEST_ONNX_VOCAB"
+            );
         };
 
         let work = TempWorkDir::new("athanscribe-onnx-real").expect("temp dir");

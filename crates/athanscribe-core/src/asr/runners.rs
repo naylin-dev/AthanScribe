@@ -877,15 +877,6 @@ mod tests {
         }
     }
 
-    fn has_python() -> bool {
-        std::process::Command::new("python3")
-            .arg("--version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok()
-    }
-
     #[tokio::test]
     async fn local_runner_stub_reports_missing_and_unimplemented() {
         let missing = LocalModelRunner::new("/nonexistent/model.gguf", ModelBackend::Gguf);
@@ -938,10 +929,11 @@ mod tests {
             matches!(err, CoreError::ToolMissing(tool) if tool == "definitely-not-a-python-xyz")
         );
 
-        if !has_python() {
-            eprintln!("skipping python-dependent sidecar checks: python3 not installed");
-            return;
-        }
+        crate::skip_test_if_missing_tool!(
+            sidecar_reports_missing_interpreter_script_and_model,
+            "python3",
+            "python3 not installed"
+        );
 
         // Missing script.
         let transcriber = PythonSidecarTranscriber::new("python3", work.path().join("missing.py"));
@@ -995,10 +987,11 @@ sys.stdout.write("\n")
 
     #[tokio::test]
     async fn sidecar_executes_process_and_parses_json_protocol() {
-        if !has_python() {
-            eprintln!("skipping: python3 not installed");
-            return;
-        }
+        crate::skip_test_if_missing_tool!(
+            sidecar_executes_process_and_parses_json_protocol,
+            "python3",
+            "python3 not installed"
+        );
         let work = TempWorkDir::new("athanscribe-sidecar-run").expect("temp dir");
         let audio = work.path().join("chunk.wav");
         fs::write(&audio, b"RIFF").expect("audio");
@@ -1061,10 +1054,11 @@ sys.stdout.write("\n")
 
     #[tokio::test]
     async fn sidecar_forwards_vocab_extra_args_and_allows_model_references() {
-        if !has_python() {
-            eprintln!("skipping: python3 not installed");
-            return;
-        }
+        crate::skip_test_if_missing_tool!(
+            sidecar_forwards_vocab_extra_args_and_allows_model_references,
+            "python3",
+            "python3 not installed"
+        );
         let work = TempWorkDir::new("athanscribe-sidecar-vocab").expect("temp dir");
         let audio = work.path().join("chunk.wav");
         fs::write(&audio, b"RIFF").expect("audio");
@@ -1103,10 +1097,11 @@ sys.stdout.write("\n")
 
     #[tokio::test]
     async fn sidecar_times_out_and_reports_it() {
-        if !has_python() {
-            eprintln!("skipping: python3 not installed");
-            return;
-        }
+        crate::skip_test_if_missing_tool!(
+            sidecar_times_out_and_reports_it,
+            "python3",
+            "python3 not installed"
+        );
         let work = TempWorkDir::new("athanscribe-sidecar-timeout").expect("temp dir");
         let audio = work.path().join("chunk.wav");
         fs::write(&audio, b"RIFF").expect("audio");
@@ -1161,10 +1156,11 @@ time.sleep(30)
 
     #[tokio::test]
     async fn sidecar_cancellation_kills_child_and_returns_cancelled_promptly() {
-        if !has_python() {
-            eprintln!("skipping: python3 not installed");
-            return;
-        }
+        crate::skip_test_if_missing_tool!(
+            sidecar_cancellation_kills_child_and_returns_cancelled_promptly,
+            "python3",
+            "python3 not installed"
+        );
         let work = TempWorkDir::new("athanscribe-sidecar-cancel").expect("temp dir");
         let audio = work.path().join("chunk.wav");
         fs::write(&audio, b"RIFF").expect("audio");
@@ -1205,10 +1201,11 @@ time.sleep(30)
 
     #[tokio::test]
     async fn sidecar_timeout_reaps_child_and_reports_actionable_error() {
-        if !has_python() {
-            eprintln!("skipping: python3 not installed");
-            return;
-        }
+        crate::skip_test_if_missing_tool!(
+            sidecar_timeout_reaps_child_and_reports_actionable_error,
+            "python3",
+            "python3 not installed"
+        );
         let work = TempWorkDir::new("athanscribe-sidecar-timeout-child").expect("temp dir");
         let audio = work.path().join("chunk.wav");
         fs::write(&audio, b"RIFF").expect("audio");
@@ -1346,10 +1343,11 @@ for raw in sys.stdin:
 
     #[tokio::test]
     async fn sidecar_worker_loads_model_once_and_transcribes_every_chunk() {
-        if !has_python() {
-            eprintln!("skipping: python3 not installed");
-            return;
-        }
+        crate::skip_test_if_missing_tool!(
+            sidecar_worker_loads_model_once_and_transcribes_every_chunk,
+            "python3",
+            "python3 not installed"
+        );
         let work = TempWorkDir::new("athanscribe-worker-multi").expect("temp dir");
         let (script, audio) = worker_fixture(&work);
         let starts = work.path().join("starts.txt");
@@ -1380,10 +1378,11 @@ for raw in sys.stdin:
 
     #[tokio::test]
     async fn sidecar_worker_correlates_out_of_order_responses_by_chunk_index() {
-        if !has_python() {
-            eprintln!("skipping: python3 not installed");
-            return;
-        }
+        crate::skip_test_if_missing_tool!(
+            sidecar_worker_correlates_out_of_order_responses_by_chunk_index,
+            "python3",
+            "python3 not installed"
+        );
         let work = TempWorkDir::new("athanscribe-worker-shuffle").expect("temp dir");
         let (script, audio) = worker_fixture(&work);
         let starts = work.path().join("starts.txt");
@@ -1418,10 +1417,11 @@ for raw in sys.stdin:
 
     #[tokio::test]
     async fn sidecar_worker_error_names_failing_chunk_and_keeps_worker() {
-        if !has_python() {
-            eprintln!("skipping: python3 not installed");
-            return;
-        }
+        crate::skip_test_if_missing_tool!(
+            sidecar_worker_error_names_failing_chunk_and_keeps_worker,
+            "python3",
+            "python3 not installed"
+        );
         let work = TempWorkDir::new("athanscribe-worker-fail").expect("temp dir");
         let (script, audio) = worker_fixture(&work);
         let starts = work.path().join("starts.txt");
@@ -1461,10 +1461,11 @@ for raw in sys.stdin:
 
     #[tokio::test]
     async fn sidecar_worker_cancellation_kills_process_promptly() {
-        if !has_python() {
-            eprintln!("skipping: python3 not installed");
-            return;
-        }
+        crate::skip_test_if_missing_tool!(
+            sidecar_worker_cancellation_kills_process_promptly,
+            "python3",
+            "python3 not installed"
+        );
         let work = TempWorkDir::new("athanscribe-worker-cancel").expect("temp dir");
         let (script, audio) = worker_fixture(&work);
         let pid_file = work.path().join("pid.txt");
@@ -1512,10 +1513,11 @@ for raw in sys.stdin:
 
     #[tokio::test]
     async fn sidecar_worker_timeout_names_chunk_and_reaps_process() {
-        if !has_python() {
-            eprintln!("skipping: python3 not installed");
-            return;
-        }
+        crate::skip_test_if_missing_tool!(
+            sidecar_worker_timeout_names_chunk_and_reaps_process,
+            "python3",
+            "python3 not installed"
+        );
         let work = TempWorkDir::new("athanscribe-worker-timeout").expect("temp dir");
         let (script, audio) = worker_fixture(&work);
         let pid_file = work.path().join("pid.txt");
@@ -1550,10 +1552,11 @@ for raw in sys.stdin:
 
     #[tokio::test]
     async fn bundled_custom_sidecar_isolates_model_output_and_registers_module() {
-        if !has_python() {
-            eprintln!("skipping: python3 not installed");
-            return;
-        }
+        crate::skip_test_if_missing_tool!(
+            bundled_custom_sidecar_isolates_model_output_and_registers_module,
+            "python3",
+            "python3 not installed"
+        );
         let work = TempWorkDir::new("athanscribe-custom-sidecar-stdout").expect("temp dir");
         let model_dir = work.path().join("model");
         fs::create_dir_all(&model_dir).expect("model dir");
@@ -1637,10 +1640,11 @@ class BurmeseASR:
 
     #[tokio::test]
     async fn bundled_sidecar_resolves_hf_repo_references_or_reports_missing_paths() {
-        if !has_python() {
-            eprintln!("skipping: python3 not installed");
-            return;
-        }
+        crate::skip_test_if_missing_tool!(
+            bundled_sidecar_resolves_hf_repo_references_or_reports_missing_paths,
+            "python3",
+            "python3 not installed"
+        );
         let work = TempWorkDir::new("athanscribe-sidecar-hf").expect("temp dir");
         let script = work.path().join("sidecar.py");
         fs::write(&script, SIDECAR_SCRIPT).expect("script");
@@ -1712,10 +1716,11 @@ class BurmeseASR:
 
     #[tokio::test]
     async fn sidecar_worker_startup_failure_reports_stderr() {
-        if !has_python() {
-            eprintln!("skipping: python3 not installed");
-            return;
-        }
+        crate::skip_test_if_missing_tool!(
+            sidecar_worker_startup_failure_reports_stderr,
+            "python3",
+            "python3 not installed"
+        );
         let work = TempWorkDir::new("athanscribe-worker-startup").expect("temp dir");
         let script = work.path().join("broken_worker.py");
         fs::write(

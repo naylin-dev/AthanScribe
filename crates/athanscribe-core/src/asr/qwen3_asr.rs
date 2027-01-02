@@ -707,15 +707,6 @@ if args.port_file:
 server.serve_forever()
 "#;
 
-    fn has_python() -> bool {
-        Command::new("python3")
-            .arg("--version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok()
-    }
-
     struct Fixture {
         work: TempWorkDir,
         main: PathBuf,
@@ -724,11 +715,7 @@ server.serve_forever()
         audio: PathBuf,
     }
 
-    fn fixture(name: &str) -> Option<Fixture> {
-        if !has_python() {
-            eprintln!("skipping python-dependent llama-server checks: python3 not installed");
-            return None;
-        }
+    fn fixture(name: &str) -> Fixture {
         let work = TempWorkDir::new(name).expect("temp dir");
         let main = work.path().join("model.gguf");
         fs::write(&main, b"main weights").expect("main");
@@ -741,13 +728,13 @@ server.serve_forever()
         let mut permissions = fs::metadata(&script).expect("metadata").permissions();
         permissions.set_mode(0o755);
         fs::set_permissions(&script, permissions).expect("chmod");
-        Some(Fixture {
+        Fixture {
             work,
             main,
             mmproj,
             script,
             audio,
-        })
+        }
     }
 
     fn request(audio: &Path, chunk_index: u32, start_ms: i64, end_ms: i64) -> TranscriptionRequest {
@@ -785,9 +772,12 @@ server.serve_forever()
 
     #[tokio::test]
     async fn llama_server_waits_for_health_and_forwards_command_arguments() {
-        let Some(fx) = fixture("athanscribe-llama-health") else {
-            return;
-        };
+        crate::skip_test_if_missing_tool!(
+            llama_server_waits_for_health_and_forwards_command_arguments,
+            "python3",
+            "python3 not installed"
+        );
+        let fx = fixture("athanscribe-llama-health");
         let args_out = fx.work.path().join("args.json");
         let pid_file = fx.work.path().join("pid.txt");
         let port_file = fx.work.path().join("port.txt");
@@ -875,9 +865,12 @@ server.serve_forever()
 
     #[tokio::test]
     async fn qwen3_asr_posts_multipart_wav_and_maps_text_and_timestamps() {
-        let Some(fx) = fixture("athanscribe-qwen3-transcribe") else {
-            return;
-        };
+        crate::skip_test_if_missing_tool!(
+            qwen3_asr_posts_multipart_wav_and_maps_text_and_timestamps,
+            "python3",
+            "python3 not installed"
+        );
+        let fx = fixture("athanscribe-qwen3-transcribe");
         let body_out = fx.work.path().join("body.bin");
         let pid_file = fx.work.path().join("pid.txt");
         let transcriber = Qwen3AsrTranscriber::new(&fx.main, &fx.mmproj)
@@ -936,9 +929,12 @@ server.serve_forever()
 
     #[tokio::test]
     async fn qwen3_asr_empty_text_produces_no_segment() {
-        let Some(fx) = fixture("athanscribe-qwen3-empty") else {
-            return;
-        };
+        crate::skip_test_if_missing_tool!(
+            qwen3_asr_empty_text_produces_no_segment,
+            "python3",
+            "python3 not installed"
+        );
+        let fx = fixture("athanscribe-qwen3-empty");
         let transcriber = Qwen3AsrTranscriber::new(&fx.main, &fx.mmproj)
             .with_program(fx.script.to_string_lossy())
             .with_arg("--mode")
@@ -955,9 +951,12 @@ server.serve_forever()
 
     #[tokio::test]
     async fn qwen3_asr_startup_failure_reports_stderr_and_missing_binary_is_actionable() {
-        let Some(fx) = fixture("athanscribe-qwen3-startup") else {
-            return;
-        };
+        crate::skip_test_if_missing_tool!(
+            qwen3_asr_startup_failure_reports_stderr_and_missing_binary_is_actionable,
+            "python3",
+            "python3 not installed"
+        );
+        let fx = fixture("athanscribe-qwen3-startup");
         let pid_file = fx.work.path().join("pid.txt");
         let transcriber = Qwen3AsrTranscriber::new(&fx.main, &fx.mmproj)
             .with_program(fx.script.to_string_lossy())
@@ -1008,9 +1007,12 @@ server.serve_forever()
 
     #[tokio::test]
     async fn qwen3_asr_health_timeout_reaps_server_and_names_setting() {
-        let Some(fx) = fixture("athanscribe-qwen3-health-timeout") else {
-            return;
-        };
+        crate::skip_test_if_missing_tool!(
+            qwen3_asr_health_timeout_reaps_server_and_names_setting,
+            "python3",
+            "python3 not installed"
+        );
+        let fx = fixture("athanscribe-qwen3-health-timeout");
         let pid_file = fx.work.path().join("pid.txt");
         let transcriber = Qwen3AsrTranscriber::new(&fx.main, &fx.mmproj)
             .with_program(fx.script.to_string_lossy())
@@ -1033,9 +1035,12 @@ server.serve_forever()
 
     #[tokio::test]
     async fn qwen3_asr_chunk_timeout_names_chunk_and_reaps_server() {
-        let Some(fx) = fixture("athanscribe-qwen3-timeout") else {
-            return;
-        };
+        crate::skip_test_if_missing_tool!(
+            qwen3_asr_chunk_timeout_names_chunk_and_reaps_server,
+            "python3",
+            "python3 not installed"
+        );
+        let fx = fixture("athanscribe-qwen3-timeout");
         let pid_file = fx.work.path().join("pid.txt");
         let mut transcriber = Qwen3AsrTranscriber::new(&fx.main, &fx.mmproj)
             .with_program(fx.script.to_string_lossy())
@@ -1063,9 +1068,12 @@ server.serve_forever()
 
     #[tokio::test]
     async fn qwen3_asr_cancel_interrupts_request_and_reaps_server() {
-        let Some(fx) = fixture("athanscribe-qwen3-cancel") else {
-            return;
-        };
+        crate::skip_test_if_missing_tool!(
+            qwen3_asr_cancel_interrupts_request_and_reaps_server,
+            "python3",
+            "python3 not installed"
+        );
+        let fx = fixture("athanscribe-qwen3-cancel");
         let started_file = fx.work.path().join("started.txt");
         let pid_file = fx.work.path().join("pid.txt");
         let transcriber = Arc::new(

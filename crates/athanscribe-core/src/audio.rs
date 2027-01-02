@@ -879,15 +879,6 @@ mod tests {
         bytes[44..].to_vec()
     }
 
-    fn has_tool(name: &str) -> bool {
-        std::process::Command::new(name)
-            .arg("-version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok()
-    }
-
     #[test]
     fn default_config_is_60s_chunks_with_2s_overlap() {
         let config = ChunkConfig::default();
@@ -1088,10 +1079,11 @@ mod tests {
 
     #[tokio::test]
     async fn probe_and_transcode_with_ffmpeg_when_available() {
-        if !has_tool("ffprobe") || !has_tool("ffmpeg") {
-            eprintln!("skipping: ffprobe/ffmpeg not installed");
-            return;
-        }
+        crate::skip_test_if_missing_tools!(
+            probe_and_transcode_with_ffmpeg_when_available,
+            ["ffprobe", "ffmpeg"],
+            "ffprobe/ffmpeg not installed"
+        );
 
         let work = TempWorkDir::new("athanscribe-ffmpeg").expect("temp dir");
         let input = work.path().join("input.wav");
@@ -1228,10 +1220,11 @@ mod tests {
 
     #[tokio::test]
     async fn probe_reports_invalid_input_clearly() {
-        if !has_tool("ffprobe") {
-            eprintln!("skipping: ffprobe not installed");
-            return;
-        }
+        crate::skip_test_if_missing_tools!(
+            probe_reports_invalid_input_clearly,
+            ["ffprobe"],
+            "ffprobe not installed"
+        );
         let err = probe_audio(Path::new("/nonexistent/does-not-exist.wav"), None)
             .await
             .expect_err("must fail");
