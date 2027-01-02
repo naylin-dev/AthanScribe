@@ -6,7 +6,9 @@ mod process;
 mod skip_log;
 
 pub(crate) use identity::canonical_test_id;
-pub(crate) use process::{assert_process_alive, assert_process_terminated};
+#[cfg(unix)]
+pub(crate) use process::assert_process_alive;
+pub(crate) use process::assert_process_terminated;
 pub(crate) use skip_log::{
     first_missing_tool, handle_required_tool_skip, record_skip, tool_available,
 };
