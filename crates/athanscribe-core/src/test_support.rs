@@ -170,6 +170,28 @@ fn skip_log_dir_from_env() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+fn write_entry_line(writer: &mut impl Write, path: &Path, line: &str) -> io::Result<()> {
+    writer.write_all(line.as_bytes()).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("failed to write skip log file `{}`: {error}", path.display()),
+        )
+    })?;
+    writer.write_all(b"\n").map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("failed to write skip log file `{}`: {error}", path.display()),
+        )
+    })?;
+    writer.flush().map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("failed to flush skip log file `{}`: {error}", path.display()),
+        )
+    })?;
+    Ok(())
+}
+
 fn append_skip_entry(log_dir: &Path, file_name: &str, entry: &SkipLogEntry) -> io::Result<()> {
     fs::create_dir_all(log_dir).map_err(|error| {
         io::Error::new(
@@ -196,24 +218,7 @@ fn append_skip_entry(log_dir: &Path, file_name: &str, entry: &SkipLogEntry) -> i
                 format!("failed to open skip log file `{}`: {error}", path.display()),
             )
         })?;
-    file.write_all(line.as_bytes()).map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("failed to write skip log file `{}`: {error}", path.display()),
-        )
-    })?;
-    file.write_all(b"\n").map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("failed to write skip log file `{}`: {error}", path.display()),
-        )
-    })?;
-    file.flush().map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("failed to flush skip log file `{}`: {error}", path.display()),
-        )
-    })?;
+    write_entry_line(&mut file, &path, &line)?;
     Ok(())
 }
 
@@ -573,6 +578,54 @@ mod tests {
             "message must name path: {message}"
         );
         assert!(message.contains("failed to open skip log file"));
+    }
+
+    #[test]
+    fn write_and_flush_failures_report_path_and_os_error() {
+        struct FailingWriter {
+            fail_write: bool,
+            fail_flush: bool,
+        }
+        impl Write for FailingWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if self.fail_write {
+                    Err(io::Error::other("disk full"))
+                } else {
+                    Ok(buf.len())
+                }
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                if self.fail_flush {
+                    Err(io::Error::other("flush failed"))
+                } else {
+                    Ok(())
+                }
+            }
+        }
+
+        let path = Path::new("logs").join("binary-1.jsonl");
+        let mut write_failure = FailingWriter {
+            fail_write: true,
+            fail_flush: false,
+        };
+        let error = write_entry_line(&mut write_failure, &path, "{}")
+            .expect_err("write error must be reported");
+        let message = error.to_string();
+        assert!(message.contains("failed to write skip log file"));
+        assert!(message.contains(&path.display().to_string()));
+        assert!(message.contains("disk full"));
+
+        let mut flush_failure = FailingWriter {
+            fail_write: false,
+            fail_flush: true,
+        };
+        let error = write_entry_line(&mut flush_failure, &path, "{}")
+            .expect_err("flush error must be reported");
+        let message = error.to_string();
+        assert!(message.contains("failed to flush skip log file"));
+        assert!(message.contains(&path.display().to_string()));
+        assert!(message.contains("flush failed"));
     }
 
     #[test]
