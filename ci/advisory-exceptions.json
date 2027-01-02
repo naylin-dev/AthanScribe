@@ -1,0 +1,92 @@
+[
+  {
+    "ecosystem": "cargo",
+    "id": "RUSTSEC-2026-0752",
+    "package": "zbus",
+    "scope": "full",
+    "reason": "Pinned zbus 5.19.2 predates the 5.19.3 fix; dependency upgrade is tracked separately from the audit rollout",
+    "owner": "naylin-dev",
+    "expires": "2027-06-30"
+  },
+  {
+    "ecosystem": "cargo",
+    "id": "RUSTSEC-2026-0548",
+    "package": "zip",
+    "scope": "full",
+    "reason": "Pinned zip 8.6.0 predates the 9.x fixes; dependency upgrade is tracked separately from the audit rollout",
+    "owner": "naylin-dev",
+    "expires": "2027-06-30"
+  },
+  {
+    "ecosystem": "cargo",
+    "id": "RUSTSEC-2026-0429",
+    "package": "zip",
+    "scope": "full",
+    "reason": "Pinned zip 8.6.0 predates the 9.x fixes; dependency upgrade is tracked separately from the audit rollout",
+    "owner": "naylin-dev",
+    "expires": "2027-06-30"
+  },
+  {
+    "ecosystem": "cargo",
+    "id": "RUSTSEC-2026-0367",
+    "package": "zip",
+    "scope": "full",
+    "reason": "Pinned zip 8.6.0 predates the 9.x fixes; dependency upgrade is tracked separately from the audit rollout",
+    "owner": "naylin-dev",
+    "expires": "2027-06-30"
+  },
+  {
+    "ecosystem": "cargo",
+    "id": "RUSTSEC-2026-0368",
+    "package": "zip",
+    "scope": "full",
+    "reason": "Pinned zip 8.6.0 predates the 9.x fixes; dependency upgrade is tracked separately from the audit rollout",
+    "owner": "naylin-dev",
+    "expires": "2027-06-30"
+  },
+  {
+    "ecosystem": "cargo",
+    "id": "RUSTSEC-2026-0546",
+    "package": "zip",
+    "scope": "full",
+    "reason": "Pinned zip 8.6.0 predates the 9.x fixes; dependency upgrade is tracked separately from the audit rollout",
+    "owner": "naylin-dev",
+    "expires": "2027-06-30"
+  },
+  {
+    "ecosystem": "cargo",
+    "id": "RUSTSEC-2026-0547",
+    "package": "zip",
+    "scope": "full",
+    "reason": "Pinned zip 8.6.0 predates the 9.x fixes; dependency upgrade is tracked separately from the audit rollout",
+    "owner": "naylin-dev",
+    "expires": "2027-06-30"
+  },
+  {
+    "ecosystem": "cargo",
+    "id": "RUSTSEC-2026-0369",
+    "package": "zip",
+    "scope": "full",
+    "reason": "Pinned zip 8.6.0 predates the 9.x fixes; dependency upgrade is tracked separately from the audit rollout",
+    "owner": "naylin-dev",
+    "expires": "2027-06-30"
+  },
+  {
+    "ecosystem": "cargo",
+    "id": "RUSTSEC-2026-0545",
+    "package": "zip",
+    "scope": "full",
+    "reason": "Pinned zip 8.6.0 predates the 9.x fixes; dependency upgrade is tracked separately from the audit rollout",
+    "owner": "naylin-dev",
+    "expires": "2027-06-30"
+  },
+  {
+    "ecosystem": "npm",
+    "id": "GHSA-WP8C-JM64-5G84",
+    "package": "parse5",
+    "scope": "full",
+    "reason": "Dev-only transitive dependency through jsdom 27; fix needs parse5 8.1.1 or newer and a jsdom major upgrade",
+    "owner": "naylin-dev",
+    "expires": "2027-06-30"
+  }
+]

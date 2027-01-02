@@ -107,3 +107,45 @@ jobs:
 
       - name: Build frontend
         run: npm run build
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      # This repository uses the SHA-256 git object format. actions/checkout
+      # v6+ detects it via the API and runs `git init --object-format=sha256`;
+      # v4 inits a SHA-1 repo and fails fetching SHA-256 commits.
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: ./.github/actions/verify-rust-version
+
+      # Pinned cargo-audit release; bump deliberately and follow the upgrade
+      # policy in docs/development.md (Dependency audit policy).
+      - name: Install pinned cargo-audit
+        run: cargo install --locked cargo-audit --version 0.23.0
+
+      - name: Audit Cargo dependencies
+        if: ${{ !cancelled() }}
+        env:
+          AUDIT_DIR: ${{ runner.temp }}/athanscribe-audit-${{ github.run_id }}-${{ github.run_attempt }}
+        run: node scripts/check-advisories.mjs --ecosystem cargo --scope full --report "$AUDIT_DIR/cargo.json" --stderr "$AUDIT_DIR/cargo.stderr" --status "$AUDIT_DIR/cargo.status.json" --exceptions ci/advisory-exceptions.json -- cargo audit --json
+
+      - name: Audit npm production dependencies
+        if: ${{ !cancelled() }}
+        env:
+          AUDIT_DIR: ${{ runner.temp }}/athanscribe-audit-${{ github.run_id }}-${{ github.run_attempt }}
+        run: node scripts/check-advisories.mjs --ecosystem npm --scope prod --report "$AUDIT_DIR/npm-prod.json" --stderr "$AUDIT_DIR/npm-prod.stderr" --status "$AUDIT_DIR/npm-prod.status.json" --exceptions ci/advisory-exceptions.json -- npm audit --omit=dev --json
+
+      - name: Audit npm dependencies (full)
+        if: ${{ !cancelled() }}
+        env:
+          AUDIT_DIR: ${{ runner.temp }}/athanscribe-audit-${{ github.run_id }}-${{ github.run_attempt }}
+        run: node scripts/check-advisories.mjs --ecosystem npm --scope full --report "$AUDIT_DIR/npm-full.json" --stderr "$AUDIT_DIR/npm-full.stderr" --status "$AUDIT_DIR/npm-full.status.json" --exceptions ci/advisory-exceptions.json -- npm audit --json

@@ -64,7 +64,9 @@ mandatory through the preflight secret check.
 ## GitHub Actions
 
 - `.github/workflows/ci.yml`: on push/PR, runs two independent 3-OS matrix jobs
-  (Ubuntu 24.04, macOS, Windows) for the Rust workspace and the frontend. Each
+  (Ubuntu 24.04, macOS, Windows) for the Rust workspace and the frontend, plus a
+  separate Ubuntu 24.04 dependency audit job (see
+  [Dependency audit policy](#dependency-audit-policy)). Each
   OS installs or prepares `ffmpeg`, `ffprobe`, `python3`, `bash`, `jq`, and the
   Linux Tauri v2/GTK/WebKit native development packages (`pkg-config
   --modversion webkit2gtk-4.1` and `gtk+-3.0` validated), then runs
@@ -179,6 +181,81 @@ node scripts/check-test-skips.mjs --log-dir /tmp/athanscribe-skips --clean-log
 On Windows PowerShell set the variables with
 `$env:ATHANSCRIBE_TEST_SKIP_LOG=...` and
 `$env:ATHANSCRIBE_REQUIRE_TEST_TOOLS=1`, then run the same commands.
+
+## Dependency audit policy
+
+CI runs dependency vulnerability audits in a separate `audit` job on Ubuntu
+24.04 for every push and pull request. The job is independent of the three-OS
+test matrix and has read-only `contents: read` permissions. It runs three audits
+and fails closed when any audit finds an unlisted advisory, the audit tool
+fails, or its report is invalid:
+
+- Cargo: `cargo audit --json` (scope `full`)
+- npm production: `npm audit --omit=dev --json` (scope `prod`)
+- npm full: `npm audit --json` (scope `full`)
+
+`cargo-audit` is installed at the exact pinned version recorded in
+`.github/workflows/ci.yml`:
+`cargo install --locked cargo-audit --version 0.23.0`. Upgrading is a deliberate
+change: bump the exact `--version` in the workflow and this document after
+reviewing the `cargo-audit` release notes and running the Cargo audit locally;
+keep `--locked` and never float to `latest` or an unpinned install. Tool
+upgrades are reviewed separately from runtime dependency changes.
+
+Each audit runs through `node scripts/check-advisories.mjs`, which spawns the
+pinned command, captures stdout JSON, stderr, exit status, signal, and spawn
+error to per-run files under `runner.temp` (`$AUDIT_DIR`), and decides pass or
+fail. Advisory-id extraction is deterministic: Cargo reports read
+`vulnerabilities.list[].advisory.id` with `package.name`, while npm reports
+require `auditReportVersion` `2`, skip string `via` dependency references, and
+extract each object `via` entry's GHSA id from its `url` normalized to uppercase
+with the package from `via.name`. The filter classifies four outcomes:
+
+- `clean`: valid schema, empty advisory list, and the tool's clean exit status
+  `0`; passes after still validating every exception's schema and expiry.
+- `advisories`: valid schema, one or more valid parsed advisories, and exit
+  status `1`; passes only when every advisory matches a valid, unexpired
+  exception. Otherwise it fails and lists each unmatched advisory id, package,
+  and scope.
+- `tool-failure`: spawn error, signal termination, an exit status outside the
+  documented `0`/`1`, an explicit top-level error payload, or missing report
+  output accompanied by stderr or non-zero status. Exceptions cannot excuse
+  tool failures.
+- `invalid-report`: missing or zero-byte report, invalid JSON, wrong top-level
+  shape or schema version, missing required report fields, malformed advisory
+  entries (missing id/package/name or wrong types), or status/report
+  inconsistency (exit `0` with advisories or exit `1` with none). Only valid
+  parsed advisories are evaluated; malformed entries are never ignored or
+  matched.
+
+`ci/advisory-exceptions.json` is a checked-in JSON array of exception objects.
+Each entry requires exact non-empty fields `ecosystem` (`cargo` or `npm`), `id`
+(`RUSTSEC-...` for Cargo or normalized uppercase `GHSA-...` extracted from an
+npm advisory URL), `package`, `scope` (`prod` or `full`), `reason`, `owner`, and
+`expires` (ISO date `YYYY-MM-DD`). Missing, empty, wrong, unknown, invalid, or
+duplicate entries fail CI. Each advisory is owned by the named `owner`, who must
+review and renew it before `expires`; expired exceptions fail CI even when no
+matching advisory appears. Matching is exact on `ecosystem`, `id`, `package`,
+and `scope` with no wildcards or blanket entries: a `prod` exception matches
+production advisories in both `prod` and `full` reports, while a `full`
+exception covers only full/dev-only advisories in `full` reports. The checked-in
+file covers only the current owned, time-bounded exceptions for the existing
+Cargo `zbus`/`zip` advisories and the dev-only npm `parse5` advisory; add an
+exception only for a current advisory with an owner and a time-bounded expiry.
+Unlisted or expired advisories fail CI.
+
+Local reproduction (pass `--today YYYY-MM-DD` to exercise expiry checks, and use
+`--captured` to re-filter files without rerunning an audit):
+
+```sh
+cargo install --locked cargo-audit --version 0.23.0
+mkdir -p /tmp/athanscribe-audit
+node scripts/check-advisories.mjs --ecosystem cargo --scope full --report /tmp/athanscribe-audit/cargo.json --stderr /tmp/athanscribe-audit/cargo.stderr --status /tmp/athanscribe-audit/cargo.status.json --exceptions ci/advisory-exceptions.json -- cargo audit --json
+node scripts/check-advisories.mjs --ecosystem npm --scope prod --report /tmp/athanscribe-audit/npm-prod.json --stderr /tmp/athanscribe-audit/npm-prod.stderr --status /tmp/athanscribe-audit/npm-prod.status.json --exceptions ci/advisory-exceptions.json -- npm audit --omit=dev --json
+node scripts/check-advisories.mjs --ecosystem npm --scope full --report /tmp/athanscribe-audit/npm-full.json --stderr /tmp/athanscribe-audit/npm-full.stderr --status /tmp/athanscribe-audit/npm-full.status.json --exceptions ci/advisory-exceptions.json -- npm audit --json
+node scripts/check-advisories.mjs --captured --ecosystem cargo --scope full --report /tmp/athanscribe-audit/cargo.json --stderr /tmp/athanscribe-audit/cargo.stderr --status /tmp/athanscribe-audit/cargo.status.json --exceptions ci/advisory-exceptions.json --today 2027-01-02
+node scripts/check-advisories.mjs --help
+```
 
 ## Releasing updates
 

@@ -3,6 +3,15 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import {
+  isPlainObject,
+  isValidIsoDate,
+  utcToday,
+  validateEntryStringFields,
+} from "./policy-common.mjs";
+
+export { isValidIsoDate, utcToday };
+
 export const SKIP_LOG_ENV = "ATHANSCRIBE_TEST_SKIP_LOG";
 export const ALLOWLIST_PATH = fileURLToPath(
   new URL("../ci/test-skip-allowlist.json", import.meta.url),
@@ -21,25 +30,6 @@ Options:
   --clean-log          Remove the skip-log directory, then exit
   --help               Show this help`;
 
-export function isValidIsoDate(value) {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const [year, month, day] = value.split("-").map(Number);
-  const date = new Date(Date.UTC(year, month - 1, day));
-  return (
-    date.getUTCFullYear() === year &&
-    date.getUTCMonth() === month - 1 &&
-    date.getUTCDate() === day
-  );
-}
-
-export function utcToday(now = new Date()) {
-  return now.toISOString().slice(0, 10);
-}
-
-function isPlainObject(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 function compareNames(left, right) {
   if (left < right) return -1;
   if (left > right) return 1;
@@ -51,22 +41,7 @@ function compareNames(left, right) {
  * Returns formatted error messages (empty when valid).
  */
 function validateEntryStrings(value, fields, prefix) {
-  const errors = [];
-  const keys = Object.keys(value);
-  const missing = fields.filter((field) => !Object.hasOwn(value, field));
-  const unknown = keys.filter((field) => !fields.includes(field));
-  if (missing.length > 0) {
-    errors.push(`${prefix}missing required field(s): ${missing.join(", ")}`);
-  }
-  if (unknown.length > 0) {
-    errors.push(`${prefix}unknown field(s): ${unknown.join(", ")}`);
-  }
-  for (const field of fields) {
-    if (!Object.hasOwn(value, field)) continue;
-    if (typeof value[field] !== "string" || value[field].trim().length === 0) {
-      errors.push(`${prefix}field \`${field}\` must be a non-empty string`);
-    }
-  }
+  const errors = validateEntryStringFields(value, fields, prefix);
   if (
     typeof value.platform === "string" &&
     value.platform.trim() &&

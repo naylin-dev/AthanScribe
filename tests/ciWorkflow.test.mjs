@@ -215,6 +215,132 @@ test("skip policy documentation covers logging, allowlist, cleanup, and local co
   assert.match(normalizedDocs, /local reproduction/i);
 });
 
+test("audit job runs pinned Cargo and npm audits on Ubuntu 24.04 with read-only permissions", () => {
+  const job = jobBlock(ciWorkflow, "audit");
+  assert.ok(job, "audit job must exist");
+  assert.match(job, /runs-on:\s*ubuntu-24\.04/);
+  assert.match(job, /permissions:\s*\n\s*contents:\s*read/);
+  assert.ok(!job.includes("matrix"), "audit job must be independent of the test matrix");
+  assert.ok(!job.includes("strategy:"), "audit job must not define a matrix strategy");
+
+  const preamble = job.slice(0, job.indexOf("    steps:"));
+  assert.ok(
+    !preamble.includes("runner.temp"),
+    "runner.temp must be used in step-level env, not job-level env",
+  );
+  assert.ok(!preamble.includes("AUDIT_DIR"), "audit capture env must be step-level");
+
+  assert.match(job, /actions\/checkout@v7/);
+  assert.match(job, /actions\/setup-node@v7/);
+  assert.match(job, /node-version:\s*22/);
+  assert.match(job, /uses:\s*dtolnay\/rust-toolchain@stable/);
+  assert.match(job, /uses:\s*\.\/\.github\/actions\/verify-rust-version/);
+
+  const installStep = stepContaining(job, "Install pinned cargo-audit");
+  assert.ok(installStep, "audit job must install cargo-audit");
+  assert.match(installStep, /cargo install --locked cargo-audit --version 0\.23\.0/);
+  assert.equal(
+    job.match(/cargo install[^\n]*cargo-audit/g)?.length,
+    1,
+    "cargo-audit must be installed by one pinned command",
+  );
+
+  const auditDirEnv =
+    /AUDIT_DIR:\s*\$\{\{\s*runner\.temp\s*\}\}\/athanscribe-audit-\$\{\{\s*github\.run_id\s*\}\}-\$\{\{\s*github\.run_attempt\s*\}\}/;
+  const steps = [
+    {
+      name: "Audit Cargo dependencies",
+      lines: ["--ecosystem cargo", "--scope full"],
+      report: "cargo",
+      command: "cargo audit --json",
+    },
+    {
+      name: "Audit npm production dependencies",
+      lines: ["--ecosystem npm", "--scope prod"],
+      report: "npm-prod",
+      command: "npm audit --omit=dev --json",
+    },
+    {
+      name: "Audit npm dependencies (full)",
+      lines: ["--ecosystem npm", "--scope full"],
+      report: "npm-full",
+      command: "npm audit --json",
+    },
+  ];
+  for (const spec of steps) {
+    const step = stepContaining(job, `name: ${spec.name}`);
+    assert.ok(step, `audit job must include step ${spec.name}`);
+    assert.match(step, auditDirEnv);
+    assert.match(step, /if:\s*\$\{\{\s*!cancelled\(\)\s*\}\}/);
+    const runLine =
+      step
+        .split("\n")
+        .map((line) => line.trim())
+        .find((line) => line.startsWith("run:")) ?? "";
+    assert.ok(runLine.includes("node scripts/check-advisories.mjs"));
+    for (const option of spec.lines) {
+      assert.ok(runLine.includes(option), `${spec.name} must include ${option}`);
+    }
+    assert.ok(runLine.includes(`--report "$AUDIT_DIR/${spec.report}.json"`));
+    assert.ok(runLine.includes(`--stderr "$AUDIT_DIR/${spec.report}.stderr"`));
+    assert.ok(runLine.includes(`--status "$AUDIT_DIR/${spec.report}.status.json"`));
+    assert.ok(runLine.includes("--exceptions ci/advisory-exceptions.json"));
+    assert.ok(
+      runLine.endsWith(`-- ${spec.command}`),
+      `${spec.name} must run ${spec.command} through the captured filter`,
+    );
+  }
+  assert.equal(
+    job.split("node scripts/check-advisories.mjs").length - 1,
+    3,
+    "audit job must route all three audits through the filter",
+  );
+  const installIndex = job.indexOf("cargo install --locked cargo-audit --version 0.23.0");
+  for (const spec of steps) {
+    assert.ok(
+      installIndex < job.indexOf(`name: ${spec.name}`),
+      "the pinned cargo-audit install must precede every audit step",
+    );
+  }
+});
+
+test("dependency audit policy documentation covers the job, pin, outcomes, exceptions, and local commands", () => {
+  assert.match(developmentDocs, /^## Dependency audit policy$/m);
+  const normalizedDocs = developmentDocs.replace(/[*`]/g, "").replace(/\s+/g, " ");
+  for (const topic of [
+    "ci/advisory-exceptions.json",
+    "cargo-audit",
+    "0.23.0",
+    "cargo audit --json",
+    "npm audit --omit=dev --json",
+    "npm audit --json",
+    "node scripts/check-advisories.mjs",
+    "runner.temp",
+    "clean",
+    "advisories",
+    "tool-failure",
+    "invalid-report",
+    "expired",
+    "owner",
+    "renew",
+    "read-only",
+    "Ubuntu 24.04",
+    "RUSTSEC",
+    "GHSA",
+  ]) {
+    assert.ok(
+      normalizedDocs.toLowerCase().includes(topic.toLowerCase()),
+      `dependency audit docs must cover ${topic}`,
+    );
+  }
+  assert.match(normalizedDocs, /pinned/i);
+  assert.match(normalizedDocs, /upgrade/i);
+  assert.match(normalizedDocs, /fails? closed/i);
+  assert.match(normalizedDocs, /local reproduction/i);
+  assert.match(normalizedDocs, /--today/);
+  assert.match(normalizedDocs, /--captured/);
+});
+
 test("frontend job runs install, tests, and build on Ubuntu, macOS, and Windows", () => {
   const job = jobBlock(ciWorkflow, "frontend");
   assert.ok(job, "frontend job must exist");
